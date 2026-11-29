@@ -67,14 +67,11 @@ Each item here names the event it waits on; it joins a milestone once that event
 
 - [x] **M12-2** -- Extended publication swap sets with namespace removal, directory creation and torn directory intent recovery. -> [completed 2026-11-25](COMPLETED-CHECKLIST.md#m12-2)
 
-- [ ] **M12-3** (was `FM-4.3`) -- Add repair and scrub to the publication composition. Model the
-  writer exclusion and modification count a repair holds odd, the live and durable replica checks,
-  repair of a version another pointer or record still names, report-driven repair, and a scrub's
-  fault and retry behavior. State how each action interacts with an active holder and recovery, and
-  prove that repair never makes an unnamed blob version nameable. Extend the quotient view and
-  one-step perturbations, add discriminating controls and witnesses, and bind the new actions to the
-  Store conformance bridge and trace corpus. **Verify:** the repair, scrub, publication and soundness
-  filters, audience tags, replay corpus and the in-scope crate's tests.
+- [x] **M12-3** -- Direct repair from bounded external replica damage is modelled and replayed. -> [completed 2026-11-26](COMPLETED-CHECKLIST.md#m12-3)
+
+- [x] **M12-4** -- Scrub snapshot, per-document repair, removal races and retry are modelled and replayed. -> [completed 2026-11-26](COMPLETED-CHECKLIST.md#m12-4)
+
+- [x] **M12-5** -- Bounded read reports, oldest eviction, loss and reverified drain are modelled and replayed. -> [completed 2026-11-26](COMPLETED-CHECKLIST.md#m12-5)
 
 ## M14+ -- TLA futures
 

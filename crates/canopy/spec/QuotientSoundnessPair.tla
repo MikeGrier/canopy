@@ -14,7 +14,8 @@ VARIABLES
     b_woken, b_ptrLive, b_ptrDur, b_blobLive, b_blobDur, b_record, b_prep, b_removeNodes,
     b_nodeLive, b_nodeDur, b_wph, b_wdoc, b_wix, b_wkeep, b_txnDoc, b_runPhase, b_runCount,
     b_unitReady, b_requestRecovery, b_directoryLive, b_directoryDurable, b_directoryTorn,
-    b_runDirectories, b_unitIntervened, b_writes, b_ordinaryRequests, b_rkinds
+    b_runDirectories, b_unitIntervened, b_damages, b_scrubListed, b_scrubUnrepairable,
+    b_repairBacklog, b_backlogDropped, b_writes, b_ordinaryRequests, b_rkinds
 
 \* The second copy of the composition, over the b_ variables.
 B == INSTANCE SharedPublicationCheck WITH
@@ -100,6 +101,11 @@ B == INSTANCE SharedPublicationCheck WITH
     directoryTorn <- b_directoryTorn,
     runDirectories <- b_runDirectories,
     unitIntervened <- b_unitIntervened,
+    damages <- b_damages,
+    scrubListed <- b_scrubListed,
+    scrubUnrepairable <- b_scrubUnrepairable,
+    repairBacklog <- b_repairBacklog,
+    backlogDropped <- b_backlogDropped,
     writes <- b_writes,
     ordinaryRequests <- b_ordinaryRequests,
     rkinds <- b_rkinds
@@ -114,7 +120,8 @@ bvars ==
       b_blobLive, b_blobDur, b_record, b_prep, b_removeNodes, b_nodeLive, b_nodeDur, b_wph, b_wdoc,
       b_wix, b_wkeep, b_txnDoc, b_runPhase, b_runCount, b_unitReady, b_requestRecovery,
       b_directoryLive, b_directoryDurable, b_directoryTorn, b_runDirectories, b_unitIntervened,
-      b_writes, b_ordinaryRequests, b_rkinds>>
+      b_damages, b_scrubListed, b_scrubUnrepairable, b_repairBacklog, b_backlogDropped, b_writes,
+      b_ordinaryRequests, b_rkinds>>
 
 \* Every variable of the first copy, by name.
 Snap ==
@@ -136,7 +143,9 @@ Snap ==
      runCount |-> runCount, unitReady |-> unitReady, requestRecovery |-> requestRecovery,
      directoryLive |-> directoryLive, directoryDurable |-> directoryDurable,
      directoryTorn |-> directoryTorn, runDirectories |-> runDirectories,
-     unitIntervened |-> unitIntervened, writes |-> writes, ordinaryRequests |-> ordinaryRequests,
+     unitIntervened |-> unitIntervened, damages |-> damages, scrubListed |-> scrubListed,
+     scrubUnrepairable |-> scrubUnrepairable, repairBacklog |-> repairBacklog,
+     backlogDropped |-> backlogDropped, writes |-> writes, ordinaryRequests |-> ordinaryRequests,
      rkinds |-> rkinds]
 
 \* The second copy takes the state s, a record shaped as Snap.
@@ -223,6 +232,11 @@ LoadB(s) ==
     /\ b_directoryTorn' = s.directoryTorn
     /\ b_runDirectories' = s.runDirectories
     /\ b_unitIntervened' = s.unitIntervened
+    /\ b_damages' = s.damages
+    /\ b_scrubListed' = s.scrubListed
+    /\ b_scrubUnrepairable' = s.scrubUnrepairable
+    /\ b_repairBacklog' = s.repairBacklog
+    /\ b_backlogDropped' = s.backlogDropped
     /\ b_writes' = s.writes
     /\ b_ordinaryRequests' = s.ordinaryRequests
     /\ b_rkinds' = s.rkinds

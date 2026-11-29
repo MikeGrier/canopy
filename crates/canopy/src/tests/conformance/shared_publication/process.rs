@@ -15,7 +15,7 @@ use super::super::coordination::process as contract;
 use super::super::pointer_publication::class as publication;
 use super::super::recorder::{Recorder, Verdict, Watcher};
 use super::projection::World;
-use crate::tests::test_agent;
+use crate::tests::{ReadBody, test_agent};
 use crate::{ContentDigest, Recovery, RecoveryPhase, Store, StoreOptions, Swap, SwapSet};
 
 pub(super) use contract::Implementation;
@@ -82,6 +82,20 @@ pub(super) enum Command {
     Acquire,
     Empty,
     Quiesce,
+    RepairPointer {
+        document: usize,
+    },
+    RepairBlob {
+        document: usize,
+    },
+    ScrubList,
+    ScrubVisit {
+        document: usize,
+    },
+    ReadReported {
+        document: usize,
+    },
+    RepairReported,
     Recover,
     BeginRecovery,
     RecoveryUnit,
@@ -299,6 +313,12 @@ impl Process {
         if gate.busy { None } else { gate.reply.clone() }
     }
 
+    pub(super) fn repair_backlog(&self) -> Result<(usize, u64), String> {
+        let visible = self.store.lock().unwrap_or_else(PoisonError::into_inner);
+        let store = visible.as_ref().ok_or("no Store is open")?;
+        Ok(store.repair_backlog())
+    }
+
     pub(super) fn paused(&self) -> Option<Class> {
         self.turnstile.gate().stopped.map(|(_, class)| class)
     }
@@ -426,6 +446,119 @@ fn serve(
                         .map_err(|error| {
                             format!("metadata stamp after successful quiescence: {error}")
                         })?;
+                    Ok(Reply::Done)
+                }
+                Command::RepairPointer { document } => {
+                    let document = &turnstile.world.documents[document - 1];
+                    let read = store
+                        .read_pointer(&document.node, &document.name)
+                        .map_err(|error| error.to_string())?;
+                    let nonce = turnstile.world.nonce(actor);
+                    store
+                        .repair_pointer_as(&document.node, &document.name, &read, &nonce)
+                        .map_err(|error| error.to_string())?;
+                    Ok(Reply::Done)
+                }
+                Command::RepairBlob { document } => {
+                    let document = &turnstile.world.documents[document - 1];
+                    let _writer = store.writable().map_err(|error| error.to_string())?;
+                    let pointer = store
+                        .read_pointer(&document.node, &document.name)
+                        .map_err(|error| error.to_string())?;
+                    let reference = pointer.pointer().target();
+                    let verification = store
+                        .verify_blob(&reference)
+                        .map_err(|error| error.to_string())?;
+                    let source = store
+                        .read_blob(&reference)
+                        .map_err(|error| error.to_string())?;
+                    let nonce = turnstile.world.nonce(actor);
+                    if verification.missing().is_empty() && verification.corrupt().is_empty() {
+                        return Err("blob repair command found a whole blob".to_owned());
+                    }
+                    let outcome = store
+                        .repair_blob_as(
+                            &reference,
+                            source.bytes(),
+                            verification.missing(),
+                            verification.corrupt(),
+                            &nonce,
+                        )
+                        .map_err(|error| error.to_string())?;
+                    if outcome.is_noop() {
+                        return Err("blob repair command made no replica change".to_owned());
+                    }
+                    Ok(Reply::Done)
+                }
+                Command::ScrubList => {
+                    let _writer = store.writable().map_err(|error| error.to_string())?;
+                    let _modification = store
+                        .begin_modification()
+                        .map_err(|error| error.to_string())?;
+                    store.list_documents().map_err(|error| error.to_string())?;
+                    Ok(Reply::Done)
+                }
+                Command::ScrubVisit { document } => {
+                    let document = &turnstile.world.documents[document - 1];
+                    let _writer = store.writable().map_err(|error| error.to_string())?;
+                    let _modification = store
+                        .begin_modification()
+                        .map_err(|error| error.to_string())?;
+                    let read = match store.read_pointer(&document.node, &document.name) {
+                        Ok(read) => read,
+                        Err(crate::StoreError::PointerUnavailable { .. }) => {
+                            return Ok(Reply::Done);
+                        }
+                        Err(error) => return Err(error.to_string()),
+                    };
+                    let nonce = turnstile.world.nonce(actor);
+                    if !read.missing().is_empty() || !read.rejected().is_empty() {
+                        store
+                            .repair_pointer_as(&document.node, &document.name, &read, &nonce)
+                            .map_err(|error| error.to_string())?;
+                    }
+                    let reference = read.pointer().target();
+                    let verification = store
+                        .verify_blob(&reference)
+                        .map_err(|error| error.to_string())?;
+                    if !verification.is_whole() {
+                        let source = match store.read_blob(&reference) {
+                            Ok(source) => source,
+                            Err(crate::StoreError::BlobUnavailable { .. }) => {
+                                return Ok(Reply::Done);
+                            }
+                            Err(error) => return Err(error.to_string()),
+                        };
+                        let nonce = turnstile.world.nonce(actor);
+                        store
+                            .repair_blob_as(
+                                &reference,
+                                source.bytes(),
+                                verification.missing(),
+                                verification.corrupt(),
+                                &nonce,
+                            )
+                            .map_err(|error| error.to_string())?;
+                    }
+                    Ok(Reply::Done)
+                }
+                Command::ReadReported { document } => {
+                    let document = &turnstile.world.documents[document - 1];
+                    let initial = store.repair_backlog().0;
+                    for _ in 0..=crate::store::BLOB_EPOCH_READS {
+                        store
+                            .read_body(&document.node, &document.name)
+                            .map_err(|error| error.to_string())?;
+                        if store.repair_backlog().0 > initial {
+                            return Ok(Reply::Done);
+                        }
+                    }
+                    Err("the damaged read did not report a suspect".to_owned())
+                }
+                Command::RepairReported => {
+                    store
+                        .repair_reported_damage_with(|| turnstile.world.nonce(actor))
+                        .map_err(|error| error.to_string())?;
                     Ok(Reply::Done)
                 }
                 Command::Recover => {

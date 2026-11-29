@@ -40,7 +40,8 @@ $milestoneTier = @('SharedPublication-ThreeDocs', 'SharedPublication-ThreeReques
     'SharedPublication-SharedPublication', 'SharedPublication-SharedTransactions',
     'SharedPublication-DirectoryDebt', 'SharedPublication-UnitMultiWriterPublication',
     'SharedPublication-UnitMultiWriterResolve', 'SharedPublication-UnitMultiWriterTransaction',
-    'SharedPublication-NamespaceTransactions',
+    'SharedPublication-NamespaceTransactions', 'SharedPublication-Repair',
+    'SharedPublication-ReportedRepairOverflow',
     'SharedPublication-Control-NoGuard', 'SharedPublication-Control-PreparedTransactionRolledBack',
     'SharedPublication-Control-RecoveryLeavesTheDocumentsRecord',
     'SharedPublication-Control-RecoveryLeavesTheDocumentsResolve',
@@ -65,7 +66,9 @@ function Write-Config([string]$name, [string[]]$header, [string]$fix, [bool]$txn
                       [int]$crashes = 1, [string]$coordControl = 'none', [bool]$mixed = $false,
                       [string]$recoverySchedule = 'all', [bool]$reference = $false,
                       [int]$directoryDebt = 0, [bool]$shared = $false,
-                      [string]$preconditionMode = 'unconditional', [bool]$initialNodeRemoved = $false) {
+                      [string]$preconditionMode = 'unconditional', [bool]$initialNodeRemoved = $false,
+                      [int]$maxDamages = 0, [int]$blobReplicas = 1,
+                      [int]$maxReads = 0, [int]$maxBacklog = 0) {
     $baseName = $name
     $name = $name -replace '^SharedPublication', $family
     $lines = @('\* Copyright (c) Michael Grier.')
@@ -84,9 +87,11 @@ function Write-Config([string]$name, [string[]]$header, [string]$fix, [bool]$txn
         $lines += "    InitialNodeRemoved = $(& $flag $initialNodeRemoved)"
         $lines += "    TransactionPreconditions = `"$preconditionMode`""
     }
+    $lines += "    MaxDamages = $maxDamages"
+    $lines += "    MaxBacklog = $maxBacklog"
     $lines += "    MaxTerminations = $terminations"
     $lines += "    MaxCrashes = $crashes"
-    $lines += '    MaxReads = 0'
+    $lines += "    MaxReads = $maxReads"
     $lines += '    MaxLeases = 0'
     $lines += '    NSlots = 0'
     $lines += '    MaxListings = 0'
@@ -105,7 +110,7 @@ function Write-Config([string]$name, [string[]]$header, [string]$fix, [bool]$txn
     $lines += "    Control = `"$coordControl`""
     $lines += "    Docs = {$((1..$docs) -join ', ')}"
     $lines += '    NPtr = 3'
-    $lines += '    NBlob = 1'
+    $lines += "    NBlob = $blobReplicas"
     $lines += "    Fix = `"$fix`""
     $lines += "    PubControl = `"$control`""
     $lines += $(if ($RecoveryUnits -and -not $reference) { 'SPECIFICATION QuotientSpec' } elseif ($RawUnits -and $shared) { 'SPECIFICATION SpSharedSpec' } elseif ($RawUnits) { 'SPECIFICATION SpFileSpec' } else { 'SPECIFICATION SpSpec' })
@@ -132,6 +137,72 @@ $props = @('OnlyAHolderChangesADocument')
 
 if ($unitModel) {
     if ($RecoveryUnits) { $all += @('DocumentWorkUsesCurrentGeneration', 'SavedRecoveryCountNeverLeads', 'StoredVersionsNeverLeadTheGeneration') }
+    $repairInvariants = $all + @('RepairHoldsExclusionWithAnOddCount', 'RepairRefusesRecoveryRequired')
+    $repairProperties = $props + @('PointerRepairOnlyFillsTheMissingReplicaWithTheRead',
+        'BlobRepairCopiesOnlyANamedVersionWithAVerifiedSource')
+    Write-Config -name 'SharedPublication-Repair' -header @(
+        'One lost pointer or blob replica is repaired from the current verified content:',
+        'every invariant and property holds.') -fix 'record' -txn $false -invariants $repairInvariants -properties $repairProperties -procs 1 -docs 1 -requests 1 -maxDamages 1 -blobReplicas 2
+    Write-Config -name 'SharedPublication-Witness-APointerReplicaIsLost' -header @(
+        'TLC must report Witness_APointerReplicaIsLost violated.') -fix 'record' -txn $false -invariants @('Witness_APointerReplicaIsLost') -procs 1 -docs 1 -requests 1 -maxDamages 1 -blobReplicas 2
+    Write-Config -name 'SharedPublication-Witness-APointerRepairSyncs' -header @(
+        'TLC must report Witness_APointerRepairSyncs violated.') -fix 'record' -txn $false -invariants @('Witness_APointerRepairSyncs') -procs 1 -docs 1 -requests 1 -maxDamages 1 -blobReplicas 2
+    Write-Config -name 'SharedPublication-Witness-ABlobReplicaIsLost' -header @(
+        'TLC must report Witness_ABlobReplicaIsLost violated.') -fix 'record' -txn $false -invariants @('Witness_ABlobReplicaIsLost') -procs 1 -docs 1 -requests 1 -maxDamages 1 -blobReplicas 2
+    Write-Config -name 'SharedPublication-Witness-ABlobRepairSyncs' -header @(
+        'TLC must report Witness_ABlobRepairSyncs violated.') -fix 'record' -txn $false -invariants @('Witness_ABlobRepairSyncs') -procs 1 -docs 1 -requests 1 -maxDamages 1 -blobReplicas 2
+    Write-Config -name 'SharedPublication-Control-RepairWithoutExclusion' -header @(
+        'Negative control: a repair runs without writer exclusion.',
+        'TLC must report RepairHoldsExclusionWithAnOddCount violated.') -fix 'record' -txn $false -invariants @('RepairHoldsExclusionWithAnOddCount') -control 'repair-without-exclusion' -procs 1 -docs 1 -requests 1 -maxDamages 1 -blobReplicas 2
+    Write-Config -name 'SharedPublication-Control-RepairUnderRecovery' -header @(
+        'Negative control: a repair runs while recovery is required.',
+        'TLC must report RepairRefusesRecoveryRequired violated.') -fix 'record' -txn $false -invariants @('RepairRefusesRecoveryRequired') -control 'repair-under-recovery' -procs 1 -docs 1 -requests 1 -maxDamages 1 -blobReplicas 2
+    Write-Config -name 'SharedPublication-Control-RepairStalePointer' -header @(
+        'Negative control: a stale pointer report repairs a missing replica.',
+        'TLC must report PointerRepairOnlyFillsTheMissingReplicaWithTheRead violated.') -fix 'record' -txn $false -invariants @('SpTypeOK') -properties @('PointerRepairOnlyFillsTheMissingReplicaWithTheRead') -control 'repair-stale-pointer' -procs 1 -docs 1 -requests 2 -maxDamages 1 -blobReplicas 2
+    Write-Config -name 'SharedPublication-Control-RepairUnverifiedBlob' -header @(
+        'Negative control: a blob is repaired without a verified source.',
+        'TLC must report BlobRepairCopiesOnlyANamedVersionWithAVerifiedSource violated.') -fix 'record' -txn $false -invariants @('SpTypeOK') -properties @('BlobRepairCopiesOnlyANamedVersionWithAVerifiedSource') -control 'repair-unverified-blob' -procs 1 -docs 1 -requests 1 -maxDamages 1 -blobReplicas 2
+
+    $scrubInvariants = $all + @('RepairHoldsExclusionWithAnOddCount',
+        'ScrubHoldsExclusionWithAnOddCount', 'ScrubDoesNotReportRemovedDocuments')
+    $scrubProperties = $props + @('ScrubVisitOnlyRepairsListedDamage')
+    Write-Config -name 'SharedPublication-Scrub' -header @(
+        'A scrub snapshots the listed documents and repairs one visited document per hold:',
+        'every invariant and property holds.') -fix 'record' -txn $false -invariants $scrubInvariants -properties $scrubProperties -procs 1 -docs 1 -requests 2 -terminations 0 -crashes 0 -maxDamages 1 -blobReplicas 2
+    Write-Config -name 'SharedPublication-Witness-AScrubSkippedARemovedDocument' -header @(
+        'TLC must report Witness_AScrubSkippedARemovedDocument violated.') -fix 'record' -txn $true -invariants @('SpTypeOK') -properties @('Witness_AScrubSkippedARemovedDocument') -procs 1 -docs 1 -requests 3 -terminations 0 -crashes 0 -maxDamages 1 -blobReplicas 2
+    Write-Config -name 'SharedPublication-Witness-AScrubRepairsAPointer' -header @(
+        'TLC must report Witness_AScrubRepairsAPointer violated.') -fix 'record' -txn $false -invariants @('SpTypeOK') -properties @('Witness_AScrubRepairsAPointer') -procs 1 -docs 1 -requests 3 -terminations 0 -crashes 0 -maxDamages 1 -blobReplicas 2
+    Write-Config -name 'SharedPublication-Witness-AScrubRepairsABlob' -header @(
+        'TLC must report Witness_AScrubRepairsABlob violated.') -fix 'record' -txn $false -invariants @('SpTypeOK') -properties @('Witness_AScrubRepairsABlob') -procs 1 -docs 1 -requests 3 -terminations 0 -crashes 0 -maxDamages 1 -blobReplicas 2
+    Write-Config -name 'SharedPublication-Witness-AScrubFailedWithWorkRemaining' -header @(
+        'TLC must report Witness_AScrubFailedWithWorkRemaining violated.') -fix 'record' -txn $false -invariants @('Witness_AScrubFailedWithWorkRemaining') -procs 1 -docs 1 -requests 3 -terminations 0 -crashes 0 -maxDamages 1 -blobReplicas 2
+    Write-Config -name 'SharedPublication-Witness-AScrubCompleted' -header @(
+        'TLC must report Witness_AScrubCompleted violated.') -fix 'record' -txn $false -invariants @('Witness_AScrubCompleted') -procs 1 -docs 1 -requests 3 -terminations 0 -crashes 0 -maxDamages 1 -blobReplicas 2
+    Write-Config -name 'SharedPublication-Control-ScrubReportsRemoved' -header @(
+        'Negative control: a removed document is reported as damage.',
+        'TLC must report ScrubDoesNotReportRemovedDocuments violated.') -fix 'record' -txn $true -invariants @('ScrubDoesNotReportRemovedDocuments') -control 'scrub-reports-removed' -procs 1 -docs 1 -requests 3 -terminations 0 -crashes 0 -maxDamages 1 -blobReplicas 2
+
+    $reportInvariants = $all + @('RepairBacklogIsBoundedAndDistinct')
+    $reportProperties = $props + @('BacklogEvictionChangesNoReplicas',
+        'ReportedDrainCopiesOnlyAVerifiedNamedBlob')
+    Write-Config -name 'SharedPublication-ReportedRepair' -header @(
+        'A read reports damaged blob identity and a writer re-verifies and repairs it:',
+        'every invariant and property holds.') -fix 'record' -txn $false -invariants $reportInvariants -properties $reportProperties -procs 1 -docs 1 -requests 2 -terminations 0 -crashes 0 -maxDamages 1 -blobReplicas 2 -maxReads 1 -maxBacklog 2
+    Write-Config -name 'SharedPublication-ReportedRepairOverflow' -header @(
+        'A bounded backlog evicts the oldest distinct findings: every invariant and property holds.') -fix 'record' -txn $false -invariants $reportInvariants -properties $reportProperties -procs 1 -docs 2 -requests 1 -terminations 0 -crashes 0 -maxDamages 2 -blobReplicas 2 -maxReads 4 -maxBacklog 1
+    Write-Config -name 'SharedPublication-Witness-ABlobIsReported' -header @(
+        'TLC must report Witness_ABlobIsReported violated.') -fix 'record' -txn $false -invariants @('Witness_ABlobIsReported') -procs 1 -docs 1 -requests 1 -terminations 0 -crashes 0 -maxDamages 1 -blobReplicas 2 -maxReads 1 -maxBacklog 2
+    Write-Config -name 'SharedPublication-Witness-ABacklogOverflows' -header @(
+        'TLC must report Witness_ABacklogOverflows violated.') -fix 'record' -txn $false -invariants @('Witness_ABacklogOverflows') -procs 1 -docs 2 -requests 1 -terminations 0 -crashes 0 -maxDamages 2 -blobReplicas 2 -maxReads 4 -maxBacklog 1
+    Write-Config -name 'SharedPublication-Witness-AReportedBlobIsDrained' -header @(
+        'TLC must report Witness_AReportedBlobIsDrained violated.') -fix 'record' -txn $false -invariants @('SpTypeOK') -properties @('Witness_AReportedBlobIsDrained') -procs 1 -docs 1 -requests 2 -terminations 0 -crashes 0 -maxDamages 1 -blobReplicas 2 -maxReads 1 -maxBacklog 2
+    Write-Config -name 'SharedPublication-Witness-AReportIsRequeued' -header @(
+        'TLC must report Witness_AReportIsRequeued violated.') -fix 'record' -txn $false -invariants @('SpTypeOK') -properties @('Witness_AReportIsRequeued') -procs 1 -docs 1 -requests 2 -terminations 0 -crashes 0 -maxDamages 1 -blobReplicas 2 -maxReads 1 -maxBacklog 2
+    Write-Config -name 'SharedPublication-Witness-ABacklogIsLost' -header @(
+        'TLC must report Witness_ABacklogIsLost violated.') -fix 'record' -txn $false -invariants @('SpTypeOK') -properties @('Witness_ABacklogIsLost') -procs 1 -docs 1 -requests 1 -terminations 0 -crashes 0 -maxDamages 1 -blobReplicas 2 -maxReads 1 -maxBacklog 2
+
     Write-Config 'SharedPublication-HealthyPublication' @('Two writers publish without host or process loss: every invariant and property holds.') 'record' $false $all $props 'none' 2 2 2 0 0
     Write-Config 'SharedPublication-HealthyTransactions' @('Two writers transact without host or process loss: every invariant and property holds.') 'record' $true $all $props 'none' 2 2 2 0 0
     Write-Config 'SharedPublication-SharedPublication' @('Shared coordination publications cannot fail and restart fenced: every invariant and property holds.') 'record' $false $all $props 'none' 2 2 2 1 1 -shared $true

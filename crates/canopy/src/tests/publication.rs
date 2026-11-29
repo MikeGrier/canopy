@@ -471,6 +471,30 @@ fn a_pointer_repair_settles_first() {
 }
 
 #[test]
+fn a_scrub_skips_a_document_removed_after_listing() {
+    let (_faulty, _vfs, store) = faulty_store("scrub-removed-after-list", FaultPolicy::new());
+    let (node, document) = (name("tickets"), doc("record"));
+    store
+        .update_document_as(
+            Swap::new(&node, document.clone(), body(b"v1")),
+            &nonce("w1"),
+        )
+        .unwrap();
+    let listed = store.list_documents().unwrap();
+    store
+        .update_document_as(Swap::remove(&node, document), &nonce("remove"))
+        .unwrap();
+
+    let report = store
+        .scrub_listed_documents_with(listed, || nonce("scrub"))
+        .unwrap();
+    assert_eq!(report.documents(), 0);
+    assert!(report.unrepairable().is_empty());
+    assert!(report.pointer_repairs().is_empty());
+    assert!(report.blob_repairs().is_empty());
+}
+
+#[test]
 fn a_scrub_settles_first() {
     let (_faulty, vfs, store) = faulty_store("scrub-settles", v2_fails_at_replica_2());
     store.install(StoreOptions::with_nonce_source(

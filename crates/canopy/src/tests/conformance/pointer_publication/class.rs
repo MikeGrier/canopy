@@ -23,6 +23,7 @@ pub(in crate::tests::conformance) enum Class {
     PtrRead,
     BlobRename(usize),
     BlobSync(usize),
+    BlobRead(usize),
     BlobList(usize),
     BlobRemove(usize),
     LogAppend,
@@ -88,6 +89,7 @@ pub(in crate::tests::conformance) fn classify_root(
             match (op, length) {
                 (FaultOp::Rename, 4) => Class::BlobRename(index),
                 (FaultOp::RemoveFile, 4) => Class::BlobRemove(index),
+                (FaultOp::Read, 4) => Class::BlobRead(index),
                 (FaultOp::Fsync, 3) => Class::BlobSync(index),
                 (FaultOp::ReadDir, 3) => Class::BlobList(index),
                 _ => Class::Other,
@@ -108,6 +110,7 @@ pub(super) fn begins(first: Class, class: Class) -> bool {
         | (Class::PtrSync(from), Class::PtrSync(at))
         | (Class::BlobRename(from), Class::BlobRename(at))
         | (Class::BlobSync(from), Class::BlobSync(at))
+        | (Class::BlobRead(from), Class::BlobRead(at))
         | (Class::BlobList(from), Class::BlobList(at)) => at >= from,
         _ => first == class,
     }

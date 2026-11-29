@@ -54,7 +54,12 @@ StateFacts ==
       DocumentWorkUsesCurrentGeneration, SavedRecoveryCountNeverLeads,
       StoredVersionsNeverLeadTheGeneration, OnlyOrdinaryRequestsConsumeTheBudget,
       CountIsOddWhileAnOperationIsUnresolved, AFinishedOperationLeavesTheStoreSettled,
-      WritesBounded,
+      WritesBounded, RepairHoldsExclusionWithAnOddCount, RepairRefusesRecoveryRequired,
+      ScrubHoldsExclusionWithAnOddCount, ScrubDoesNotReportRemovedDocuments,
+      Witness_AScrubFailedWithWorkRemaining, Witness_AScrubCompleted,
+      RepairBacklogIsBoundedAndDistinct, Witness_ABlobIsReported,
+      Witness_ABacklogOverflows, Witness_APointerReplicaIsLost, Witness_APointerRepairSyncs,
+      Witness_ABlobReplicaIsLost, Witness_ABlobRepairSyncs,
       Witness_ARecoverySettlesARecordOfTheSecondDocument,
       Witness_ARecoveryResolvesTheSecondDocument, Witness_ARecoveryRollsATransactionForward,
       Witness_ARecoveryCompletesAllUnits, Witness_ADirectoryDebtUnitRuns,
@@ -70,7 +75,12 @@ StateFactsB ==
       B!DocumentWorkUsesCurrentGeneration, B!SavedRecoveryCountNeverLeads,
       B!StoredVersionsNeverLeadTheGeneration, B!OnlyOrdinaryRequestsConsumeTheBudget,
       B!CountIsOddWhileAnOperationIsUnresolved, B!AFinishedOperationLeavesTheStoreSettled,
-      B!WritesBounded,
+      B!WritesBounded, B!RepairHoldsExclusionWithAnOddCount, B!RepairRefusesRecoveryRequired,
+      B!ScrubHoldsExclusionWithAnOddCount, B!ScrubDoesNotReportRemovedDocuments,
+      B!Witness_AScrubFailedWithWorkRemaining, B!Witness_AScrubCompleted,
+      B!RepairBacklogIsBoundedAndDistinct, B!Witness_ABlobIsReported,
+      B!Witness_ABacklogOverflows, B!Witness_APointerReplicaIsLost, B!Witness_APointerRepairSyncs,
+      B!Witness_ABlobReplicaIsLost, B!Witness_ABlobRepairSyncs,
       B!Witness_ARecoverySettlesARecordOfTheSecondDocument,
       B!Witness_ARecoveryResolvesTheSecondDocument, B!Witness_ARecoveryRollsATransactionForward,
       B!Witness_ARecoveryCompletesAllUnits, B!Witness_ADirectoryDebtUnitRuns,
@@ -88,7 +98,13 @@ StepFacts ==
       AStaleRecoveryRestarts, AWriteRemoveCollisionIsRejected,
       AWriteBeneathRemovedNodeIsRejected, ARemovalAtExistingDocumentIsRejected,
       ARemovalBeneathExistingDocumentIsRejected, ADirectoryIntentTears,
-      ADirectoryIntentIsRepaired>>
+      ADirectoryIntentIsRepaired, PointerRepairOnlyFillsTheMissingReplicaWithTheReadStep,
+      BlobRepairCopiesOnlyANamedVersionWithAVerifiedSourceStep,
+      ScrubVisitOnlyRepairsListedDamageStep, AScrubSkippedARemovedDocument,
+      AScrubRepairsAPointer, AScrubRepairsABlob,
+      BacklogEvictionChangesNoReplicasStep,
+      ReportedDrainCopiesOnlyAVerifiedNamedBlobStep, AReportFailsAndIsRequeued,
+      ABacklogIsLost>>
 StepFactsB ==
     <<B!OnlyAHolderChangesADocumentStep, B!ADirectoryClearSurvivesOnlyLive,
       B!ALiveRollbackCollects, B!AWriteCollects, B!ARecoveryCollectsARolledBackTransaction,
@@ -96,7 +112,13 @@ StepFactsB ==
       B!AStaleRecoveryRestarts, B!AWriteRemoveCollisionIsRejected,
       B!AWriteBeneathRemovedNodeIsRejected, B!ARemovalAtExistingDocumentIsRejected,
       B!ARemovalBeneathExistingDocumentIsRejected, B!ADirectoryIntentTears,
-      B!ADirectoryIntentIsRepaired>>
+      B!ADirectoryIntentIsRepaired, B!PointerRepairOnlyFillsTheMissingReplicaWithTheReadStep,
+      B!BlobRepairCopiesOnlyANamedVersionWithAVerifiedSourceStep,
+      B!ScrubVisitOnlyRepairsListedDamageStep, B!AScrubSkippedARemovedDocument,
+      B!AScrubRepairsAPointer, B!AScrubRepairsABlob,
+      B!BacklogEvictionChangesNoReplicasStep,
+      B!ReportedDrainCopiesOnlyAVerifiedNamedBlobStep, B!AReportFailsAndIsRequeued,
+      B!ABacklogIsLost>>
 
 -----------------------------------------------------------------------------
 (* Perturbations: each changes only something the view forgets.           *)
@@ -121,6 +143,9 @@ VersionGap(c) ==
         !.blobDur = [d \in Docs |-> [k \in Blob |-> {Gap(c, v) : v \in blobDur[d][k]}]],
         !.record = [d \in Docs |-> [live |-> Gap(c, record[d].live),
                                     dur |-> Gap(c, record[d].dur)]],
+        !.repairBacklog = [index \in DOMAIN repairBacklog |->
+            [doc |-> repairBacklog[index].doc,
+             version |-> Gap(c, repairBacklog[index].version)]],
         !.prep = GapSwaps(c, prep),
         !.wkeep = {Gap(c, v) : v \in wkeep}]
 
@@ -209,6 +234,22 @@ NodeRemovalFocused ==
                "nodeRen", "nodeSync", "nodeDone"}
     \/ wph \in {"none", "planned"} /\ \E holder \in Procs : W(holder) /\ pc[holder] = "open"
 
+RepairFocused ==
+    \/ wph \in RepairPhases
+    \/ damages > 0
+    \/ damages < MaxDamages /\ lockHolder = None /\ wph = "none" /\ gen > 0
+       /\ \A document \in Docs : record[document] = NoRecord
+
+ScrubFocused ==
+    \/ wph \in {"scrubList", "scrubVisit", "scrubFailed"}
+    \/ scrubListed # {}
+    \/ \E holder \in Procs : W(holder) /\ pc[holder] = "open" /\ wph = "none"
+
+BacklogFocused ==
+    \/ wph \in {"reportedDrain", "reportedRetry"}
+    \/ repairBacklog # <<>>
+    \/ \E holder \in Procs : rphase[holder] # "none"
+
 DirectoryCreationFocused ==
     CASE SoundnessFocus = "directory-creation-transaction" -> wph = "txBegin"
       [] SoundnessFocus = "directory-creation-append-plan" -> wph = "dirAppend"
@@ -230,6 +271,9 @@ DirectoryCreationFocused ==
 SoundnessFocusEnabled ==
     CASE SoundnessFocus = "all" -> TRUE
       [] SoundnessFocus = "node-removal" -> NodeRemovalFocused
+      [] SoundnessFocus = "repair" -> RepairFocused
+      [] SoundnessFocus = "scrub" -> ScrubFocused
+      [] SoundnessFocus = "backlog" -> BacklogFocused
       [] OTHER -> DirectoryCreationFocused
 
 \* The second copy is given a perturbation of the first, which stays within the scope the

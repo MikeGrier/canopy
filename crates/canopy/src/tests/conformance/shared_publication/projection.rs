@@ -186,6 +186,35 @@ impl World {
             .join(document.name.as_str())
     }
 
+    pub(super) fn blob_entry(
+        &self,
+        fs: &dyn Vfs,
+        document: usize,
+        replica: usize,
+        version: usize,
+    ) -> Result<PathBuf, String> {
+        let partition = self.root.join(BLOB_TREE_DIR).join(format!("p{replica}"));
+        let owner = self.documents[document].hash.render();
+        for shard in fs.read_dir(&partition).map_err(|error| error.to_string())? {
+            if shard.file_type != FileType::Dir {
+                continue;
+            }
+            let directory = partition.join(&shard.file_name);
+            for file in fs.read_dir(&directory).map_err(|error| error.to_string())? {
+                if let Some((candidate_owner, candidate_digest)) =
+                    BlobName::owner_and_version(&file.file_name)
+                    && candidate_owner == owner
+                    && self.rendered_version(candidate_digest)? == version
+                {
+                    return Ok(directory.join(file.file_name));
+                }
+            }
+        }
+        Err(format!(
+            "document {document} replica {replica} has no blob for version {version}"
+        ))
+    }
+
     pub(super) fn node_path(&self, replica: usize) -> PathBuf {
         self.root
             .join(NAMESPACE_TREE_DIR)

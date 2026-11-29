@@ -106,6 +106,15 @@ $configs = @(
     @('QuotientSoundness-TwoWriters', 'SharedPublicationCheck-Witness-WriterRefusedBetweenUnits', $false,
       'Two writers of one write each on one document, either recovering', 'milestone',
       @{ MaxWrites = '1'; MaxRequests = '9' }),
+    @('QuotientSoundness-Repair', 'SharedPublicationCheck-Repair', $false,
+      'One lost pointer or blob replica is repaired from verified named content', 'milestone',
+      @{}, 'all', 'repair'),
+    @('QuotientSoundness-Scrub', 'SharedPublicationCheck-Scrub', $false,
+      'One scrub pass snapshots documents and visits each under exclusion', 'milestone',
+      @{}, 'all', 'scrub'),
+    @('QuotientSoundness-ReportedRepair', 'SharedPublicationCheck-ReportedRepair', $false,
+      'One read reports a damaged blob and a writer repairs it', 'milestone',
+      @{}, 'all', 'backlog'),
     @('QuotientSoundness-Control-ViewForgetsTheFence', 'SharedPublicationCheck-PublicationUnits', $true,
       'Negative control: the checked view forgets the fence, which recovery reads', 'item', @{})
 )

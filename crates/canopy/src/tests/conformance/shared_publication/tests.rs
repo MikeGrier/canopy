@@ -419,6 +419,65 @@ fn document_steps_are_inferred_from_the_work_phase() {
 }
 
 #[test]
+fn repair_and_damage_steps_are_inferred_from_the_work_phase() {
+    for (before, after, name) in [
+        ("none", "ptrRepairRead", "PointerRepairStart"),
+        ("ptrRepairRead", "ptrRepairRen", "PointerRepairRead"),
+        ("ptrRepairRen", "ptrRepairSync", "PointerRepairRename"),
+        ("ptrRepairSync", "none", "PointerRepairSync"),
+        ("none", "blobRepairRead", "BlobRepairStart"),
+        ("blobRepairRead", "blobRepairRen", "BlobRepairRead"),
+        ("blobRepairRen", "blobRepairSync", "BlobRepairRename"),
+        ("blobRepairSync", "none", "BlobRepairSync"),
+    ] {
+        let action = infer(&state("open", before), &state("open", after)).unwrap();
+        assert_eq!(action.name, name, "{before} -> {after}");
+        assert_eq!(action.actor, Some(1));
+    }
+
+    for (before, after, name) in [
+        ("none", "reportedDrain", "ReportedRepairStart"),
+        ("reportedDrain", "done", "ReportedRepair"),
+        ("reportedDrain", "reportedRetry", "ReportedRepairFails"),
+        ("reportedRetry", "done", "ReportedRepairRetry"),
+        ("none", "scrubList", "ScrubListStart"),
+        ("scrubList", "done", "ScrubList"),
+        ("none", "scrubVisit", "ScrubVisitStart"),
+        ("scrubVisit", "done", "ScrubVisit"),
+        ("scrubVisit", "scrubFailed", "ScrubFails"),
+    ] {
+        let action = infer(&state("open", before), &state("open", after)).unwrap();
+        assert_eq!(action.name, name, "{before} -> {after}");
+        assert_eq!(action.actor, Some(1));
+    }
+
+    let mut before = state("idle", "none");
+    before.insert("damages".into(), json!(0));
+    before.insert("ptrLive".into(), json!([[0, 0, 0]]));
+    before.insert("blobLive".into(), json!([[[0], [0]]]));
+
+    let mut pointer = before.clone();
+    pointer.insert("damages".into(), json!(1));
+    pointer.insert("ptrLive".into(), json!([[-1, 0, 0]]));
+    let action = infer(&before, &pointer).unwrap();
+    assert_eq!(action.name, "PointerDamage");
+    assert_eq!(
+        (action.actor, action.document, action.replica),
+        (None, 1, 1)
+    );
+
+    let mut blob = before.clone();
+    blob.insert("damages".into(), json!(1));
+    blob.insert("blobLive".into(), json!([[[0], []]]));
+    let action = infer(&before, &blob).unwrap();
+    assert_eq!(action.name, "BlobDamage");
+    assert_eq!(
+        (action.actor, action.document, action.replica),
+        (None, 1, 2)
+    );
+}
+
+#[test]
 fn transaction_planning_and_rejection_are_distinct_actions() {
     let mut before = state("open", "none");
     before.insert("prep".into(), json!([]));
@@ -770,6 +829,14 @@ corpus_cases! {
     shared_transaction_seed_4 => "sim-SharedPublication-SharedTransactions-s4.json",
     namespace_transaction_seed_1 => "sim-SharedPublication-NamespaceTransactions-s1.json",
     namespace_transaction_seed_2 => "sim-SharedPublication-NamespaceTransactions-s2.json",
+    repair_seed_1 => "sim-SharedPublication-Repair-s1.json",
+    repair_seed_2 => "sim-SharedPublication-Repair-s2.json",
+    repair_seed_3 => "sim-SharedPublication-Repair-s3.json",
+    repair_seed_4 => "sim-SharedPublication-Repair-s4.json",
+    scrub_seed_1 => "sim-SharedPublication-Scrub-s1.json",
+    scrub_seed_2 => "sim-SharedPublication-Scrub-s2.json",
+    reported_repair_seed_1 => "sim-SharedPublication-ReportedRepair-s1.json",
+    reported_repair_seed_2 => "sim-SharedPublication-ReportedRepair-s2.json",
     transaction_two_documents_witness => "witness-transaction-two-documents.json",
     transaction_digest_preconditions_witness => "witness-transaction-digest-conditions.json",
     transaction_digest_rejected_witness => "witness-transaction-digest-rejected.json",
@@ -791,6 +858,15 @@ corpus_cases! {
     recovered_rollback_collection_witness => "witness-recovery-collects-rollback.json",
     rollback_collection_witness => "witness-rollback-collects.json",
     stale_recovery_restart_witness => "witness-stale-recovery-restarts.json",
+    pointer_replica_lost_witness => "witness-pointer-replica-lost.json",
+    pointer_repair_syncs_witness => "witness-pointer-repair-syncs.json",
+    blob_replica_lost_witness => "witness-blob-replica-lost.json",
+    blob_repair_syncs_witness => "witness-blob-repair-syncs.json",
+    scrub_repairs_pointer_witness => "witness-scrub-repairs-pointer.json",
+    scrub_repairs_blob_witness => "witness-scrub-repairs-blob.json",
+    blob_reported_witness => "witness-blob-reported.json",
+    reported_blob_drained_witness => "witness-reported-blob-drained.json",
+    backlog_overflows_witness => "witness-backlog-overflows.json",
     write_collection_witness => "witness-write-collects.json",
 }
 
@@ -885,6 +961,14 @@ fn the_unit_corpus_exercises_publication_transaction_collection_and_recovery() {
         "DirectoryRename",
         "RecoveryBegin",
         "RecoveryStep",
+        "PointerDamage",
+        "PointerRepairRename",
+        "BlobDamage",
+        "BlobRepairRename",
+        "ScrubList",
+        "ScrubVisit",
+        "ReportedRead",
+        "ReportedRepair",
     ] {
         assert!(
             actions.contains(required),

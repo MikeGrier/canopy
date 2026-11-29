@@ -2756,3 +2756,55 @@ reduced M12 configuration sets, all directory and node-removal quotient soundnes
 replay, audience tags, the full shared-publication conformance module, and the full in-scope crate
 suite provide the completion evidence. Burpy and Condor-1 used the published `mikegrier/coord`
 checkpoint so the formal and implementation gates reconciled against one source revision.
+
+## Moved 2026-11-26 -- Direct repair and replica damage
+
+### <a id="m12-3"></a>M12-3 -- Direct repair from bounded external replica damage is modelled and replayed. *(completed 2026-11-26 00:46:59 -05:00)*
+
+[SharedPublication.tla](spec/SharedPublication.tla) models bounded, atomic live and durable loss of
+pointer and blob replicas, direct pointer and blob repair under writer exclusion, the odd
+modification-count bracket, recovery-required refusal, the pointer re-read, and verified named blob
+sources. The repair transition properties distinguish a stale pointer report, an unverified blob
+source, missing exclusion and recovery-required repair. [QuotientSoundness.tla](spec/QuotientSoundness.tla)
+checks the repair region with the damage counter and named-document view, proving that repair never
+makes an unnamed blob version nameable.
+
+The Store conformance bridge removes real MemFs replicas, drives `repair_pointer_as` and
+`repair_blob_as` at the model's Store checkpoints, and replays the generated damage and repair
+corpus. Raw and reduced repair configurations, their controls and witnesses, the repair soundness
+configuration, audience tags and the repair corpus tests complete the item.
+
+## Moved 2026-11-26 -- Scrub snapshot and retry
+
+### <a id="m12-4"></a>M12-4 -- Scrub snapshot, per-document repair, removal races and retry are modelled and replayed. *(completed 2026-11-26 02:29:58 -05:00)*
+
+[SharedPublication.tla](spec/SharedPublication.tla) models a settled listing as a snapshot, then a
+fresh writer hold for each listed document. A removal after listing leaves the visit empty rather
+than unrepairable, other operations interleave between visits, each visit reuses the direct repair
+rules, and a failed visit leaves the remaining list for a fresh retry. The quotient keeps the list
+and report state and its soundness check covers repair, failure and concurrent reset transitions.
+
+[Store::scrub_content](src/store/scrub.rs) now skips a stale listed entry only when every pointer
+replica is absent, while other `PointerUnavailable` states remain unrepairable. The Store race test
+captures the list, removes the document and proves the later visit reports no damage. The
+conformance bridge binds list and visit commands to Store with explicit nonces; bounded simulations,
+pointer and blob repair witnesses, controls, audience tags and the focused Store replay tests
+complete the item.
+
+## Moved 2026-11-26 -- Report-driven repair backlog
+
+### <a id="m12-5"></a>M12-5 -- Bounded read reports, oldest eviction, loss and reverified drain are modelled and replayed. *(completed 2026-11-26 04:22:16 -05:00)*
+
+[SharedPublication.tla](spec/SharedPublication.tla) models report creation at a read that found a
+damaged blob, deduplicates identities, evicts the oldest entry at the configured limit, forgets the
+process-local queue on close or crash, and drains it under writer exclusion only after a fresh
+verified-source check. A failed drain requeues the entry, while a stale or unrepairable identity is
+removed without inventing content. The quotient ranks backlog versions and reader samples relative
+to their named counters and cells, and its report-read/drain soundness closure keeps the queue and
+dropped count exact.
+
+The Store conformance bridge runs reads through the real rotation/report path and drains through
+`repair_reported_damage_with`, checking the Store backlog length and dropped count at each model
+step. Reduced note, drain, retry, loss, oldest-eviction and positive configurations pass with their
+controls and witnesses, and the generated report simulations and counterexample traces replay
+against Store. Audience-tag checks and the focused backlog tests complete the item.

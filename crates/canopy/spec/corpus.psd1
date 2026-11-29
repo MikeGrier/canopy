@@ -39,6 +39,9 @@
         @{ Spec = 'SharedPublication'; Config = 'SharedPublication-SharedPublication'; Depth = 160; Seeds = 4; Walks = 2000; Select = 'distinct'; KindState = @('pc', 'att', 'wph', 'log', 'runPhase') }
         @{ Spec = 'SharedPublication'; Config = 'SharedPublication-SharedTransactions'; Depth = 160; Seeds = 4; Walks = 2000; Select = 'distinct'; KindState = @('pc', 'att', 'wph', 'log', 'runPhase') }
         @{ Spec = 'SharedPublication'; Config = 'SharedPublication-NamespaceTransactions'; Depth = 200; Seeds = 2; Walks = 1000; Select = 'distinct'; KindState = @('pc', 'att', 'wph', 'log', 'runPhase') }
+        @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Repair'; Depth = 160; Seeds = 4; Walks = 1000; Select = 'distinct'; KindState = @('pc', 'att', 'wph', 'log', 'runPhase') }
+        @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Scrub'; Depth = 200; Seeds = 2; Walks = 500; Select = 'distinct'; KindState = @('pc', 'att', 'wph', 'log', 'runPhase') }
+        @{ Spec = 'SharedPublication'; Config = 'SharedPublication-ReportedRepair'; Depth = 180; Seeds = 2; Walks = 500; Select = 'distinct'; KindState = @('pc', 'att', 'wph', 'rphase', 'log') }
         @{ Spec = 'Coordination'; Config = 'Coordination'; Depth = 60; Seeds = 4 }
         @{ Spec = 'Coordination'; Config = 'Coordination-ThreeProcs'; Depth = 60; Seeds = 2 }
         @{ Spec = 'Coordination'; Config = 'Coordination-Txn'; Depth = 60; Seeds = 2 }
@@ -76,6 +79,15 @@
         @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Witness-ADirectoryIsCreatedAndRenamed'; Name = 'directory-created-renamed' }
         @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Witness-ARecoveryCreatesADirectory'; Name = 'recovery-creates-directory' }
         @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Witness-StaleRecoveryRestarts'; Name = 'stale-recovery-restarts' }
+        @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Witness-APointerReplicaIsLost'; Name = 'pointer-replica-lost' }
+        @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Witness-APointerRepairSyncs'; Name = 'pointer-repair-syncs' }
+        @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Witness-ABlobReplicaIsLost'; Name = 'blob-replica-lost' }
+        @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Witness-ABlobRepairSyncs'; Name = 'blob-repair-syncs' }
+        @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Witness-AScrubRepairsAPointer'; Name = 'scrub-repairs-pointer' }
+        @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Witness-AScrubRepairsABlob'; Name = 'scrub-repairs-blob' }
+        @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Witness-ABlobIsReported'; Name = 'blob-reported' }
+        @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Witness-AReportedBlobIsDrained'; Name = 'reported-blob-drained' }
+        @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Witness-ABacklogOverflows'; Name = 'backlog-overflows' }
     )
     Counterexamples = @(
         @{ Spec = 'PointerPublication'; Config = 'PointerPublication-NoCollectSync'; Name = 'DANGLING-DURABLE'; Departs = '#11' }

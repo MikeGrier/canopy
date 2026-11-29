@@ -69,10 +69,15 @@ fn checkpoint(action: &Action, implementation: Implementation) -> Option<Class> 
         "RecSync" | "RecClrSync" | "RvClrSync" => Document::RecordSync,
         "RecClr" | "RvClr" => Document::RecordTruncate,
         "RvRecSync" => Document::RecordLook,
-        "PtrRen" | "RvRen" | "RsRen" | "TxRen" => Document::PtrRename(replica),
-        "PtrSync" | "RvSync" | "RsSync" | "TxSync" | "CollSync" | "RvCollSync" | "RbCollSync" => {
-            Document::PtrSync(replica)
+        "PtrRen" | "RvRen" | "RsRen" | "TxRen" | "PointerRepairRename" => {
+            Document::PtrRename(replica)
         }
+        "PtrSync" | "RvSync" | "RsSync" | "TxSync" | "CollSync" | "RvCollSync" | "RbCollSync"
+        | "PointerRepairSync" => Document::PtrSync(replica),
+        "PointerRepairRead" => Document::PtrRead,
+        "BlobRepairRead" => Document::BlobRead(replica),
+        "BlobRepairRename" => Document::BlobRename(replica),
+        "BlobRepairSync" => Document::BlobSync(replica),
         "CollRead" | "RvCollRead" | "RbCollRead" => Document::PtrRead,
         "CollRem" | "RvCollRem" | "RbCollRem" => Document::BlobList(replica),
         "Begin" | "Prepare" | "End" => Document::LogAppend,
@@ -121,6 +126,12 @@ fn phase_checkpoint(phase: &str, replica: usize, implementation: Implementation)
         "rbCollSync" => "RbCollSync",
         "rbCollRem" => "RbCollRem",
         "rbCollFsync" => "RbCollFsync",
+        "ptrRepairRead" => "PointerRepairRead",
+        "ptrRepairRen" => "PointerRepairRename",
+        "ptrRepairSync" => "PointerRepairSync",
+        "blobRepairRead" => "BlobRepairRead",
+        "blobRepairRen" => "BlobRepairRename",
+        "blobRepairSync" => "BlobRepairSync",
         "txRen" => "TxRen",
         "txSync" => "TxSync",
         "rsRen" => "RsRen",
@@ -164,6 +175,44 @@ struct Replay<'trace> {
 impl<'trace> Replay<'trace> {
     fn checkpoint(&self, index: usize) -> Option<Class> {
         let action = &self.actions[index];
+        if matches!(action.name, "ReportedRepair" | "ReportedRepairFails") {
+            let state = &self.trace.states[index];
+            let version = state["wkeep"][0].as_u64()?;
+            let blobs = state["blobLive"][action.document - 1].as_array()?;
+            return blobs
+                .iter()
+                .position(|replica| {
+                    !replica
+                        .as_array()
+                        .is_some_and(|versions| versions.iter().any(|value| value == version))
+                })
+                .map(|replica| Class::Document(Document::BlobRename(replica)))
+                .or_else(|| {
+                    (action.name == "ReportedRepairFails")
+                        .then_some(Class::Contract(Contract::Count))
+                });
+        }
+        if matches!(action.name, "ScrubVisit" | "ScrubFails") {
+            let state = &self.trace.states[index];
+            let document = action.document.saturating_sub(1);
+            let pointers = state["ptrLive"][document].as_array()?;
+            if let Some(replica) = pointers.iter().position(|value| value.as_i64() == Some(-1)) {
+                return Some(Class::Document(Document::PtrRename(replica)));
+            }
+            let version = pointers[0].as_u64()?;
+            let blobs = state["blobLive"][document].as_array()?;
+            return blobs
+                .iter()
+                .position(|replica| {
+                    !replica
+                        .as_array()
+                        .is_some_and(|versions| versions.iter().any(|value| value == version))
+                })
+                .map(|replica| Class::Document(Document::BlobRename(replica)))
+                .or_else(|| {
+                    (action.name == "ScrubFails").then_some(Class::Contract(Contract::Count))
+                });
+        }
         if action.name != "TxRen" {
             return checkpoint(action, self.implementation);
         }
@@ -249,18 +298,51 @@ impl<'trace> Replay<'trace> {
         let expected = projection::model(&self.world, &self.trace.states[index + 1]);
         let observed = projection::observe(&self.world, &self.mem)?;
         if observed != expected {
+            let record = self.world.directory_record();
+            let live_debt = self.mem.read(&record).unwrap_or_default();
+            let durable = self.mem.fork().simulate_restart();
+            let durable_debt = durable.read(&record).unwrap_or_default();
             return Err(format!(
-                "after {}: {observed:?}, expected {expected:?}",
-                self.actions[index].name
+                "after {}: {observed:?}, expected {expected:?}; live debt {:?}, durable debt {:?}",
+                self.actions[index].name,
+                String::from_utf8_lossy(&live_debt),
+                String::from_utf8_lossy(&durable_debt)
             ));
         }
         let previous = contract::model(&self.trace.states[index]);
         let expected = contract::model(&self.trace.states[index + 1]);
         let observed = contract::observe(&self.mem, self.implementation, self.observer.as_ref());
         if let Some(error) = contract::differ(&previous, &expected, &self.seen, &observed) {
-            return Err(error);
+            let reply = self.actions[index]
+                .actor
+                .and_then(|actor| self.process(actor).ok())
+                .and_then(Process::returned);
+            return Err(format!("{error}; Store reply {reply:?}"));
         }
         self.seen = observed;
+        if matches!(
+            self.actions[index].name,
+            "ReportedRead" | "ReportedRepair" | "ReportedRepairRetry"
+        ) && let Some(actor) = self.actions[index].actor
+        {
+            let expected_backlog = &self.trace.states[index + 1]["repairBacklog"];
+            let expected = (
+                expected_backlog
+                    .as_array()
+                    .expect("repair backlog is a sequence")
+                    .len(),
+                self.trace.states[index + 1]["backlogDropped"]
+                    .as_u64()
+                    .expect("backlog dropped count is natural"),
+            );
+            let actual = self.process(actor)?.repair_backlog()?;
+            if actual != expected {
+                return Err(format!(
+                    "after {}: Store backlog {actual:?}, expected {expected:?}",
+                    self.actions[index].name
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -276,6 +358,10 @@ impl<'trace> Replay<'trace> {
         let mut rejected = false;
         let mut quiesce_before = false;
         let mut quiesce_after = false;
+        let mut repair = None;
+        let mut scrub_list = false;
+        let mut scrub_visit = None;
+        let mut repair_reported = false;
         for (offset, action) in self.actions.iter().enumerate().skip(index + 1) {
             if action.actor != Some(actor) {
                 continue;
@@ -341,6 +427,11 @@ impl<'trace> Replay<'trace> {
                     picked = true;
                 }
                 "IngRen" | "IngSync" => ingested = true,
+                "PointerRepairStart" => repair = Some((false, action.document)),
+                "BlobRepairStart" => repair = Some((true, action.document)),
+                "ScrubListStart" => scrub_list = true,
+                "ScrubVisitStart" => scrub_visit = Some(action.document),
+                "ReportedRepairStart" => repair_reported = true,
                 "Reject" => rejected = true,
                 "EndEmpty" => empty = true,
                 "Quiesce" if modification => quiesce_after = true,
@@ -350,6 +441,18 @@ impl<'trace> Replay<'trace> {
         }
         if rejected || empty && !ingested {
             Command::Empty
+        } else if scrub_list {
+            Command::ScrubList
+        } else if let Some(document) = scrub_visit {
+            Command::ScrubVisit { document }
+        } else if repair_reported {
+            Command::RepairReported
+        } else if let Some((blob, document)) = repair {
+            if blob {
+                Command::RepairBlob { document }
+            } else {
+                Command::RepairPointer { document }
+            }
         } else if picked || logged {
             Command::BracketedWrite {
                 swaps,
@@ -447,6 +550,7 @@ impl<'trace> Replay<'trace> {
                 | "PrepareFails"
                 | "RollbackStart"
                 | "RollbackCollectionFails"
+                | "ScrubFails"
                 | "OpenFails"
                 | "CloseFails"
         ) {
@@ -459,6 +563,9 @@ impl<'trace> Replay<'trace> {
             return Some(Class::Document(Document::LogAppend));
         }
         let state = &self.trace.states[index];
+        if action.name == "ScrubFails" {
+            return self.checkpoint(index);
+        }
         if action.name == "RecStop"
             && let Some(actor) = action.actor
             && (state["pc"][actor - 1] == "recCount"
@@ -512,6 +619,41 @@ impl<'trace> Replay<'trace> {
                     process.end();
                 }
                 self.processes[actor - 1] = None;
+            }
+            "ReportedRead" => {
+                self.process(actor)?.command(
+                    Command::ReadReported {
+                        document: action.document,
+                    },
+                    None,
+                )?;
+            }
+            "PointerDamage" => {
+                let entry = self.world.entry(action.document - 1, action.replica - 1);
+                self.mem
+                    .remove_file(&entry)
+                    .map_err(|error| error.to_string())?;
+                self.mem
+                    .fsync(entry.parent().expect("a pointer entry has a parent"))
+                    .map_err(|error| error.to_string())?;
+            }
+            "BlobDamage" => {
+                let version = self.trace.states[index]["ptrLive"][action.document - 1][0]
+                    .as_u64()
+                    .and_then(|value| usize::try_from(value).ok())
+                    .expect("blob damage follows a settled pointer");
+                let entry = self.world.blob_entry(
+                    self.mem.as_ref(),
+                    action.document - 1,
+                    action.replica - 1,
+                    version,
+                )?;
+                self.mem
+                    .remove_file(&entry)
+                    .map_err(|error| error.to_string())?;
+                self.mem
+                    .fsync(entry.parent().expect("a blob entry has a parent"))
+                    .map_err(|error| error.to_string())?;
             }
             "Crash" => {
                 for process in self.processes.iter_mut().flatten() {

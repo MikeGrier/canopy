@@ -2,7 +2,7 @@
 ----------------------- MODULE SharedPublicationCheck ----------------------
 EXTENDS SharedPublication
 
-ASSUME MaxReads = 0 /\ MaxUpgrades = 0 /\ ~Callbacks /\ ~Notifications
+ASSUME (MaxReads = 0 \/ MaxBacklog > 0) /\ MaxUpgrades = 0 /\ ~Callbacks /\ ~Notifications
 
 \* Versions something other than a blob replica names. A blob version outside this set is
 \* never named again -- every step writes the generation or a version already named -- and
@@ -14,6 +14,7 @@ NamedVersions ==
      \cup {ptrDur[document][replica] : document \in Docs, replica \in Ptr}
      \cup {record[document].live : document \in Docs}
      \cup {record[document].dur : document \in Docs}
+     \cup {repairBacklog[index].version : index \in DOMAIN repairBacklog}
      \cup wkeep) \cap Vers
 
 ReferencedVersions ==
@@ -40,6 +41,11 @@ RankedSwaps(swaps) ==
          precondition |-> swaps[index].precondition,
          expected |-> VersionRank(swaps[index].expected)]]
 
+RankedBacklog ==
+    [index \in DOMAIN repairBacklog |->
+        [doc |-> repairBacklog[index].doc,
+         version |-> VersionRank(repairBacklog[index].version)]]
+
 RankedDocuments ==
     <<[document \in Docs |-> [replica \in Ptr |-> VersionRank(ptrLive[document][replica])]],
       [document \in Docs |-> [replica \in Ptr |-> VersionRank(ptrDur[document][replica])]],
@@ -57,6 +63,18 @@ RelativeTransaction ==
     <<a - b, log, stage # 0, IF stage = 0 THEN 0 ELSE stage - a,
       ptgt # 0, IF ptgt = 0 THEN 0 ELSE ptgt - a>>
 
+RelativeCount(value) == IF value = NoVal THEN NoVal ELSE value - count
+RelativeCell(value, cell) == IF value = NoVal THEN NoVal ELSE value - cell
+ReaderView ==
+    <<rphase,
+      [holder \in Procs |-> RelativeCount(rbefore[holder])],
+      [holder \in Procs |-> RelativeCell(rseenA[holder], a)],
+      [holder \in Procs |-> RelativeCell(rseenB[holder], b)],
+      [holder \in Procs |-> IF rpart[holder] = NoVal THEN NoVal
+                            ELSE 2 * rpart[holder] - count],
+      [holder \in Procs |-> RelativeCount(scache[holder])],
+      disc>>
+
 RememberedGenerations ==
     [holder \in Procs |-> mygen[holder] = gen]
 
@@ -72,8 +90,9 @@ RelevantIntervention ==
 
 QuotientView ==
     <<adm, pc, req, lockHolder, owner, fence, trusted, count % 2,
-      VersionRank(gen), RelativeTransaction, reader, terminatedIn, counts, RankedDocuments,
-      wph, wdoc, wix, RankedVersions(wkeep), runPhase, SavedCountClasses,
+      VersionRank(gen), RelativeTransaction, ReaderView, terminatedIn, counts, RankedDocuments,
+      wph, wdoc, wix, RankedVersions(wkeep), damages, scrubListed, scrubUnrepairable,
+      RankedBacklog, backlogDropped, runPhase, SavedCountClasses,
     RelevantUnitReadiness, RelevantRequestIntent, directoryLive, directoryDurable,
     directoryTorn, runDirectories, RelevantIntervention, RememberedGenerations,
     writes, ordinaryRequests, rkinds>>
@@ -90,7 +109,8 @@ QuotientTypeOK ==
 
 \* Audience: internal.
 DocumentWorkUsesCurrentGeneration ==
-    wph # "none" => (lockHolder # None /\ mygen[lockHolder] = gen)
+    wph # "none" /\ wph \notin {"damagePtr", "damageBlob"}
+        => (lockHolder # None /\ mygen[lockHolder] = gen)
 
 \* Audience: internal.
 SavedRecoveryCountNeverLeads ==
@@ -116,6 +136,7 @@ RecoveryRequest(holder) ==
     /\ UNCHANGED <<adm, coord, store, handle, reader, terminatedIn, counts,
                    docs, work, txnDoc, writes, ordinaryRequests>>
     /\ TxnTargets /\ RunState /\ Kinds /\ DirectoryState /\ RecoveryInterleaving
+    /\ DamageCount /\ ScrubState /\ BacklogState
 
 QuotientNext ==
     \/ SpNext /\ ~IsRecoveryRequest

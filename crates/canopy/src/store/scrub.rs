@@ -179,8 +179,6 @@ impl Store {
         mint: &mut dyn FnMut() -> Result<Nonce, StoreError>,
         stamp: &mut Result<(), StoreError>,
     ) -> Result<ContentScrubReport, StoreError> {
-        let mut report = ContentScrubReport::default();
-
         // Settles a pending publication before the walk, so the documents listed and the
         // pointers judged stale are the ones the settled store holds.
         {
@@ -189,17 +187,31 @@ impl Store {
                 self.accumulate_stamp(stamp);
             }
         }
-        for (node, document) in self.list_documents()? {
+        self.scrub_listed_documents(self.list_documents()?, mint, stamp)
+    }
+
+    fn scrub_listed_documents(
+        &self,
+        documents: Vec<(NodePath, DocumentName)>,
+        mint: &mut dyn FnMut() -> Result<Nonce, StoreError>,
+        stamp: &mut Result<(), StoreError>,
+    ) -> Result<ContentScrubReport, StoreError> {
+        let mut report = ContentScrubReport::default();
+        for (node, document) in documents {
             // Per document, not per scrub: a pass over a large store must not hold every
             // other writer off for its whole duration. Each document is checked and repaired
             // atomically; the pass as a whole is not a snapshot.
             let _writer = self.writable()?;
             let mut repaired = _writer.publication_settled;
-            report.documents += 1;
             let subject = format!("{node}/{}", document.as_str());
 
             let read = match self.read_pointer(&node, &document) {
                 Ok(read) => read,
+                Err(StoreError::PointerUnavailable { missing, .. })
+                    if missing == self.genesis.pointer_replica_count =>
+                {
+                    continue;
+                }
                 // No majority: nothing to rebuild from, and canopy never invents a pointer.
                 Err(StoreError::PointerUnavailable { .. }) => {
                     report.unrepairable.push(subject);
@@ -207,6 +219,7 @@ impl Store {
                 }
                 Err(other) => return Err(other),
             };
+            report.documents += 1;
 
             let pointer_intact = read.rejected().is_empty() && read.missing().is_empty();
             if !pointer_intact {
@@ -240,6 +253,15 @@ impl Store {
         }
 
         Ok(report)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn scrub_listed_documents_with(
+        &self,
+        documents: Vec<(NodePath, DocumentName)>,
+        mut nonce_source: impl FnMut() -> Nonce,
+    ) -> Result<ContentScrubReport, StoreError> {
+        self.scrub_listed_documents(documents, &mut || Ok(nonce_source()), &mut Ok(()))
     }
 
     /// Examines every replica of `reference` and rebuilds the ones that fail.

@@ -73,6 +73,8 @@ CONSTANTS
     InitialDirectoryDebt,
     InitialNodeRemoved,
     TransactionPreconditions,
+    MaxDamages,
+    MaxBacklog,
     Fix,         \* the STRANDED-VOTE guard: "record", "resolve" or "none"
     PubControl   \* a fault in the publication or its recovery
 
@@ -81,11 +83,16 @@ ASSUME RecoverySchedule \in {"all", "stale-completion"}
 ASSUME InitialDirectoryDebt \in Nat
 ASSUME InitialNodeRemoved \in BOOLEAN
 ASSUME TransactionPreconditions \in {"unconditional", "all"}
+ASSUME MaxDamages \in Nat
+ASSUME MaxBacklog \in Nat
 ASSUME RecoverySchedule = "stale-completion" => Procs = {1, 2}
 ASSUME NPtr \in Nat /\ NPtr % 2 = 1 /\ NBlob \in Nat \ {0}
 ASSUME Fix \in {"record", "resolve", "none"}
 ASSUME PubControl \in {"none", "open-settles", "recovery-skips-a-document",
-                       "recovery-leaves-the-documents", "resume-stale-recovery"}
+                       "recovery-leaves-the-documents", "resume-stale-recovery",
+                       "repair-without-exclusion", "repair-stale-pointer",
+                       "repair-unverified-blob", "repair-under-recovery",
+                       "scrub-reports-removed"}
 ASSUME UnloggedRecovery = ~Txn
 
 Ptr == 1..NPtr
@@ -132,6 +139,11 @@ VARIABLES
     directoryTorn,
     runDirectories,
     unitIntervened,
+    damages,
+    scrubListed,
+    scrubUnrepairable,
+    repairBacklog,
+    backlogDropped,
     writes,
     ordinaryRequests,
     rkinds       \* ghost, MixedWrites: which kinds of write recovery has rolled forward
@@ -141,7 +153,8 @@ docs == <<ptrLive, ptrDur, blobLive, blobDur, record, prep, removeNodes,
 work == <<wph, wdoc, wix, wkeep>>
 spvars == <<vars, docs, work, txnDoc, runPhase, runCount, unitReady,
             requestRecovery, directoryLive, directoryDurable, directoryTorn,
-            runDirectories, unitIntervened, writes, ordinaryRequests, rkinds>>
+            runDirectories, unitIntervened, damages, scrubListed, scrubUnrepairable,
+            repairBacklog, backlogDropped, writes, ordinaryRequests, rkinds>>
 
 Holding(f, v) == Cardinality({r \in Ptr : f[r] = v})
 Majority(f) ==
@@ -165,7 +178,11 @@ Phases == {"none", "planned", "planRemove", "planRemoveAtDocument", "planRemoveB
            "rbCollRead", "rbCollSync", "rbCollRem", "rbCollFsync", "rbDone",
            "dirAppend", "dirAppendSync", "dirAppendRepair", "dirAppendTorn", "dirCreate",
            "dirRename", "nodeRen", "nodeSync", "nodeDone",
-           "unitStart", "unitTxnDone", "claimsDone", "dirSync", "dirClear", "dirClearSync", "dirDone"}
+           "unitStart", "unitTxnDone", "claimsDone", "dirSync", "dirClear", "dirClearSync", "dirDone",
+           "ptrRepairRead", "ptrRepairRen", "ptrRepairSync",
+           "blobRepairRead", "blobRepairRen", "blobRepairSync",
+           "scrubList", "scrubVisit", "scrubFailed",
+           "reportedDrain", "reportedRetry"}
 
 RunPhases == {"none", "directories", "publication", "transaction", "collection", "claims", "completion"}
 
@@ -264,6 +281,12 @@ SpTypeOK ==
     /\ directoryTorn \in BOOLEAN
     /\ runDirectories \in [Procs -> 0..InitialDirectoryDebt + 1]
     /\ unitIntervened \in [Procs -> BOOLEAN]
+    /\ damages \in 0..MaxDamages
+    /\ scrubListed \in SUBSET Docs
+    /\ scrubUnrepairable \in SUBSET Docs
+    /\ repairBacklog \in Seq([doc : Docs, version : Vers])
+    /\ Len(repairBacklog) <= MaxBacklog
+    /\ backlogDropped \in Nat
     /\ writes \in 0..MaxRequests
     /\ ordinaryRequests \in 0..MaxRequests
     /\ rkinds \in SUBSET {"unlogged", "logged"}
@@ -288,6 +311,11 @@ SpInit ==
     /\ directoryTorn = FALSE
     /\ runDirectories = [holder \in Procs |-> 0]
     /\ unitIntervened = [holder \in Procs |-> FALSE]
+    /\ damages = 0
+    /\ scrubListed = {}
+    /\ scrubUnrepairable = {}
+    /\ repairBacklog = <<>>
+    /\ backlogDropped = 0
     /\ writes = 0
     /\ ordinaryRequests = 0
     /\ rkinds = {}
@@ -386,6 +414,9 @@ SAdmit(p) ==
 \* An operation that ends before its first effect.
 SEndEmpty(p) ==
     /\ EndEmpty(p)
+    /\ wph \notin {"ptrRepairRead", "ptrRepairRen", "ptrRepairSync",
+                   "blobRepairRead", "blobRepairRen", "blobRepairSync",
+                   "scrubList", "scrubVisit"}
     /\ wph' = "done" /\ wdoc' = 0 /\ wix' = 1 /\ wkeep' = {}
     /\ UNCHANGED <<docs, txnDoc>>
 
@@ -447,7 +478,12 @@ SReject(p) ==
 
 SIngest(p) == Ingest(p) /\ wph = "staged" /\ UNCHANGED <<docs, work, txnDoc>>
 
-SEnd(p) == End(p) /\ UNCHANGED <<docs, work, txnDoc>>
+SEnd(p) ==
+    /\ End(p)
+    /\ wph \notin {"ptrRepairRead", "ptrRepairRen", "ptrRepairSync",
+                   "blobRepairRead", "blobRepairRen", "blobRepairSync",
+                   "scrubList", "scrubVisit"}
+    /\ UNCHANGED <<docs, work, txnDoc>>
 
 SRecSwap1(p) == RecSwap1(p) /\ wph = "txDone" /\ NoWork /\ UNCHANGED docs
 
@@ -482,6 +518,239 @@ STerminate(p) ==
             /\ wph' = "none" /\ wdoc' = 0 /\ wix' = 1 /\ wkeep' = {} /\ txnDoc' = 0
        ELSE UNCHANGED <<work, prep, txnDoc>>
     /\ UNCHANGED <<ptrLive, ptrDur, blobLive, blobDur, record>>
+
+-----------------------------------------------------------------------------
+(* Replica damage and direct repair.                                       *)
+
+MaintenanceReady(p) ==
+    /\ (\/ W(p) /\ pc[p] = "open"
+        \/ PubControl = "repair-without-exclusion" /\ lockHolder = None /\ pc[p] = "idle"
+        \/ PubControl = "repair-under-recovery" /\ W(p) /\ pc[p] = "told" /\ requestRecovery[p])
+    /\ wph = "none"
+    /\ prep = NoPrep /\ removeNodes = NoPrep
+    /\ (PubControl = "repair-under-recovery" \/ ~requestRecovery[p])
+    /\ \A d \in Docs : record[d] = NoRecord
+
+RepairIsWriterExcluded ==
+    \/ \E p \in Procs : W(p) /\ pc[p] = "open"
+    \/ PubControl = "repair-without-exclusion" /\ lockHolder = None
+    \/ PubControl = "repair-under-recovery"
+       /\ \E p \in Procs : W(p) /\ pc[p] = "told" /\ requestRecovery[p]
+
+RepairPhases == {"ptrRepairRead", "ptrRepairRen", "ptrRepairSync",
+                 "blobRepairRead", "blobRepairRen", "blobRepairSync"}
+
+PointerDamage(d, replica) ==
+    /\ damages < MaxDamages /\ lockHolder = None /\ wph = "none"
+    /\ Majority(ptrLive[d]) \in Vers
+    /\ ptrLive[d][replica] = Majority(ptrLive[d])
+    /\ \A document \in Docs : record[document] = NoRecord
+    /\ Unanimous(ptrLive[d])
+    /\ \A other \in Ptr : ptrLive[d][other] = ptrDur[d][other]
+    /\ ptrLive' = [ptrLive EXCEPT ![d][replica] = NoVal]
+    /\ ptrDur' = ptrLive'
+    /\ UNCHANGED <<vars, blobLive, blobDur, record, prep, removeNodes,
+                   nodeLive, nodeDur, work, txnDoc>>
+
+BlobDamage(d, replica, version) ==
+    /\ damages < MaxDamages /\ lockHolder = None /\ wph = "none"
+    /\ version = Majority(ptrLive[d]) /\ version \in Vers
+    /\ \A document \in Docs : record[document] = NoRecord
+    /\ Unanimous(ptrLive[d]) /\ ptrLive[d] = ptrDur[d]
+    /\ version \in blobLive[d][replica]
+    /\ \E source \in Blob : source # replica /\ version \in blobLive[d][source]
+    /\ \A source \in Blob :
+         (version \in blobLive[d][source]) <=> (version \in blobDur[d][source])
+    /\ blobLive' = [document \in Docs |-> [other \in Blob |->
+         IF document = d /\ (other = replica \/ PubControl = "repair-unverified-blob")
+         THEN blobLive[document][other] \ {version} ELSE blobLive[document][other]]]
+    /\ blobDur' = blobLive'
+    /\ UNCHANGED <<vars, ptrLive, ptrDur, record, prep, removeNodes,
+                   nodeLive, nodeDur, work, txnDoc>>
+
+StartPointerRepair(p, d, version) ==
+    /\ MaintenanceReady(p)
+    /\ \E replica \in Ptr : ptrLive[d][replica] = NoVal
+    /\ version \in Vers /\ version <= gen
+    /\ (version = Majority(ptrLive[d]) \/ PubControl = "repair-stale-pointer")
+    /\ wph' = "ptrRepairRead" /\ wdoc' = d /\ wix' = 1 /\ wkeep' = {version}
+    /\ UNCHANGED <<vars, docs, txnDoc>>
+
+PointerRepairRead ==
+    /\ RepairIsWriterExcluded
+    /\ wph = "ptrRepairRead"
+    /\ IF (wkeep = {Majority(ptrLive[wdoc])} \/ PubControl = "repair-stale-pointer")
+            /\ \E replica \in Ptr : ptrLive[wdoc][replica] = NoVal
+       THEN wph' = "ptrRepairRen" /\ wix' = 1 /\ UNCHANGED <<wdoc, wkeep>>
+       ELSE NoWork
+    /\ UNCHANGED <<vars, docs, txnDoc>>
+
+PointerRepairRen ==
+    /\ RepairIsWriterExcluded
+    /\ wph = "ptrRepairRen"
+    /\ IF ptrLive[wdoc][wix] = NoVal
+       THEN /\ ptrLive' = [ptrLive EXCEPT ![wdoc][wix] = CHOOSE version \in wkeep : TRUE]
+            /\ wph' = "ptrRepairSync"
+            /\ UNCHANGED <<wdoc, wix, wkeep>>
+       ELSE IF wix < NPtr
+            THEN ptrLive' = ptrLive /\ wph' = "ptrRepairRen" /\ wix' = wix + 1
+                 /\ UNCHANGED <<wdoc, wkeep>>
+            ELSE ptrLive' = ptrLive /\ NoWork
+    /\ UNCHANGED <<vars, ptrDur, blobLive, blobDur, record, prep,
+                   removeNodes, nodeLive, nodeDur, txnDoc>>
+
+PointerRepairSync ==
+    /\ RepairIsWriterExcluded
+    /\ wph = "ptrRepairSync"
+    /\ ptrDur' = [ptrDur EXCEPT ![wdoc][wix] = ptrLive[wdoc][wix]]
+    /\ IF wix < NPtr
+       THEN wph' = "ptrRepairRen" /\ wix' = wix + 1
+            /\ UNCHANGED <<wdoc, wkeep, prep, txnDoc>>
+       ELSE NoWork
+    /\ UNCHANGED <<vars, ptrLive, blobLive, blobDur, record, prep,
+                   removeNodes, nodeLive, nodeDur>>
+
+NamedDocumentVersions(d) ==
+    ({ptrLive[d][replica] : replica \in Ptr}
+     \cup {ptrDur[d][replica] : replica \in Ptr}
+     \cup {record[d].live, record[d].dur}
+     \cup {version \in 0..gen :
+            \E index \in DOMAIN prep : prep[index].doc = d /\ prep[index].ver = version}) \cap Vers
+
+StartBlobRepair(p, d, version) ==
+    /\ MaintenanceReady(p)
+    /\ version \in NamedDocumentVersions(d)
+    /\ (PubControl = "repair-unverified-blob"
+        \/ \E source \in Blob : version \in blobLive[d][source])
+    /\ \E replica \in Blob : version \notin blobLive[d][replica]
+    /\ wph' = "blobRepairRead" /\ wdoc' = d /\ wix' = 1 /\ wkeep' = {version}
+    /\ UNCHANGED <<vars, docs, txnDoc>>
+
+BlobRepairRead ==
+    /\ RepairIsWriterExcluded
+    /\ wph = "blobRepairRead"
+    /\ LET version == CHOOSE value \in wkeep : TRUE
+       IN IF \E source \in Blob : version \in blobLive[wdoc][source]
+             \/ PubControl = "repair-unverified-blob"
+          THEN wph' = "blobRepairRen" /\ wix' = 1 /\ UNCHANGED <<wdoc, wkeep>>
+          ELSE NoWork
+    /\ UNCHANGED <<vars, docs, txnDoc>>
+
+BlobRepairRen ==
+    /\ RepairIsWriterExcluded
+    /\ wph = "blobRepairRen"
+    /\ LET version == CHOOSE value \in wkeep : TRUE
+       IN IF version \notin blobLive[wdoc][wix]
+          THEN /\ blobLive' = [blobLive EXCEPT ![wdoc][wix] = @ \cup {version}]
+               /\ wph' = "blobRepairSync"
+               /\ UNCHANGED <<wdoc, wix, wkeep>>
+          ELSE IF wix < NBlob
+               THEN blobLive' = blobLive /\ wph' = "blobRepairRen" /\ wix' = wix + 1
+                    /\ UNCHANGED <<wdoc, wkeep>>
+               ELSE blobLive' = blobLive /\ NoWork
+    /\ UNCHANGED <<vars, ptrLive, ptrDur, blobDur, record, prep,
+                   removeNodes, nodeLive, nodeDur, txnDoc>>
+
+BlobRepairSync ==
+    /\ RepairIsWriterExcluded
+    /\ wph = "blobRepairSync"
+    /\ blobDur' = [blobDur EXCEPT ![wdoc][wix] = blobLive[wdoc][wix]]
+    /\ IF wix < NBlob
+       THEN wph' = "blobRepairRen" /\ wix' = wix + 1
+            /\ UNCHANGED <<wdoc, wkeep, prep, txnDoc>>
+       ELSE NoWork
+    /\ UNCHANGED <<vars, ptrLive, ptrDur, blobLive, record, prep,
+                   removeNodes, nodeLive, nodeDur>>
+
+StartScrub(p) ==
+    /\ MaintenanceReady(p)
+    /\ wph' = "scrubList"
+    /\ UNCHANGED <<vars, docs, wdoc, wix, wkeep, txnDoc>>
+
+ScrubList(p) ==
+    /\ W(p) /\ pc[p] = "open" /\ wph = "scrubList"
+    /\ wph' = "done" /\ wdoc' = 0 /\ wix' = 1 /\ wkeep' = {}
+    /\ UNCHANGED <<vars, docs, txnDoc>>
+
+StartScrubVisit(p) ==
+    /\ MaintenanceReady(p)
+    /\ scrubListed # {}
+    /\ wph' = "scrubVisit" /\ wdoc' = CHOOSE d \in scrubListed :
+         ~\E earlier \in scrubListed : earlier < d
+    /\ wix' = 1 /\ wkeep' = {}
+    /\ UNCHANGED <<vars, docs, txnDoc>>
+
+ScrubVisit(p) ==
+    /\ W(p) /\ pc[p] = "open" /\ wph = "scrubVisit"
+    /\ LET version == Majority(ptrLive[wdoc])
+           repairedPointers == [ptrLive EXCEPT ![wdoc] =
+               [replica \in Ptr |-> IF version \in Vers /\ ptrLive[wdoc][replica] = NoVal
+                                    THEN version ELSE ptrLive[wdoc][replica]]]
+           sourceExists == version \in Vers
+               /\ \E replica \in Blob : version \in blobLive[wdoc][replica]
+           repairedBlobs == [document \in Docs |-> [replica \in Blob |->
+               IF document = wdoc /\ sourceExists
+               THEN blobLive[document][replica] \cup {version}
+               ELSE blobLive[document][replica]]]
+       IN /\ ptrLive' = repairedPointers
+          /\ ptrDur' = ptrLive'
+          /\ blobLive' = repairedBlobs
+          /\ blobDur' = blobLive'
+    /\ wph' = "done" /\ UNCHANGED <<wdoc, wix, wkeep>>
+    /\ UNCHANGED <<vars, record, prep, removeNodes, nodeLive, nodeDur, txnDoc>>
+
+ScrubFails(p) ==
+    /\ W(p) /\ pc[p] = "open" /\ wph = "scrubVisit"
+    /\ wph' = "scrubFailed"
+    /\ UNCHANGED <<vars, docs, wdoc, wix, wkeep, txnDoc>>
+
+BacklogEntry(d, version) == [doc |-> d, version |-> version]
+
+BacklogContains(entry) ==
+    \E index \in DOMAIN repairBacklog : repairBacklog[index] = entry
+
+ReportedReadAfter(p, d) ==
+    /\ ReadAfter(p)
+    /\ pc[p] = "idle" /\ rphase[p] = "after1"
+    /\ LET version == Majority(ptrLive[d])
+       IN /\ version \in Vers
+          /\ \E replica \in Blob : version \in blobLive[d][replica]
+          /\ \E replica \in Blob : version \notin blobLive[d][replica]
+          /\ wdoc' = d /\ wkeep' = {version}
+    /\ UNCHANGED <<docs, wph, wix, txnDoc>>
+
+StartReportedRepair(p) ==
+    /\ MaintenanceReady(p)
+    /\ repairBacklog # <<>>
+    /\ wdoc' = repairBacklog[1].doc
+    /\ wkeep' = {repairBacklog[1].version}
+    /\ wix' = 1
+    /\ wph' = IF repairBacklog[1].version \in NamedDocumentVersions(repairBacklog[1].doc)
+              THEN "reportedDrain" ELSE "reportedRetry"
+    /\ UNCHANGED <<vars, docs, txnDoc>>
+
+ReportedDrain(p) ==
+    /\ W(p) /\ pc[p] = "open" /\ wph = "reportedDrain"
+    /\ LET version == CHOOSE value \in wkeep : TRUE
+           sourceExists == \E replica \in Blob : version \in blobLive[wdoc][replica]
+       IN /\ blobLive' = [d \in Docs |-> [replica \in Blob |->
+                 IF d = wdoc /\ sourceExists
+                 THEN blobLive[d][replica] \cup {version}
+                 ELSE blobLive[d][replica]]]
+          /\ blobDur' = blobLive'
+    /\ wph' = "done"
+    /\ UNCHANGED <<vars, ptrLive, ptrDur, record, prep, removeNodes,
+                   nodeLive, nodeDur, wdoc, wix, wkeep, txnDoc>>
+
+ReportedRepairFails(p) ==
+    /\ W(p) /\ pc[p] = "open" /\ wph = "reportedDrain"
+    /\ wph' = "reportedRetry"
+    /\ UNCHANGED <<vars, docs, wdoc, wix, wkeep, txnDoc>>
+
+ReportedRetry(p) ==
+    /\ W(p) /\ pc[p] = "open" /\ wph = "reportedRetry"
+    /\ wph' = "done"
+    /\ UNCHANGED <<vars, docs, wdoc, wix, wkeep, txnDoc>>
 
 \* EXTERNAL: power loss. Every document reverts to what was durable.
 SCrash ==
@@ -1090,7 +1359,12 @@ SpNextCore ==
           \/ FinishNodePlan(p)
           \/ SBegin(p) \/ SReject(p) \/ SIngest(p) \/ SkipIng(p)
               \/ SPrepare(p) \/ SPrepareFails(p)
-          \/ SAbort(p) \/ SEnd(p) \/ Quiet(Sweep(p)) \/ (Quiet(Quiesce(p)) /\ ~requestRecovery[p])
+          \/ SAbort(p) \/ SEnd(p)
+          \/ Quiet(ReadBefore(p)) \/ Quiet(ReadBefore2(p))
+              \/ Quiet(ObserveA(p)) \/ Quiet(ObserveB(p))
+              \/ Quiet(ReadAfter(p)) \/ Quiet(ReadAfter1(p)) \/ Quiet(ReadAfter2(p))
+          \/ \E d \in Docs : ReportedReadAfter(p, d)
+          \/ Quiet(Sweep(p)) \/ (Quiet(Quiesce(p)) /\ ~requestRecovery[p])
             \/ SRunStart(p) \/ RunUnitEnd(p) \/ Quiet(RecWhole(p)) \/ SRecSwap1(p)
               \/ DirectorySync(p) \/ DirectoryClear(p) \/ DirectoryClearSync(p)
             \/ Quiet(RecSwap2(p)) \/ SRecEnd(p) \/ SRecReset(p)
@@ -1103,6 +1377,13 @@ SpNextCore ==
           \/ CollRead(p) \/ CollSync(p) \/ CollRem(p) \/ CollFsync(p) \/ CollFails(p)
           \/ RvBegin(p) \/ RvRecSync(p) \/ RvRen(p) \/ RvSync(p) \/ RvClr(p)
           \/ RvClrSync(p) \/ RsRen(p) \/ RsSync(p)
+          \/ \E d \in Docs, version \in 0..gen :
+                  \/ StartPointerRepair(p, d, version)
+                  \/ StartBlobRepair(p, d, version)
+          \/ StartScrub(p) \/ ScrubList(p) \/ StartScrubVisit(p)
+              \/ ScrubVisit(p) \/ ScrubFails(p)
+          \/ StartReportedRepair(p) \/ ReportedDrain(p)
+              \/ ReportedRepairFails(p) \/ ReportedRetry(p)
           \/ RvCollRead(p) \/ RvCollSync(p) \/ RvCollRem(p) \/ RvCollFsync(p)
           \/ TxBegin(p) \/ DirectoryIntentAppend(p) \/ DirectoryIntentTorn(p)
           \/ DirectoryIntentSync(p) \/ DirectoryCreate(p) \/ DirectoryRename(p)
@@ -1110,6 +1391,11 @@ SpNextCore ==
           \/ NodeRen(p) \/ NodeSync(p) \/ NodeDone(p)
             \/ RbBegin(p) \/ RbCollRead(p) \/ RbCollSync(p)
             \/ RbCollRem(p) \/ RbCollFsync(p) \/ RbCollFails(p)
+    \/ \E d \in Docs, replica \in Ptr : PointerDamage(d, replica)
+    \/ \E d \in Docs, replica \in Blob, version \in 0..gen :
+         BlobDamage(d, replica, version)
+    \/ PointerRepairRead \/ PointerRepairRen \/ PointerRepairSync
+    \/ BlobRepairRead \/ BlobRepairRen \/ BlobRepairSync
     \/ SCrash
     \/ Quiet(Terminal)
 
@@ -1141,9 +1427,66 @@ OperationCounts ==
     /\ ordinaryRequests' = ordinaryRequests + Cardinality({holder \in Procs :
                     pc[holder] = "idle" /\ pc'[holder] = "waiting" /\ ~requestRecovery'[holder]})
 
+ExternalDamageStep ==
+    /\ crashes' = crashes /\ lockHolder = None
+    /\ wph = "none" /\ wph' = "none"
+    /\ \A d \in Docs : record[d] = NoRecord
+    /\ (ptrLive' # ptrLive \/ blobLive' # blobLive)
+
+DamageCount ==
+    damages' = damages + IF ExternalDamageStep THEN 1 ELSE 0
+
+ScrubVisitUnrepairable ==
+    /\ wph = "scrubVisit"
+    /\ (\/ (\A replica \in Ptr : ptrLive[wdoc][replica] = NoVal)
+           /\ PubControl = "scrub-reports-removed"
+        \/ ~(\A replica \in Ptr : ptrLive[wdoc][replica] = NoVal)
+           /\ \/ Majority(ptrLive[wdoc]) \notin Vers
+              \/ \A replica \in Blob : Majority(ptrLive[wdoc]) \notin blobLive[wdoc][replica])
+
+ScrubState ==
+    /\ scrubListed' = CASE wph # "scrubList" /\ wph' = "scrubList" -> Docs
+                            [] wph = "scrubVisit" /\ wph' = "done" -> scrubListed \ {wdoc}
+                            [] OTHER -> scrubListed
+    /\ scrubUnrepairable' = CASE wph # "scrubList" /\ wph' = "scrubList" -> {}
+                                   [] wph = "scrubVisit" /\ wph' = "done"
+                                       /\ ScrubVisitUnrepairable ->
+                                            scrubUnrepairable \cup {wdoc}
+                                   [] OTHER -> scrubUnrepairable
+
+BacklogReadStep ==
+    /\ \E p \in Procs : rphase[p] = "after1" /\ rphase'[p] = "none"
+    /\ wdoc' \in Docs /\ wkeep' # {}
+
+BacklogLost ==
+    \/ crashes' # crashes
+    \/ \E p \in Procs : pc[p] # "exited" /\ pc'[p] = "exited"
+    \/ \E p \in Procs : pc[p] # "terminated" /\ pc'[p] = "terminated"
+
+BacklogEntryFromRead ==
+    BacklogEntry(wdoc', CHOOSE version \in wkeep' : TRUE)
+
+BacklogState ==
+    /\ repairBacklog' = CASE BacklogLost -> <<>>
+                          [] BacklogReadStep /\ ~BacklogContains(BacklogEntryFromRead) ->
+                               IF MaxBacklog = 0 THEN repairBacklog
+                               ELSE IF Len(repairBacklog) = MaxBacklog
+                                    THEN Tail(repairBacklog) \o <<BacklogEntryFromRead>>
+                                    ELSE repairBacklog \o <<BacklogEntryFromRead>>
+                          [] wph = "reportedDrain" /\ wph' = "done" -> Tail(repairBacklog)
+                          [] wph = "reportedRetry" /\ wph' = "done" ->
+                               Tail(repairBacklog) \o <<repairBacklog[1]>>
+                          [] OTHER -> repairBacklog
+    /\ backlogDropped' = CASE BacklogLost -> 0
+                            [] BacklogReadStep /\ MaxBacklog > 0
+                                 /\ Len(repairBacklog) = MaxBacklog
+                                 /\ ~BacklogContains(BacklogEntryFromRead) ->
+                                     backlogDropped + 1
+                            [] OTHER -> backlogDropped
+
 SpStepFrame ==
     RequestIntent /\ TxnTargets /\ RunState /\ Kinds /\ DirectoryState
-    /\ RecoveryInterleaving /\ OperationCounts
+    /\ RecoveryInterleaving /\ OperationCounts /\ DamageCount /\ ScrubState /\ BacklogState
 
 SpNext == SpNextCore /\ SpStepFrame
 
@@ -1188,7 +1531,8 @@ DurablePointersHaveTheirNode ==
 \* the outcome of a read.
 \* STRANDED-VOTE: with nobody holding writer exclusion, every document has a majority.
 EveryDocumentHasAMajority ==
-    lockHolder = None => \A d \in Docs : Majority(ptrLive[d]) # NoMajority
+    (lockHolder = None /\ \A d \in Docs, replica \in Ptr : ptrLive[d][replica] # NoVal)
+        => \A d \in Docs : Majority(ptrLive[d]) # NoMajority
 
 \* Audience: client. Once recovery has run, the version a document reads as is the one a crash
 \* would leave, and it changes only by a write. Shows through: a read after a write whose holder
@@ -1208,18 +1552,132 @@ AHealthyHolderFindsEveryDocumentSettled ==
             => /\ prep = NoPrep
                /\ \A d \in Docs : /\ record[d] = NoRecord
                                  /\ ptrLive[d] = ptrDur[d]
-                                 /\ Unanimous(ptrLive[d])
+                                 /\ (Unanimous(ptrLive[d]) \/ damages > 0)
 
 OnlyAHolderChangesADocumentStep ==
-    (docs' # docs /\ crashes' = crashes) => \E p \in Procs : W(p)
+    (docs' # docs /\ crashes' = crashes /\ damages' = damages) => \E p \in Procs : W(p)
 
 \* Audience: internal.
 \* Only the holder of writer exclusion changes a document; a crash only loses what was not
 \* durable. Attaching, the open of a handle, changes nothing.
 OnlyAHolderChangesADocument == [][OnlyAHolderChangesADocumentStep]_spvars
 
+\* Audience: internal.
+RepairHoldsExclusionWithAnOddCount ==
+    wph \in RepairPhases => RepairIsWriterExcluded /\ Odd(Visible)
+
+\* Audience: internal.
+RepairRefusesRecoveryRequired ==
+    wph \in RepairPhases => ~\E p \in Procs : requestRecovery[p]
+
+\* Audience: internal.
+PointerRepairOnlyFillsTheMissingReplicaWithTheReadStep ==
+    (wph = "ptrRepairRen" /\ ptrLive' # ptrLive)
+       => \A d \in Docs, replica \in Ptr : ptrLive'[d][replica] # ptrLive[d][replica]
+            => /\ ptrLive[d][replica] = NoVal
+               /\ {ptrLive'[d][replica]} = wkeep
+               /\ ptrLive'[d][replica] = Majority(ptrLive[wdoc])
+
+\* Audience: internal.
+PointerRepairOnlyFillsTheMissingReplicaWithTheRead ==
+    [][PointerRepairOnlyFillsTheMissingReplicaWithTheReadStep]_spvars
+
+\* Audience: internal.
+BlobRepairCopiesOnlyANamedVersionWithAVerifiedSourceStep ==
+    (wph = "blobRepairRen" /\ blobLive' # blobLive)
+       => LET version == CHOOSE value \in wkeep : TRUE
+          IN /\ version \in NamedDocumentVersions(wdoc)
+             /\ \E replica \in Blob : version \in blobLive[wdoc][replica]
+
+\* Audience: internal.
+BlobRepairCopiesOnlyANamedVersionWithAVerifiedSource ==
+    [][BlobRepairCopiesOnlyANamedVersionWithAVerifiedSourceStep]_spvars
+
+\* Audience: internal.
+ScrubHoldsExclusionWithAnOddCount ==
+    wph \in {"scrubList", "scrubVisit"} => \E p \in Procs : W(p) /\ pc[p] = "open" /\ Odd(Visible)
+
+\* Audience: client. A document removed between listing and visiting is skipped, not reported as
+\* damaged. Shows through: a scrub report after a concurrent removal.
+ScrubDoesNotReportRemovedDocuments ==
+    \A d \in scrubUnrepairable : ~\A replica \in Ptr : ptrLive[d][replica] = NoVal
+
+ScrubVisitOnlyRepairsListedDamageStep ==
+    (wph = "scrubVisit" /\ wph' = "done") =>
+        /\ wdoc \in scrubListed
+        /\ \A d \in Docs, replica \in Ptr : ptrLive'[d][replica] # ptrLive[d][replica]
+              => d = wdoc /\ ptrLive[d][replica] = NoVal
+                 /\ ptrLive'[d][replica] = Majority(ptrLive[d])
+        /\ \A d \in Docs, replica \in Blob, version \in 0..gen :
+              version \in blobLive'[d][replica] /\ version \notin blobLive[d][replica]
+              => d = wdoc /\ version = Majority(ptrLive[d])
+                 /\ \E source \in Blob : version \in blobLive[d][source]
+
+\* Audience: internal.
+ScrubVisitOnlyRepairsListedDamage == [][ScrubVisitOnlyRepairsListedDamageStep]_spvars
+
+\* Audience: internal.
+RepairBacklogIsBoundedAndDistinct ==
+    /\ Len(repairBacklog) <= MaxBacklog
+    /\ Cardinality({repairBacklog[index] : index \in DOMAIN repairBacklog}) = Len(repairBacklog)
+
+BacklogEvictionChangesNoReplicasStep ==
+    backlogDropped' > backlogDropped => ptrLive' = ptrLive /\ blobLive' = blobLive
+
+\* Audience: internal.
+BacklogEvictionChangesNoReplicas == [][BacklogEvictionChangesNoReplicasStep]_spvars
+
+ReportedDrainCopiesOnlyAVerifiedNamedBlobStep ==
+    (wph = "reportedDrain" /\ wph' = "done") =>
+        LET version == CHOOSE value \in wkeep : TRUE
+        IN /\ version \in NamedDocumentVersions(wdoc)
+           /\ \A d \in Docs, replica \in Blob :
+                blobLive'[d][replica] # blobLive[d][replica]
+                => d = wdoc
+                   /\ (\/ version \in blobLive[d][replica]
+                       \/ \E source \in Blob : version \in blobLive[d][source])
+
+\* Audience: internal.
+ReportedDrainCopiesOnlyAVerifiedNamedBlob ==
+    [][ReportedDrainCopiesOnlyAVerifiedNamedBlobStep]_spvars
+
 -----------------------------------------------------------------------------
 (* Witnesses: each is violated by a reachable state or step it names.      *)
+
+AScrubSkippedARemovedDocument ==
+    /\ wph = "scrubVisit"
+    /\ \A replica \in Ptr : ptrLive[wdoc][replica] = NoVal
+    /\ wph' = "done"
+    /\ ptrLive' = ptrLive /\ blobLive' = blobLive
+
+Witness_AScrubSkippedARemovedDocument == [][~AScrubSkippedARemovedDocument]_spvars
+AScrubRepairsAPointer == wph = "scrubVisit" /\ wph' = "done" /\ ptrLive' # ptrLive
+Witness_AScrubRepairsAPointer == [][~AScrubRepairsAPointer]_spvars
+AScrubRepairsABlob == wph = "scrubVisit" /\ wph' = "done" /\ blobLive' # blobLive
+Witness_AScrubRepairsABlob == [][~AScrubRepairsABlob]_spvars
+Witness_AScrubFailedWithWorkRemaining == ~(wph = "scrubFailed" /\ scrubListed # {})
+Witness_AScrubCompleted == ~(writes > 0 /\ scrubListed = {} /\ wph = "done")
+Witness_ABlobIsReported == ~(repairBacklog # <<>>)
+Witness_ABacklogOverflows == ~(backlogDropped > 0)
+Witness_AReportedBlobIsDrained ==
+    [][~(wph = "reportedDrain" /\ wph' = "done" /\ blobLive' # blobLive)]_spvars
+AReportFailsAndIsRequeued ==
+    /\ wph = "reportedRetry" /\ wph' = "done"
+    /\ repairBacklog' = Tail(repairBacklog) \o <<repairBacklog[1]>>
+Witness_AReportIsRequeued == [][~AReportFailsAndIsRequeued]_spvars
+ABacklogIsLost == repairBacklog # <<>> /\ repairBacklog' = <<>> /\ BacklogLost
+Witness_ABacklogIsLost == [][~ABacklogIsLost]_spvars
+Witness_APointerReplicaIsLost ==
+    ~(\E d \in Docs, replica \in Ptr : ptrLive[d][replica] = NoVal)
+
+Witness_APointerRepairSyncs == ~(wph = "ptrRepairSync")
+
+Witness_ABlobReplicaIsLost ==
+    ~(\E d \in Docs, replica \in Blob :
+         Majority(ptrLive[d]) \in Vers
+         /\ Majority(ptrLive[d]) \notin blobLive[d][replica])
+
+Witness_ABlobRepairSyncs == ~(wph = "blobRepairSync")
 
 ATransactionRejectsDigestMismatch ==
     \E p \in Procs :

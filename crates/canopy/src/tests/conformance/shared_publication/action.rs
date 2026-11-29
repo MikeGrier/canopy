@@ -27,6 +27,36 @@ fn text<'state>(state: &'state Map<String, Value>, field: &str) -> Result<&'stat
         .ok_or_else(|| format!("{field} is not a model phase"))
 }
 
+fn changed_replica(
+    before: &Map<String, Value>,
+    after: &Map<String, Value>,
+    field: &str,
+) -> Result<Option<(usize, usize)>, String> {
+    let before = before
+        .get(field)
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("{field} is not a model sequence"))?;
+    let after = after
+        .get(field)
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("{field} is not a model sequence"))?;
+    let mut changed = None;
+    for (document, (previous, next)) in before.iter().zip(after).enumerate() {
+        let previous = previous
+            .as_array()
+            .ok_or_else(|| format!("{field} document is not a replica sequence"))?;
+        let next = next
+            .as_array()
+            .ok_or_else(|| format!("{field} document is not a replica sequence"))?;
+        for (replica, (previous, next)) in previous.iter().zip(next).enumerate() {
+            if previous != next && changed.replace((document + 1, replica + 1)).is_some() {
+                return Err(format!("{field} changes more than one replica"));
+            }
+        }
+    }
+    Ok(changed)
+}
+
 fn changed_actor(
     before: &Map<String, Value>,
     after: &Map<String, Value>,
@@ -70,6 +100,64 @@ pub(super) fn infer(
             replica,
         });
     }
+    let work = text(before, "wph")?;
+    let next_work = text(after, "wph")?;
+    let old_damage = before.get("damages").and_then(Value::as_u64).unwrap_or(0);
+    let new_damage = after.get("damages").and_then(Value::as_u64).unwrap_or(0);
+    if let (Some(before_backlog), Some(after_backlog)) = (
+        before.get("repairBacklog").and_then(Value::as_array),
+        after.get("repairBacklog").and_then(Value::as_array),
+    ) && after_backlog.len() > before_backlog.len()
+        && before.get("rphase") != after.get("rphase")
+    {
+        return Ok(Action {
+            name: "ReportedRead",
+            actor: changed_actor(before, after, "rphase")?,
+            document: number(after, "wdoc")?,
+            replica: number(after, "wix")?,
+        });
+    }
+    if before.get("rphase") != after.get("rphase") {
+        let actor = changed_actor(before, after, "rphase")?;
+        let next = after
+            .get("rphase")
+            .and_then(Value::as_array)
+            .and_then(|phases| phases.get(actor.unwrap_or(1) - 1))
+            .and_then(Value::as_str)
+            .ok_or("rphase has no next phase")?;
+        let name = match next {
+            "obsA" => "ReadBefore",
+            "obsB" => "ObserveA",
+            "after1" => "ObserveB",
+            "none" => "ReadAfter",
+            _ => return Err(format!("unrecognized read phase {next}")),
+        };
+        return Ok(Action {
+            name,
+            actor,
+            document,
+            replica,
+        });
+    }
+    if new_damage > old_damage {
+        if let Some((document, replica)) = changed_replica(before, after, "ptrLive")? {
+            return Ok(Action {
+                name: "PointerDamage",
+                actor: None,
+                document,
+                replica,
+            });
+        }
+        if let Some((document, replica)) = changed_replica(before, after, "blobLive")? {
+            return Ok(Action {
+                name: "BlobDamage",
+                actor: None,
+                document,
+                replica,
+            });
+        }
+        return Err("damage increments without changing a replica".to_owned());
+    }
     let actor = changed_actor(before, after, "pc")?
         .or(changed_actor(before, after, "att")?)
         .or_else(|| {
@@ -102,8 +190,6 @@ pub(super) fn infer(
     };
     let previous = phase_of(before, "pc")?;
     let next = phase_of(after, "pc")?;
-    let work = text(before, "wph")?;
-    let next_work = text(after, "wph")?;
     let completed_unit = before
         .get("runPhase")
         .and_then(|phases| phases.get(actor - 1))
@@ -129,6 +215,30 @@ pub(super) fn infer(
     };
     if number(after, "terminations")? > number(before, "terminations")? {
         return result("ProcessEnds");
+    }
+    if previous == "open"
+        && next == "open"
+        && work == "none"
+        && matches!(
+            next_work,
+            "ptrRepairRead" | "blobRepairRead" | "scrubVisit" | "reportedDrain" | "reportedRetry"
+        )
+    {
+        return Ok(Action {
+            name: match next_work {
+                "ptrRepairRead" => "PointerRepairStart",
+                "blobRepairRead" => "BlobRepairStart",
+                "scrubVisit" => "ScrubVisitStart",
+                "reportedDrain" | "reportedRetry" => "ReportedRepairStart",
+                _ => unreachable!(),
+            },
+            actor: Some(actor),
+            document: number(after, "wdoc")?,
+            replica: number(after, "wix")?,
+        });
+    }
+    if previous == "open" && next == "open" && next_work == "scrubList" {
+        return result("ScrubListStart");
     }
     if previous == "open"
         && next == "open"
@@ -236,6 +346,24 @@ pub(super) fn infer(
         "rbCollSync" => Some("RbCollSync"),
         "rbCollRem" => Some("RbCollRem"),
         "rbCollFsync" => Some("RbCollFsync"),
+        "ptrRepairRead" => Some("PointerRepairRead"),
+        "ptrRepairRen" => Some("PointerRepairRename"),
+        "ptrRepairSync" => Some("PointerRepairSync"),
+        "blobRepairRead" => Some("BlobRepairRead"),
+        "blobRepairRen" => Some("BlobRepairRename"),
+        "blobRepairSync" => Some("BlobRepairSync"),
+        "scrubList" => Some("ScrubList"),
+        "scrubVisit" => Some(if next_work == "scrubFailed" {
+            "ScrubFails"
+        } else {
+            "ScrubVisit"
+        }),
+        "reportedDrain" => Some(if next_work == "reportedRetry" {
+            "ReportedRepairFails"
+        } else {
+            "ReportedRepair"
+        }),
+        "reportedRetry" => Some("ReportedRepairRetry"),
         "dirAppend" | "dirAppendRepair" => Some(if next_work == "dirAppendTorn" {
             "DirectoryIntentTorn"
         } else {
