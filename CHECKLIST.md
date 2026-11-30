@@ -15,6 +15,17 @@
 
 - [x] **TLC-1** -- Report numbered pair, configuration, side and elapsed progress from the SharedPublication reduced/raw closure driver, deterministically balance boundary, milestone and item pairs across labelled machines, and verify an exact TLC jar plus a matching JDK-major and model/tool fingerprint before running while preserving TLC outcomes.
 
+- [ ] **TLC-2** -- Persist each distributed SharedPublication closure shard as a uniquely named JSON result in a common tracked repository directory, including assigned pairs, pair outcomes, progress state, and the model/tool fingerprints needed for later aggregation.
+  Each worker commits only `tlc-results/shared-publication-pairs/shard-NN-of-MM.json` for its assigned
+  shard. Aggregate by first requiring exactly one manifest for every shard number from `1` through
+  `MM`; then verify every manifest has the same `schemaVersion`, `shardCount`, `tier`, `closure`,
+  `filter`, `modelFingerprint`, `tlcSha256`, and `jdkMajor`. Confirm the combined `assignedPairs`
+  count equals each manifest's `totalPairs`, every pair name occurs exactly once, and every
+  `completedResults` entry belongs to that shard's assignments. The run is complete only when all
+  manifests have `status = passed`, `checked` equals the assignment count, `mismatched = 0`,
+  `deferred = 0`, and `notRun = 0`; for every completed pair, require `matched = true` and equal
+  reduced/raw outcomes. Preserve the committed shard manifests as the execution record.
+
 - [ ] **SRC-1** -- Remove work-item ids from the Rust sources. The code imported with
   `canopy` and `acadia` cites the originating repository's checklist items in comments, doc
   comments and test text (`TXN-*`, `BG-*`, `CVS-*`, `LOCK-*`, `ECAT-*`, `VFS-*` and similar),

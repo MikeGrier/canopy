@@ -15,6 +15,9 @@
 #   pwsh tools/check-shared-publication-pairs.ps1 -Tier all -Closure -ProgressSeconds 15
 #   pwsh tools/check-shared-publication-pairs.ps1 -Tier all -Closure -Shard 1 -ShardCount 4 -MachineLabel M1
 #   pwsh tools/check-shared-publication-pairs.ps1 -Tier all -Closure -ExpectedModelFingerprint <fingerprint>
+#
+# Each shard writes its durable, mergeable summary to
+# tlc-results/shared-publication-pairs/shard-XX-of-YY.json.
 
 [CmdletBinding()]
 param(
@@ -49,6 +52,7 @@ $checkSpec = Join-Path $specDir 'SharedPublicationCheck.tla'
 $rawSpec = Join-Path $specDir 'SharedPublication.tla'
 $runTlc = Join-Path $PSScriptRoot 'run-tlc.ps1'
 $outDir = Join-Path $repoRoot '.scratch/tlc'
+$resultDir = Join-Path $repoRoot 'tlc-results/shared-publication-pairs'
 
 if (-not (Test-Path -LiteralPath $checkSpec) -or -not (Test-Path -LiteralPath $rawSpec)) {
     Write-Error 'SharedPublicationCheck.tla and SharedPublication.tla are both required' -ErrorAction Continue
@@ -271,10 +275,55 @@ if ($List) {
     exit 0
 }
 
+$startedAtUtc = [DateTimeOffset]::UtcNow.ToString('o')
+$resultPath = Join-Path $resultDir ('shard-{0:D2}-of-{1:D2}.json' -f $Shard, $ShardCount)
+$pairResults = [Collections.Generic.List[object]]::new()
+$assignedPairs = @($pairs | ForEach-Object {
+    [ordered]@{
+        check = $_.Check.BaseName
+        raw = $_.Raw.BaseName
+        tier = Get-Tier $_.Check.FullName
+        boundaryClosure = (Test-BoundaryClosure $_.Raw.FullName)
+        expectedCheck = $_.ExpectedCheck
+        expectedRaw = $_.ExpectedRaw
+    }
+})
+
+function Write-ShardResult([string]$status) {
+    New-Item -ItemType Directory -Force -Path $resultDir | Out-Null
+    $record = [ordered]@{
+        schemaVersion = 1
+        status = $status
+        shard = $Shard
+        shardCount = $ShardCount
+        machineLabel = $MachineLabel
+        startedAtUtc = $startedAtUtc
+        finishedAtUtc = if ($status -eq 'running') { $null } else { [DateTimeOffset]::UtcNow.ToString('o') }
+        tier = $Tier
+        closure = [bool]$Closure
+        filter = @($Filter)
+        totalPairs = $allPairs.Count
+        assignedPairs = $assignedPairs
+        completedResults = @($pairResults)
+        checked = $ran
+        mismatched = $mismatched
+        deferred = $deferred
+        notRun = $pairs.Count - $ran
+        modelFingerprint = $modelFingerprint
+        tlcSha256 = $jarSha256
+        jdkMajor = $javaMajor
+    }
+    $temporaryPath = "$resultPath.tmp"
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    [IO.File]::WriteAllText($temporaryPath, ($record | ConvertTo-Json -Depth 8) + "`n", $utf8)
+    Move-Item -LiteralPath $temporaryPath -Destination $resultPath -Force
+}
+
 $mismatched = 0
 $ran = 0
 $deferred = 0
 $notRun = 0
+Write-ShardResult 'running'
 foreach ($pair in $pairs) {
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $checkOut = Join-Path $outDir ($pair.Check.BaseName + '.out')
@@ -298,6 +347,18 @@ foreach ($pair in $pairs) {
     }
     if (-not $matched) { $mismatched++ }
     $ran++
+    $pairResults.Add([ordered]@{
+        pairNumber = $pairNumber
+        check = $pair.Check.BaseName
+        raw = $pair.Raw.BaseName
+        expectedCheck = $pair.ExpectedCheck
+        expectedRaw = $pair.ExpectedRaw
+        reducedOutcome = $checkActual
+        rawOutcome = $rawActual
+        matched = $matched
+        elapsedSeconds = [int]$clock.Elapsed.TotalSeconds
+    })
+    Write-ShardResult 'running'
     '{0}{1} {2,-52} expected {3}; reduced {4}, raw {5} ({6} s)' -f
         $machinePrefix, $(if ($matched) { 'ok      ' } else { 'MISMATCH' }),
         $pair.Check.BaseName, $pair.ExpectedCheck, $checkActual, $rawActual,
@@ -308,6 +369,8 @@ foreach ($pair in $pairs) {
     }
 }
 
+Write-ShardResult $(if ($mismatched -gt 0 -or $notRun -gt 0) { 'failed' } else { 'passed' })
+"${machinePrefix}result: $resultPath"
 "${machinePrefix}checked: $ran, mismatched: $mismatched, unreduced closure deferred: $deferred"
 if ($notRun -gt 0) { "${machinePrefix}stopped at the first mismatch: $notRun pair(s) not run" }
 if ($mismatched -gt 0) { exit 1 }

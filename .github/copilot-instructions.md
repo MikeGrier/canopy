@@ -512,7 +512,7 @@ below name it unchanged.
   ```
 
   The SHA-256 must be
-  `fdffef247f563ef6edbfd44958d2a82db79e7564e07cb673262d896353fa6713` (GitHub's published
+  `df7cef5d37bcca879817424c001696e07fd094d68a72690449af3045fd972469` (GitHub's published
   digest for the current release asset). Changing the pinned version is a deliberate change to this
   section, not a silent upgrade.
 
