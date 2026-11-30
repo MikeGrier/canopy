@@ -12,7 +12,9 @@
 #   pwsh tools/check-shared-publication-pairs.ps1 -List
 #   pwsh tools/check-shared-publication-pairs.ps1 -Tier item
 #   pwsh tools/check-shared-publication-pairs.ps1 -Filter '*Control-NoGuard*' -FailFast
-#   pwsh tools/check-shared-publication-pairs.ps1 -Tier all -Closure
+#   pwsh tools/check-shared-publication-pairs.ps1 -Tier all -Closure -ProgressSeconds 15
+#   pwsh tools/check-shared-publication-pairs.ps1 -Tier all -Closure -Shard 1 -ShardCount 4 -MachineLabel M1
+#   pwsh tools/check-shared-publication-pairs.ps1 -Tier all -Closure -ExpectedModelFingerprint <fingerprint>
 
 [CmdletBinding()]
 param(
@@ -24,11 +26,23 @@ param(
     [switch]$Closure,
     [string]$Workers = 'auto',
     [int]$HeapGB = 0,
+    [ValidateRange(1, 3600)]
+    [int]$ProgressSeconds = 30,
+    [ValidateNotNullOrEmpty()]
+    [string]$MachineLabel = '',
+    [ValidateRange(1, 64)]
+    [int]$ShardCount = 1,
+    [ValidateRange(1, 64)]
+    [int]$Shard = 1,
+    [ValidatePattern('^([0-9a-fA-F]{64})?$')]
+    [string]$ExpectedModelFingerprint = '',
     [string]$Jar = (Join-Path $env:USERPROFILE '.tla\1.8.0\tla2tools.jar')
 )
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
+$pinnedTlcSha256 = 'FDFFEF247F563EF6EDBFD44958D2A82DB79E7564E07CB673262D896353FA6713'
+$requiredJdkMajor = 25
 $specDir = Join-Path $repoRoot 'crates/canopy/spec'
 $checkSpec = Join-Path $specDir 'SharedPublicationCheck.tla'
 $rawSpec = Join-Path $specDir 'SharedPublication.tla'
@@ -43,10 +57,62 @@ if (-not (Test-Path -LiteralPath $Jar)) {
     Write-Error "tla2tools.jar not found at $Jar" -ErrorAction Continue
     exit 2
 }
+$jarSha256 = (Get-FileHash -LiteralPath $Jar -Algorithm SHA256).Hash
+if ($jarSha256 -ne $pinnedTlcSha256) {
+    Write-Error "tla2tools.jar SHA-256 is $jarSha256, expected $pinnedTlcSha256" -ErrorAction Continue
+    exit 2
+}
 if (-not (Get-Command java -ErrorAction SilentlyContinue)) {
     Write-Error 'java not found on PATH' -ErrorAction Continue
     exit 2
 }
+$javaVersion = & java -version 2>&1 | Select-Object -First 1
+if ($javaVersion -notmatch 'version\s+"(?<major>\d+)') {
+    Write-Error "cannot parse Java version from: $javaVersion" -ErrorAction Continue
+    exit 2
+}
+$javaMajor = [int]$Matches.major
+if ($javaMajor -ne $requiredJdkMajor) {
+    Write-Error "JDK major is $javaMajor, expected $requiredJdkMajor (Microsoft OpenJDK is the pinned distribution)" -ErrorAction Continue
+    exit 2
+}
+
+if ($Shard -gt $ShardCount) {
+    Write-Error "Shard $Shard is outside ShardCount $ShardCount" -ErrorAction Continue
+    exit 2
+}
+
+$machinePrefix = if ($MachineLabel) { "[$MachineLabel] " } else { '' }
+
+function Get-ModelFingerprint {
+    $files = @(
+        Get-ChildItem -LiteralPath $specDir -File |
+            Where-Object { $_.Extension -in @('.tla', '.cfg') }
+        Get-Item -LiteralPath $PSCommandPath, (Join-Path $PSScriptRoot 'run-tlc.ps1'),
+            (Join-Path $PSScriptRoot 'lib/Tlc.ps1')
+    ) | Sort-Object FullName
+    $hash = [Security.Cryptography.SHA256]::Create()
+    try {
+        foreach ($file in $files) {
+            $relative = [IO.Path]::GetRelativePath($repoRoot, $file.FullName).Replace('\', '/')
+            $nameBytes = [Text.Encoding]::UTF8.GetBytes("$relative`0")
+            $contentBytes = [IO.File]::ReadAllBytes($file.FullName)
+            $hash.TransformBlock($nameBytes, 0, $nameBytes.Length, $null, 0) | Out-Null
+            $hash.TransformBlock($contentBytes, 0, $contentBytes.Length, $null, 0) | Out-Null
+        }
+        $hash.TransformFinalBlock([byte[]]@(), 0, 0) | Out-Null
+        return [Convert]::ToHexString($hash.Hash).ToLowerInvariant()
+    } finally {
+        $hash.Dispose()
+    }
+}
+
+$modelFingerprint = Get-ModelFingerprint
+if ($ExpectedModelFingerprint -and $modelFingerprint -ne $ExpectedModelFingerprint.ToLowerInvariant()) {
+    Write-Error "model fingerprint is $modelFingerprint, expected $ExpectedModelFingerprint" -ErrorAction Continue
+    exit 2
+}
+Write-Host "${machinePrefix}toolchain: JDK major $javaMajor; TLC 1.8.0 $jarSha256; model $modelFingerprint"
 
 function Get-Header([string]$path) {
     return (Get-Content -LiteralPath $path |
@@ -75,6 +141,62 @@ function Get-Expectation([string]$path) {
 
 . (Join-Path $PSScriptRoot 'lib/Tlc.ps1')
 
+function Invoke-TlcWithProgress {
+    param(
+        [string]$Label,
+        [string]$Spec,
+        [string]$Config,
+        [string]$OutFile,
+        [string]$PairNumber,
+        [int]$TotalPairs
+    )
+
+    $displayLabel = "$Label $([IO.Path]::GetFileNameWithoutExtension($Config))"
+    Write-Host "${machinePrefix}[$PairNumber/$TotalPairs] ${displayLabel}: starting"
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $job = Start-Job -ArgumentList $runTlc, $Spec, $Config, $Workers, $HeapGB, $Jar -ScriptBlock {
+        param($script, $specPath, $configPath, $workers, $heapGb, $jar)
+        & pwsh -NoProfile -File $script -Spec $specPath -Config $configPath `
+            -Workers $workers -HeapGB $heapGb -Jar $jar *> $null
+        [int]$LASTEXITCODE
+    }
+    $lastProgress = $null
+    try {
+        do {
+            Start-Sleep -Seconds $ProgressSeconds
+            $job = Get-Job -Id $job.Id
+            if ($job.State -in @('Completed', 'Failed', 'Stopped')) { break }
+
+            $progress = if (Test-Path -LiteralPath $OutFile) {
+                Get-Content -LiteralPath $OutFile -Tail 80 |
+                    Where-Object { $_ -match '^(Progress\(|Starting\.\.\.|Computing initial states|Finished computing initial states)' } |
+                    Select-Object -Last 1
+            } else {
+                $null
+            }
+            if ($progress -and $progress -ne $lastProgress) {
+                Write-Host "${machinePrefix}[$PairNumber/$TotalPairs] ${displayLabel}: $progress"
+                $lastProgress = $progress
+            } else {
+                Write-Host ('{0}[{1}/{2}] {3}: still running ({4:mm\:ss} elapsed)' -f
+                    $machinePrefix, $PairNumber, $TotalPairs, $displayLabel, $clock.Elapsed)
+            }
+        } while ($true)
+    }
+    finally {
+        if ($job.State -notin @('Completed', 'Failed', 'Stopped')) {
+            Stop-Job $job
+        }
+        $result = @(Receive-Job $job -Wait)
+        Remove-Job $job
+    }
+
+    $clock.Stop()
+    Write-Host ('{0}[{1}/{2}] {3}: finished in {4:mm\:ss}' -f
+        $machinePrefix, $PairNumber, $TotalPairs, $displayLabel, $clock.Elapsed)
+    return [int]($result | Select-Object -Last 1)
+}
+
 $patterns = @($Filter | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
 $configs = @(Get-ChildItem -LiteralPath $specDir -File |
     Where-Object { $_.Name -eq 'SharedPublicationCheck.cfg' -or
@@ -91,7 +213,7 @@ if ($configs.Count -eq 0) {
     exit 2
 }
 
-$pairs = foreach ($check in $configs) {
+$allPairs = @(foreach ($check in $configs) {
     $rawName = $check.Name -replace '^SharedPublicationCheck', 'SharedPublication'
     $rawPath = Join-Path $specDir $rawName
     if (-not (Test-Path -LiteralPath $rawPath)) {
@@ -111,14 +233,40 @@ $pairs = foreach ($check in $configs) {
         ExpectedRaw = $expectedRaw
         Deferred = -not $Closure -and (Test-BoundaryClosure $rawPath)
     }
+})
+
+function Get-PairWeight([object]$pair) {
+    if (Test-BoundaryClosure $pair.Raw.FullName) { return 100 }
+    if ((Get-Tier $pair.Check.FullName) -eq 'milestone') { return 10 }
+    return 1
+}
+
+$loads = @(0) * $ShardCount
+$assignments = @{}
+foreach ($pair in @($allPairs | Sort-Object -Property `
+        @{ Expression = { Get-PairWeight $_ }; Descending = $true }, `
+        @{ Expression = { $_.Check.Name }; Descending = $false })) {
+    $target = 0
+    for ($candidate = 1; $candidate -lt $ShardCount; $candidate++) {
+        if ($loads[$candidate] -lt $loads[$target]) { $target = $candidate }
+    }
+    $assignments[$pair.Check.Name] = $target + 1
+    $loads[$target] += Get-PairWeight $pair
+}
+
+$pairs = @($allPairs | Where-Object { $assignments[$_.Check.Name] -eq $Shard })
+if ($pairs.Count -eq 0) {
+    Write-Error "shard $Shard of $ShardCount contains no matching pairs" -ErrorAction Continue
+    exit 2
 }
 
 if ($List) {
     foreach ($pair in $pairs) {
-        '{0,-9} {1} <=> {2}{3}' -f (Get-Tier $pair.Check.FullName), $pair.Check.Name, $pair.Raw.Name,
+        '{0}{1,-9} {2} <=> {3}{4}' -f $machinePrefix, (Get-Tier $pair.Check.FullName),
+            $pair.Check.Name, $pair.Raw.Name,
             $(if ($pair.Deferred) { ' (closure deferred)' } else { '' })
     }
-    "listed: $($pairs.Count) pairs"
+    "${machinePrefix}listed: $($pairs.Count) of $($allPairs.Count) pairs (shard $Shard of $ShardCount)"
     exit 0
 }
 
@@ -131,15 +279,16 @@ foreach ($pair in $pairs) {
     $checkOut = Join-Path $outDir ($pair.Check.BaseName + '.out')
     $rawOut = Join-Path $outDir ($pair.Raw.BaseName + '.out')
     Remove-Item -LiteralPath $checkOut, $rawOut -ErrorAction SilentlyContinue
+    $pairNumber = $ran + 1
 
-    & pwsh -NoProfile -File $runTlc -Spec $checkSpec -Config $pair.Check.FullName -Workers $Workers -HeapGB $HeapGB -Jar $Jar *> $null
+    Invoke-TlcWithProgress 'reduced' $checkSpec $pair.Check.FullName $checkOut $pairNumber $pairs.Count | Out-Null
     $checkActual = Get-Outcome $checkOut
     if ($pair.Deferred) {
         $rawActual = 'deferred'
         $deferred++
         $matched = $pair.ExpectedCheck -eq $pair.ExpectedRaw -and $checkActual -eq $pair.ExpectedCheck
     } else {
-        & pwsh -NoProfile -File $runTlc -Spec $rawSpec -Config $pair.Raw.FullName -Workers $Workers -HeapGB $HeapGB -Jar $Jar *> $null
+        Invoke-TlcWithProgress 'raw' $rawSpec $pair.Raw.FullName $rawOut $pairNumber $pairs.Count | Out-Null
         $rawActual = Get-Outcome $rawOut
         $matched = $pair.ExpectedCheck -eq $pair.ExpectedRaw -and
                    $checkActual -eq $pair.ExpectedCheck -and
@@ -148,8 +297,8 @@ foreach ($pair in $pairs) {
     }
     if (-not $matched) { $mismatched++ }
     $ran++
-    '{0} {1,-52} expected {2}; reduced {3}, raw {4} ({5} s)' -f
-        $(if ($matched) { 'ok      ' } else { 'MISMATCH' }),
+    '{0}{1} {2,-52} expected {3}; reduced {4}, raw {5} ({6} s)' -f
+        $machinePrefix, $(if ($matched) { 'ok      ' } else { 'MISMATCH' }),
         $pair.Check.BaseName, $pair.ExpectedCheck, $checkActual, $rawActual,
         [int]$clock.Elapsed.TotalSeconds
     if (-not $matched -and $FailFast) {
@@ -158,7 +307,7 @@ foreach ($pair in $pairs) {
     }
 }
 
-"checked: $ran, mismatched: $mismatched, unreduced closure deferred: $deferred"
-if ($notRun -gt 0) { "stopped at the first mismatch: $notRun pair(s) not run" }
+"${machinePrefix}checked: $ran, mismatched: $mismatched, unreduced closure deferred: $deferred"
+if ($notRun -gt 0) { "${machinePrefix}stopped at the first mismatch: $notRun pair(s) not run" }
 if ($mismatched -gt 0) { exit 1 }
 exit 0

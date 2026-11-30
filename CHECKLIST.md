@@ -13,6 +13,8 @@
 
 ## M2 -- Source hygiene
 
+- [x] **TLC-1** -- Report numbered pair, configuration, side and elapsed progress from the SharedPublication reduced/raw closure driver, deterministically balance boundary, milestone and item pairs across labelled machines, and verify an exact TLC jar plus a matching JDK-major and model/tool fingerprint before running while preserving TLC outcomes.
+
 - [ ] **SRC-1** -- Remove work-item ids from the Rust sources. The code imported with
   `canopy` and `acadia` cites the originating repository's checklist items in comments, doc
   comments and test text (`TXN-*`, `BG-*`, `CVS-*`, `LOCK-*`, `ECAT-*`, `VFS-*` and similar),
