@@ -46,8 +46,8 @@ jobs:
           $jar = Join-Path $dir 'tla2tools.jar'
           Invoke-WebRequest -Uri 'https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar' -OutFile $jar -UseBasicParsing
           $hash = (Get-FileHash -LiteralPath $jar -Algorithm SHA256).Hash
-          if ($hash -ne 'FDFFEF247F563EF6EDBFD44958D2A82DB79E7564E07CB673262D896353FA6713') {
-            throw "tla2tools.jar has digest $hash, not the pinned one"
+          if ($hash -ne 'DF7CEF5D37BCCA879817424C001696E07FD094D68A72690449AF3045FD972469') {
+            throw "tla2tools.jar has digest $hash, not the pinned one from https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar"
           }
 
       - name: Probes, then the sweep

@@ -41,7 +41,8 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
-$pinnedTlcSha256 = 'FDFFEF247F563EF6EDBFD44958D2A82DB79E7564E07CB673262D896353FA6713'
+$pinnedTlcSha256 = 'DF7CEF5D37BCCA879817424C001696E07FD094D68A72690449AF3045FD972469'
+$pinnedTlcDownloadUrl = 'https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar'
 $requiredJdkMajor = 25
 $specDir = Join-Path $repoRoot 'crates/canopy/spec'
 $checkSpec = Join-Path $specDir 'SharedPublicationCheck.tla'
@@ -59,7 +60,7 @@ if (-not (Test-Path -LiteralPath $Jar)) {
 }
 $jarSha256 = (Get-FileHash -LiteralPath $Jar -Algorithm SHA256).Hash
 if ($jarSha256 -ne $pinnedTlcSha256) {
-    Write-Error "tla2tools.jar SHA-256 is $jarSha256, expected $pinnedTlcSha256" -ErrorAction Continue
+    Write-Error "tla2tools.jar SHA-256 is $jarSha256, expected $pinnedTlcSha256 from $pinnedTlcDownloadUrl" -ErrorAction Continue
     exit 2
 }
 if (-not (Get-Command java -ErrorAction SilentlyContinue)) {
