@@ -818,9 +818,9 @@ dependencies = [
 
 [[package]]
 name = "windows-threadpool-sys"
-version = "0.4.1"
+version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2aa59f8e9223ead785db2d3c378f8620ef81e22a9c3407dc971c79f379c74cda"
+checksum = "36d4eff20c87d79766cf0788bb9ed34fc90ff21d699b144297735ed5fe64f874"
 dependencies = [
  "win-shared-os-owned-handle",
  "win-sync-sys",
