@@ -819,3 +819,75 @@ precondition version. Multi-document witnesses require two swaps to be planned, 
 prepare record by a crash and recovered through the second swap. Negative controls require a digest
 mismatch and an expected-absent mismatch to reject with the log, pointers, blobs and records
 unchanged.
+
+## View soundness proof
+
+The decision is [DESIGN-NOTES.md](DESIGN-NOTES.md) "The recovery view's soundness is proved per
+action". The pair gate's closures were run with `-Closure` in five shards. On 2026-12-02 the
+`RecordTxn` pair reported the same violation of `LivePointersHaveTheirNode` through the view in 26
+minutes and in the unreduced model in about 28 hours; only one shard was still making progress, and
+the closures were stopped. The violation is a
+model defect, `NODE-REMOVAL-CLEARS-EVERY-DOCUMENT`[^m13-1], and its fix changes an action every
+transaction configuration reaches, so the closures already paid for would not have outlived it.
+
+- **Where the unreduced states come from.** `SharedPublicationCheck` takes every `SpNext` step and
+  also recovery requests that spend no budget, so it explores more behaviours than the unreduced
+  model, and differs from it otherwise only in its `VIEW`. Yet `HealthyPublication` closes at
+  843,422 distinct states through the view, while its unreduced closure passed 737 million unclosed
+  (see "Unreduced closure cost"). The states only the unreduced model has are therefore renamings
+  of counters and versions, and values nothing reads -- the distinctions the view forgets -- not
+  interleavings, which both forms explore alike. Proving the view sound removes the need for the
+  unreduced positive closure; reducing interleavings would not.
+- **Equivariance does not meet the objection to a fixed renaming.** "One-step view soundness"
+  rejected checking that steps commute with one fixed renaming, because a step that advances the
+  count moves a saved count between the current and stale classes. That holds of a renaming that
+  moves some count-valued values and not others. A renaming that shifts the count and every value
+  compared with it by the same even amount keeps each class, so it commutes with every step that
+  reads counts only through equality, parity and successor. The values the view collapses
+  without a bijection are the irrelevance obligations', not the renaming's.
+- **Apalache rather than TLC first.** Constructive witnesses would make the TLC product cheaper
+  and need no new toolchain, but would still check only reached states. The engineer chose to go
+  straight to Apalache, whose inductive checks close that gap at the cost of a second pinned
+  toolchain, type annotations across the `Coordination` chain, and an inductive invariant.
+- **TLAPS** would remove the size bound as well, at an authoring cost not justified while the model
+  is revised.
+- **An unreduced search guided by the reduced counterexample** would confirm a violation cheaply,
+  but says nothing about a pass; it is an option for the gate decision, not an alternative to the
+  proof.
+- **Interleaving reduction** -- ordering commuting steps and fusing step sequences -- is real
+  redundancy in both forms, and is scheduled after the view proof. A crash, termination or damage
+  between two steps can observe the state between them, so a fusion needs its own proof.
+
+[^m13-1]: `M13-1` in [CHECKLIST.md](CHECKLIST.md)
+
+## Profiling long closures
+
+The decision is [DESIGN-NOTES.md](DESIGN-NOTES.md) "A long closure records where its states come
+from". The engineer asked whether the publication composition's size comes from counters that run
+away, from work that is never retired, or from something less visible. The view removes the
+counters' history, and budgets bound new work, so the candidates for the reduced model's remaining
+size are interleavings of independent steps, the product of sub-protocols that rarely interact,
+fault residue that the protocol reads only through a summary, and any count-valued component the
+view keeps that still grows. Telling them apart needs the reachable states, which a long closure
+explores anyway.
+
+- **The reduced model is not small for transactions.** On 2026-11-30 the reduced
+  `SharedPublicationCheck-RecordTxn` had found 8.8 million distinct states at depth 89 in 26
+  minutes, its queue still growing, when it reported the `LivePointersHaveTheirNode` violation,
+  while `HealthyPublication` closes through the view at 843,422. Its closure after the fix is
+  expected to take days, which is what makes recording its states worth an instrument.
+- **What TLC can report, checked 2026-12-02 on a throwaway spec with the pinned jar.** `-coverage`
+  prints each action's distinct and generated states at an interval; an invariant can read
+  `TLCGet("stats").distinct` and `TLCGet("level")` and print a value; `TLCGet("action")` read from
+  an invariant does not name the action that produced the state, so the attribution to actions
+  comes from coverage alone. With two workers two states read the same distinct count, so sampling
+  by that count takes a sample of discovery order, not a reproducible set of states.
+- **Rejected: dumping every state.** TLC's `-dump` writes each distinct state, a cost in disk and
+  time proportional to the closure.
+- **Rejected: a separate profiling run.** It pays for the closure twice; profiling the closure that
+  has to run anyway costs only the instruments.
+- **Rejected: one run per projection.** Closing the model through views that drop one variable group
+  at a time measures each group's contribution exactly, at a closure per group.
+- **The profiled closures run after the view proof.** The rewrites Apalache needs change the
+  specification's text, and an obligation that fails can change the view; either would invalidate a
+  closure run before them.

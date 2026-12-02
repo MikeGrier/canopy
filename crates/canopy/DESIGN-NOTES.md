@@ -5867,3 +5867,58 @@ configurations; `QuotientSoundness-Control-ViewForgetsTheFence` checks a view th
 fence and must deadlock, which shows the check can fail. A request's intent is read from the request
 to its release, so the view keeps it while the holder is in `InOperationStates`. Rationale is in
 [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#one-step-view-soundness).
+
+## The recovery view's soundness is proved per action, 2026-12-02
+
+The evidence that `SharedPublicationCheck`'s `QuotientView` preserves outcomes is a proof that the
+view is sound, checked with Apalache action by action from every state an inductive invariant
+admits rather than from the states TLC reaches[^m13-4]. It has three parts:
+
+- **Renaming equivariance.** Each step commutes with a renaming that preserves the relations the
+  view keeps: an order-preserving bijection of versions, and one even shift of the count together
+  with every value compared against it. The renamed step is its own witness, so the obligation
+  has no existential[^m13-5].
+- **Irrelevance.** Each value the view forgets without a bijection -- versions nothing names, a
+  stale saved count's value, request intent and readiness outside the window a step reads them,
+  the cached revision -- can be replaced by another the view identifies without changing what a
+  step can do or what a checked predicate says[^m13-6].
+- **Over-approximation.** Every unreduced step, with recovery requests' contribution to the
+  request budget erased, is a `QuotientNext` step[^m13-7].
+
+Together they make a safety property's outcome through the view the unreduced model's at the same
+bounds, which is what an unreduced positive closure establishes, at a cost that does not grow with
+the bounds and that a model change re-pays only for the actions it touches. They do not make a
+violation found through the view reachable in the unreduced model, because the over-approximation
+adds behaviours. The unreduced model stays runnable, as "A reduction keeps the original it answers
+to" requires, and [QuotientSoundness.tla](spec/QuotientSoundness.tla) remains the TLC check of the
+same distinctions. "Unreduced closures wait for a frozen boundary" stays in force until the
+obligations hold; the gate's role after that, and how a violation through the view is confirmed in
+the unreduced model, are decided with the engineer then[^m13-7]. Reducing the interleavings the
+composition explores is separate, later work[^m13+-2]. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#view-soundness-proof).
+
+[^m13-4]: `M13-4` in [CHECKLIST.md](CHECKLIST.md)
+[^m13-5]: `M13-5` in [CHECKLIST.md](CHECKLIST.md)
+[^m13-6]: `M13-6` in [CHECKLIST.md](CHECKLIST.md)
+[^m13-7]: `M13-7` in [CHECKLIST.md](CHECKLIST.md)
+[^m13+-2]: `M13+-2` in [CHECKLIST.md](CHECKLIST.md)
+
+## A long closure records where its states come from, 2026-12-02
+
+A TLC closure expected to run for hours or more is run in a profiling mode that adds two
+instruments and changes neither its states nor its outcome: TLC's coverage, which reports each
+action's distinct and generated states, and an always-true sampling invariant that prints every
+K-th newly found state's view value with its level[^m13-8]. A run that long is otherwise paid for
+only by its outcome, yet it is the one measurement that reaches the states in question: which
+actions produce them, how they grow by level, and which variables vary together. Both instruments
+write as the run proceeds, so a run stopped before it ends still yields its data. An instrument is
+used only when its measured cost is small, and K is chosen per run from its cost estimate. A run's
+summary is committed under `tlc-results/profiles/`, stamped like the pair results; its samples are
+kept outside the repository. The first profiled closures, and the analysis that attributes the
+reduced model's size to interleaving, composition, fault residue or counters, are scheduled
+work[^m13-9][^m13+-1]. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#profiling-long-closures).
+
+[^m13-8]: `M13-8` in [CHECKLIST.md](CHECKLIST.md)
+[^m13-9]: `M13-9` in [CHECKLIST.md](CHECKLIST.md)
+[^m13+-1]: `M13+-1` in [CHECKLIST.md](CHECKLIST.md)
