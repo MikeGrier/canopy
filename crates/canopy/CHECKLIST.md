@@ -78,6 +78,15 @@ Each item here names the event it waits on; it joins a milestone once that event
 
 Decision: [DESIGN-NOTES.md](DESIGN-NOTES.md) "The recovery view's soundness is proved per action".
 
+M13 and M13+ are the intended plan, a stake in the ground that is revised as it meets reality. Any
+finding that bears on what a later item assumes stops the work at that point, and every item after
+it in this checklist, G-3 and M14+ included, is reconsidered with the engineer before any of them
+proceeds. A disproof of a reduction -- a soundness or commutation obligation that fails other than
+through a mistake in how it is written, or a reduced and an unreduced run whose outcomes disagree --
+is the clearest such finding, but not the only one: a defect of the model, a cost far from its
+estimate, a tool that cannot do what an item expects of it, or a result that changes what the
+remaining items are for all qualify. A finding that is work gets an item of its own.
+
 - [ ] **M13-1** -- Fix `NODE-REMOVAL-CLEARS-EVERY-DOCUMENT` in
   [SharedPublication.tla](spec/SharedPublication.tla). The `nodeRen` step in `TxnTargets` clears
   `nodeLive[d][wix]` for every document `d`, whatever paths `removeNodes` plans, while the removal
@@ -199,12 +208,20 @@ Decision: [DESIGN-NOTES.md](DESIGN-NOTES.md) "The recovery view's soundness is p
 - [ ] **M13-9** -- Close `SharedPublicationCheck-RecordTxn` and
   `SharedPublicationCheck-HealthyTransactions` through the view, profiled. Before starting, estimate
   the cost from the 2026-11-30 partial runs and the obligations' effect on the model, choose K, and
-  agree both with the engineer, as a multi-day run requires. Run them with `-Profile`. A violation
-  is a second defect, scheduled as an item of its own. Keep the samples outside the repository;
-  commit the summaries under `tlc-results/profiles/`, stamped like the pair results with the model
-  fingerprint, TLC and JDK. If the run is stopped, its summary is still kept.
+  agree both with the engineer, as a multi-day run requires. Run them with `-Profile` on one machine,
+  one at a time with `-Workers 16` and a `-HeapGB` of all the memory free when the run starts, less
+  headroom for the operating system and the JVM's memory outside its heap, so the run never pages.
+  The shorter runs first: `HealthyTransactions` and then `RecordTxn`. That order rests on the
+  2026-11-30 partial runs, which at the same search depth (89) had found about a quarter as many
+  distinct states for `HealthyTransactions` as for `RecordTxn`; depth, unlike elapsed time, does
+  not depend on the worker count, which differed between them. The estimate rechecks the order on the
+  fixed model, and the shorter runs first if it reverses. A violation is a defect of the model and a
+  finding under the rule at the head of this milestone, so the second run does not start until the
+  plan has been reconsidered; the long run then checks the corrected model. Keep the samples outside
+  the repository; commit the summaries under `tlc-results/profiles/`, stamped like the pair results
+  with the model fingerprint, TLC and JDK. If the run is stopped, its summary is still kept.
 
-  Verify: both hold, or each violation has its item; both summaries are committed.
+  Verify: both hold, or each violation has its item; the summaries of the runs made are committed.
 
 ## M13+ -- Attribute and reduce the publication composition's states
 
