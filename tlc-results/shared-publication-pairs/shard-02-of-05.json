@@ -1,0 +1,233 @@
+{
+  "schemaVersion": 1,
+  "status": "running",
+  "shard": 2,
+  "shardCount": 5,
+  "machineLabel": "M2",
+  "startedAtUtc": "2026-11-30T22:00:30.0613095+00:00",
+  "finishedAtUtc": null,
+  "tier": "all",
+  "closure": true,
+  "filter": [
+    "*"
+  ],
+  "totalPairs": 93,
+  "assignedPairs": [
+    {
+      "check": "SharedPublicationCheck-Control-AbandonedRecordReplacedWithoutTheFence",
+      "raw": "SharedPublication-Control-AbandonedRecordReplacedWithoutTheFence",
+      "tier": "item",
+      "boundaryClosure": false,
+      "expectedCheck": "AHealthyHolderFindsEveryDocumentSettled",
+      "expectedRaw": "AHealthyHolderFindsEveryDocumentSettled"
+    },
+    {
+      "check": "SharedPublicationCheck-Control-RepairUnderRecovery",
+      "raw": "SharedPublication-Control-RepairUnderRecovery",
+      "tier": "item",
+      "boundaryClosure": false,
+      "expectedCheck": "RepairRefusesRecoveryRequired",
+      "expectedRaw": "RepairRefusesRecoveryRequired"
+    },
+    {
+      "check": "SharedPublicationCheck-Control-RestartIgnoredResolve",
+      "raw": "SharedPublication-Control-RestartIgnoredResolve",
+      "tier": "item",
+      "boundaryClosure": false,
+      "expectedCheck": "AHealthyHolderFindsEveryDocumentSettled",
+      "expectedRaw": "AHealthyHolderFindsEveryDocumentSettled"
+    },
+    {
+      "check": "SharedPublicationCheck-HealthyTransactions",
+      "raw": "SharedPublication-HealthyTransactions",
+      "tier": "milestone",
+      "boundaryClosure": true,
+      "expectedCheck": "PASS",
+      "expectedRaw": "PASS"
+    },
+    {
+      "check": "SharedPublicationCheck-ReferencePublication",
+      "raw": "SharedPublication-ReferencePublication",
+      "tier": "item",
+      "boundaryClosure": false,
+      "expectedCheck": "PASS",
+      "expectedRaw": "PASS"
+    },
+    {
+      "check": "SharedPublicationCheck-ResolveThreeRequests",
+      "raw": "SharedPublication-ResolveThreeRequests",
+      "tier": "milestone",
+      "boundaryClosure": true,
+      "expectedCheck": "PASS",
+      "expectedRaw": "PASS"
+    },
+    {
+      "check": "SharedPublicationCheck-StaleRecoverySchedule",
+      "raw": "SharedPublication-StaleRecoverySchedule",
+      "tier": "item",
+      "boundaryClosure": true,
+      "expectedCheck": "PASS",
+      "expectedRaw": "PASS"
+    },
+    {
+      "check": "SharedPublicationCheck-TransactionUnits",
+      "raw": "SharedPublication-TransactionUnits",
+      "tier": "item",
+      "boundaryClosure": false,
+      "expectedCheck": "PASS",
+      "expectedRaw": "PASS"
+    },
+    {
+      "check": "SharedPublicationCheck-UnitMultiWriterResolve",
+      "raw": "SharedPublication-UnitMultiWriterResolve",
+      "tier": "milestone",
+      "boundaryClosure": true,
+      "expectedCheck": "PASS",
+      "expectedRaw": "PASS"
+    },
+    {
+      "check": "SharedPublicationCheck-Witness-ABlobIsReported",
+      "raw": "SharedPublication-Witness-ABlobIsReported",
+      "tier": "item",
+      "boundaryClosure": false,
+      "expectedCheck": "Witness_ABlobIsReported",
+      "expectedRaw": "Witness_ABlobIsReported"
+    },
+    {
+      "check": "SharedPublicationCheck-Witness-ADirectoryIntentIsRepaired",
+      "raw": "SharedPublication-Witness-ADirectoryIntentIsRepaired",
+      "tier": "item",
+      "boundaryClosure": false,
+      "expectedCheck": "Witness_ADirectoryIntentIsRepaired",
+      "expectedRaw": "Witness_ADirectoryIntentIsRepaired"
+    },
+    {
+      "check": "SharedPublicationCheck-Witness-ALiveRollbackCollects",
+      "raw": "SharedPublication-Witness-ALiveRollbackCollects",
+      "tier": "item",
+      "boundaryClosure": false,
+      "expectedCheck": "Witness_ALiveRollbackCollects",
+      "expectedRaw": "Witness_ALiveRollbackCollects"
+    },
+    {
+      "check": "SharedPublicationCheck-Witness-ARecoveryCollectsARolledBackTransaction",
+      "raw": "SharedPublication-Witness-ARecoveryCollectsARolledBackTransaction",
+      "tier": "item",
+      "boundaryClosure": false,
+      "expectedCheck": "Witness_ARecoveryCollectsARolledBackTransaction",
+      "expectedRaw": "Witness_ARecoveryCollectsARolledBackTransaction"
+    },
+    {
+      "check": "SharedPublicationCheck-Witness-ARecoveryRollsATransactionForward",
+      "raw": "SharedPublication-Witness-ARecoveryRollsATransactionForward",
+      "tier": "item",
+      "boundaryClosure": false,
+      "expectedCheck": "Witness_ARecoveryRollsATransactionForward",
+      "expectedRaw": "Witness_ARecoveryRollsATransactionForward"
+    },
+    {
+      "check": "SharedPublicationCheck-Witness-AReportIsRequeued",
+      "raw": "SharedPublication-Witness-AReportIsRequeued",
+      "tier": "item",
+      "boundaryClosure": false,
+      "expectedCheck": "Witness_AReportIsRequeued",
+      "expectedRaw": "Witness_AReportIsRequeued"
+    },
+    {
+      "check": "SharedPublicationCheck-Witness-AScrubRepairsABlob",
+      "raw": "SharedPublication-Witness-AScrubRepairsABlob",
+      "tier": "item",
+      "boundaryClosure": false,
+      "expectedCheck": "Witness_AScrubRepairsABlob",
+      "expectedRaw": "Witness_AScrubRepairsABlob"
+    },
+    {
+      "check": "SharedPublicationCheck-Witness-ATransactionPreparesTwoDocuments",
+      "raw": "SharedPublication-Witness-ATransactionPreparesTwoDocuments",
+      "tier": "item",
+      "boundaryClosure": false,
+      "expectedCheck": "Witness_ATransactionPreparesTwoDocuments",
+      "expectedRaw": "Witness_ATransactionPreparesTwoDocuments"
+    },
+    {
+      "check": "SharedPublicationCheck-Witness-AWriteCollects",
+      "raw": "SharedPublication-Witness-AWriteCollects",
+      "tier": "item",
+      "boundaryClosure": false,
+      "expectedCheck": "Witness_AWriteCollects",
+      "expectedRaw": "Witness_AWriteCollects"
+    },
+    {
+      "check": "SharedPublicationCheck-Witness-StaleRecoveryRestarts",
+      "raw": "SharedPublication-Witness-StaleRecoveryRestarts",
+      "tier": "item",
+      "boundaryClosure": false,
+      "expectedCheck": "Witness_AStaleRecoveryRestarts",
+      "expectedRaw": "Witness_AStaleRecoveryRestarts"
+    }
+  ],
+  "completedResults": [
+    {
+      "pairNumber": 1,
+      "check": "SharedPublicationCheck-Control-AbandonedRecordReplacedWithoutTheFence",
+      "raw": "SharedPublication-Control-AbandonedRecordReplacedWithoutTheFence",
+      "expectedCheck": "AHealthyHolderFindsEveryDocumentSettled",
+      "expectedRaw": "AHealthyHolderFindsEveryDocumentSettled",
+      "reducedOutcome": "AHealthyHolderFindsEveryDocumentSettled",
+      "rawOutcome": "AHealthyHolderFindsEveryDocumentSettled",
+      "matched": true,
+      "elapsedSeconds": 31
+    },
+    {
+      "pairNumber": 2,
+      "check": "SharedPublicationCheck-Control-RepairUnderRecovery",
+      "raw": "SharedPublication-Control-RepairUnderRecovery",
+      "expectedCheck": "RepairRefusesRecoveryRequired",
+      "expectedRaw": "RepairRefusesRecoveryRequired",
+      "reducedOutcome": "RepairRefusesRecoveryRequired",
+      "rawOutcome": "RepairRefusesRecoveryRequired",
+      "matched": true,
+      "elapsedSeconds": 30
+    },
+    {
+      "pairNumber": 3,
+      "check": "SharedPublicationCheck-Control-RestartIgnoredResolve",
+      "raw": "SharedPublication-Control-RestartIgnoredResolve",
+      "expectedCheck": "AHealthyHolderFindsEveryDocumentSettled",
+      "expectedRaw": "AHealthyHolderFindsEveryDocumentSettled",
+      "reducedOutcome": "AHealthyHolderFindsEveryDocumentSettled",
+      "rawOutcome": "AHealthyHolderFindsEveryDocumentSettled",
+      "matched": true,
+      "elapsedSeconds": 31
+    },
+    {
+      "pairNumber": 4,
+      "check": "SharedPublicationCheck-HealthyTransactions",
+      "raw": "SharedPublication-HealthyTransactions",
+      "expectedCheck": "PASS",
+      "expectedRaw": "PASS",
+      "reducedOutcome": "LivePointersHaveTheirNode",
+      "rawOutcome": "LivePointersHaveTheirNode",
+      "matched": false,
+      "elapsedSeconds": 52917
+    },
+    {
+      "pairNumber": 5,
+      "check": "SharedPublicationCheck-ReferencePublication",
+      "raw": "SharedPublication-ReferencePublication",
+      "expectedCheck": "PASS",
+      "expectedRaw": "PASS",
+      "reducedOutcome": "PASS",
+      "rawOutcome": "PASS",
+      "matched": true,
+      "elapsedSeconds": 31
+    }
+  ],
+  "checked": 5,
+  "mismatched": 1,
+  "deferred": 0,
+  "notRun": 14,
+  "modelFingerprint": "cd0d9a16bcffc5463009e3811d17b74c2007cb462c092271a85f746266134522",
+  "tlcSha256": "DF7CEF5D37BCCA879817424C001696E07FD094D68A72690449AF3045FD972469",
+  "jdkMajor": 25
+}
