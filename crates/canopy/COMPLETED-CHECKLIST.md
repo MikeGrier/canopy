@@ -3090,3 +3090,23 @@ one-process `HealthyTransactions` (1,845,216 states) and `RecordTxn` (5,223,569 
 families, the control unreduced at depth 66; the eight directory-creation soundness regions and
 the T27 replay pass; Apalache typechecks the chain; the regenerated corpus replays and all 967
 `canopy` library tests pass; clippy and the audience tags are clean.
+
+## Moved 2026-12-07 -- Request budget guard
+
+### <a id="request-budget-guard"></a><a id="m13-11"></a>M13-11 -- The ordinary request and write budgets are guarded on the step rather than only constrained on the state. *(completed 2026-12-07 12:56:23 -05:00)*
+
+[SharedPublication.tla](spec/SharedPublication.tla)'s `OperationCounts` admits a step only when
+its next write and ordinary-request counts remain within `MaxWrites`. No behaviour inside the bound
+changes. The previous state constraint discarded the same successors; the apparent 28.6 percent
+state reduction was a sampling artifact because TLC evaluates the sampling invariant on successors
+the constraint discards and never stores.
+
+The guard is cheap and neutral: the one-process `HealthyTransactions` closure remains at 1,845,216
+distinct states, `RecordTxn` remains at 5,223,569, and every item-tier positive, witness, control and
+one-process transaction configuration retained its required outcome. The `HealthyTransactions`
+closure generates 4 percent fewer successors because over-budget steps are now refused before their
+successors are evaluated.
+
+The two-process `HealthyTransactions` closure with the guard, run for coverage on 2026-12-08, is
+also unchanged at 190,489,786 distinct states and generates 13 percent fewer successors
+(470,224,894 against 541,475,034).

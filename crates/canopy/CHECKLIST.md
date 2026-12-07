@@ -114,22 +114,8 @@ remaining items are for all qualify. A finding that is work gets an item of its 
   defects are fixed, each with a witness or control replayed against Store. ->
   [completed 2026-12-06](COMPLETED-CHECKLIST.md#m13-10)
 
-- [ ] <a id="request-budget-guard"></a>**M13-11** -- The ordinary request and write budget is a
-  guard on the step rather than only a constraint on the state. No behaviour within the bound
-  changes. Proposed as removing 28.6 percent of the two-process `HealthyTransactions` states; that
-  figure was a sampling artifact -- TLC evaluates the sampling invariant on successors the
-  constraint then discards, and never stores them. Measured 2026-12-07 with the guard in place
-  (`OperationCounts` in [SharedPublication.tla](spec/SharedPublication.tla)): the one-process
-  `HealthyTransactions` closure is unchanged at 1,845,216 distinct states and generates 4 percent
-  fewer successors (3,215,751 against 3,357,277). Kept because it is cheap and neutral; remaining
-  work is the verification below.
-
-  The two-process `HealthyTransactions` closure with the guard, run for coverage on 2026-12-08, is
-  also unchanged at 190,489,786 distinct states and generates 13 percent fewer (470,224,894 against
-  541,475,034).
-
-  Verify: the one-process `HealthyTransactions` (done: 1,845,216, unchanged) and `RecordTxn` pass;
-  every item-tier configuration keeps its outcome.
+- [x] <a id="request-budget-guard"></a>**M13-11** -- The ordinary request and write budgets are
+  guarded on the step rather than only constrained on the state. -> [completed 2026-12-07](COMPLETED-CHECKLIST.md#m13-11)
 
 - [ ] <a id="stateless-recovery-steps"></a>**M13-12** -- A recovery step chooses its unit from
   durable state alone. Each acquisition of writer exclusion in a recovery run finds the first
@@ -182,8 +168,13 @@ remaining items are for all qualify. A finding that is work gets an item of its 
   `HealthyTransactions` is a whole closure, not the depth-100 run intended (see
   [depth-bounded-model-checking](CHECKLIST.md#depth-bounded-model-checking)), and attributes its
   states chiefly to the acquisition cycle: `Lock` 26.8 million, `Record` 23.9 million,
-  `RecoveryRequest` 17.6 million, `Release` 15.0 million. Before the rerun, the profile wrapper
-  samples only states the configuration's constraint
+  `RecoveryRequest` 17.6 million, `Release` 15.0 million. Before the rerun, harden
+  [run-tlc-resumable.ps1](../../tools/run-tlc-resumable.ps1), which is checked in as an interim,
+  unwired checkpoint runner: record a recovery manifest for the exact model, config, profile
+  inputs, TLC/JDK, checkpoint settings and output stamp; refuse a resume after any incompatible
+  change; preserve profile sampling and summary provenance; and test start, interrupted checkpoint,
+  reject, and successful resume paths. The profile wrapper samples only states the configuration's
+  constraint
   admits and the summary keeps one sample per distinct count: the sampling invariant also runs on
   successors the constraint discards, and repeats while the distinct count stays at a multiple of
   K. Before starting, estimate the cost from runs
