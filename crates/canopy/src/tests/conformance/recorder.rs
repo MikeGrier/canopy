@@ -25,6 +25,8 @@ pub(super) enum Verdict {
     Proceed,
     /// The call fails, and later calls go ahead.
     Fail,
+    /// The call takes effect and then reports failure, as a write whose outcome is ambiguous.
+    FailAfter,
     /// The call succeeds without performing its effect, when the operation returns unit.
     Skip,
     /// A lock attempt reports contention, and later calls go ahead.
@@ -58,6 +60,7 @@ fn operation_name(op: FaultOp) -> &'static str {
         FaultOp::LockExclusive => "lock_exclusive",
         FaultOp::TryLock => "try_lock",
         FaultOp::Lock => "lock",
+        FaultOp::LockUntil => "lock_until",
         FaultOp::PublishNew => "publish_new",
         FaultOp::OpenOutput => "open_output",
         FaultOp::BootIdentity => "boot_identity",
@@ -154,10 +157,12 @@ impl Recorder {
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         let mut fail = self.dead.load(Ordering::Acquire);
+        let mut fail_after = false;
         if !fail && let Some(watcher) = &watcher {
             match watcher.before(op, path, to) {
                 Verdict::Proceed => {}
                 Verdict::Fail => fail = true,
+                Verdict::FailAfter => fail_after = true,
                 Verdict::Skip => {
                     return skipped.ok_or_else(|| {
                         panic!(
@@ -187,6 +192,15 @@ impl Recorder {
             return Err(VfsError::new(VfsErrorKind::Other, op, "injected fault").with_path(path));
         }
         let result = run(&self.faulty);
+        if fail_after {
+            result?;
+            return Err(VfsError::new(
+                VfsErrorKind::Other,
+                operation_name(op),
+                "injected fault after the effect",
+            )
+            .with_path(path));
+        }
         if result.is_ok()
             && let Some(watcher) = watcher
         {
@@ -286,6 +300,18 @@ impl Vfs for Recorder {
 
     fn lock(&self, path: &Path, mode: LockMode, span: LockSpan) -> VfsResult<Box<dyn VfsLock>> {
         self.call(FaultOp::Lock, path, None, |fs| fs.lock(path, mode, span))
+    }
+
+    fn lock_until(
+        &self,
+        path: &Path,
+        mode: LockMode,
+        span: LockSpan,
+        deadline: std::time::Instant,
+    ) -> VfsResult<Box<dyn VfsLock>> {
+        self.call(FaultOp::LockUntil, path, None, |fs| {
+            fs.lock_until(path, mode, span, deadline)
+        })
     }
 
     fn publish_new(&self, path: &Path, contents: &[u8]) -> VfsResult<()> {

@@ -74,6 +74,94 @@ fn transaction_propagates_staging_tree_cleanup_errors() {
         Err(StoreError::Vfs(error)) => assert_eq!(error.kind(), VfsErrorKind::Other),
         other => panic!("expected Vfs(Other), got {other:?}"),
     }
+    assert!(
+        store.recovery_required().unwrap(),
+        "a failed sweep leaves staging the log names, so it fails unresolved"
+    );
+    assert_eq!(
+        store
+            .read_body(name("record"), &doc("record.json"))
+            .unwrap(),
+        Some(body(b"x"))
+    );
+}
+
+/// A store whose blob-tree listings fail while `gate` is open, so collection fails after the
+/// transaction's `end` is durable.
+fn store_whose_collection_fails(gate: &FaultGate) -> Store {
+    let root = PathBuf::from(crate::tests::MEM_ROOT).join("store");
+    let policy = FaultPolicy::new().inject_gated(
+        FaultOp::ReadDir,
+        PathMatcher::has_component(crate::store::BLOB_TREE_DIR),
+        Fault::io_error(),
+        When::Always,
+        gate.clone(),
+    );
+    let vfs: Arc<dyn Vfs> = Arc::new(FaultyFs::new(MemFs::new(), policy));
+    vfs.create_dir_all(&root).unwrap();
+    Store::init_unsourced(vfs, root, test_config()).unwrap()
+}
+
+#[test]
+fn a_collection_failure_after_end_is_reported_without_fencing_an_overwrite() {
+    let gate = FaultGate::closed();
+    let store = store_whose_collection_fails(&gate);
+    let (node, d) = (name("record"), doc("record.json"));
+    store
+        .apply_transaction_as(
+            &SwapSet::single(Swap::new(node.clone(), d.clone(), body(b"old"))),
+            &nonce("apply1"),
+        )
+        .unwrap();
+    gate.open();
+
+    let failed = store.apply_transaction_as(
+        &SwapSet::single(Swap::new(node.clone(), d.clone(), body(b"new"))),
+        &nonce("apply2"),
+    );
+
+    assert!(matches!(failed, Err(StoreError::Vfs(_))), "got {failed:?}");
+    assert!(!store.recovery_required().unwrap());
+    assert_eq!(store.read_body(&node, &d).unwrap(), Some(body(b"new")));
+    gate.close();
+    store
+        .apply_transaction_as(
+            &SwapSet::single(Swap::new(node.clone(), d.clone(), body(b"next"))),
+            &nonce("apply3"),
+        )
+        .expect("the store is not fenced");
+    assert_eq!(store.read_body(&node, &d).unwrap(), Some(body(b"next")));
+}
+
+#[test]
+fn a_collection_failure_after_end_is_reported_without_fencing_a_removal() {
+    let gate = FaultGate::closed();
+    let store = store_whose_collection_fails(&gate);
+    let (node, d) = (name("record"), doc("record.json"));
+    store
+        .apply_transaction_as(
+            &SwapSet::single(Swap::new(node.clone(), d.clone(), body(b"old"))),
+            &nonce("apply1"),
+        )
+        .unwrap();
+    gate.open();
+
+    let failed = store.apply_transaction_as(
+        &SwapSet::single(Swap::remove(node.clone(), d.clone())),
+        &nonce("apply2"),
+    );
+
+    assert!(matches!(failed, Err(StoreError::Vfs(_))), "got {failed:?}");
+    assert!(!store.recovery_required().unwrap());
+    assert_eq!(store.read_body(&node, &d).unwrap(), None);
+    gate.close();
+    store
+        .apply_transaction_as(
+            &SwapSet::single(Swap::new(node.clone(), d.clone(), body(b"again"))),
+            &nonce("apply3"),
+        )
+        .expect("the store is not fenced");
+    assert_eq!(store.read_body(&node, &d).unwrap(), Some(body(b"again")));
 }
 
 #[test]

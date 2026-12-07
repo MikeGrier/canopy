@@ -941,3 +941,68 @@ not resolver access or physical control names.
 The canonical design records the internal resolver boundary and supersedes the earlier public
 component-directory direction; the rationale records why physical spelling and storage protocol
 must remain version-selected implementation details.
+
+## Moved 2026-12-03 -- Bounded lock waits
+
+### <a id="m60-1"></a>M60-1 -- Record the bounded wait's contract and per-backend mechanisms. *(completed 2026-12-03 15:46:29 -05:00)*
+
+The canonical contract, platform decisions and reduction boundary are recorded in
+[DESIGN-NOTES.md](DESIGN-NOTES.md) "A bounded lock wait is a separate acquisition mode". The
+rejected alternatives and their tradeoffs are recorded in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md) "A bounded wait and its Unix waiter set".
+
+### <a id="m60-2"></a>M60-2 -- Add `Vfs::lock_until` and bounded `MemFs` waits. *(completed 2026-12-03 16:03:20 -05:00)*
+
+`Vfs::lock_until` takes an absolute deadline and returns `VfsErrorKind::TimedOut`; a no-capability
+backend keeps the trait's `Unsupported` default. `MemFs` uses a timed condition-variable wait,
+granting a free lock, returning `TimedOut` under contention and preserving `ProcessEnded` when a
+process view ends. `FaultyFs` exposes `FaultOp::LockUntil` and forwards the call, while canopy's
+conformance recorder forwards and records it. Revert-probing the `MemFs` path with its deadline
+ignored hung the run-out test until the test guard stopped it.
+
+### <a id="m60-3"></a>M60-3 -- Model bounded lock waiting with an opaque public contract and a reducing Unix waiter mechanism. *(completed 2026-12-03 17:05:05 -05:00)*
+
+[BoundedLock.tla](spec/BoundedLock.tla) states the public shared/exclusive lock contract: unordered
+grant, release, timeout holding nothing, death and bounded-wait progress. [WaiterQueue.tla](spec/WaiterQueue.tla)
+models deadline-ordered expiry, one uninterruptible worker wait, the grant slot and unordered
+claims; its refinement mapping hides the worker and slot behind `BoundedLock`. Main shared and
+exclusive configurations check the reduction and safety and progress properties, controls fail
+for double claim/release, timeout while holding and an exposed slot, and witnesses reach expiry
+with a waiting worker, an unclaimed release, the claim/deadline race and two waiters sharing one
+thread. Every configured property carries an audience tag.
+
+### <a id="m60-4"></a>M60-4 -- Implement bounded Windows `OsFs` waits with overlapped `LockFileEx`. *(completed 2026-12-03 18:04:14 -05:00)*
+
+`OsFs::lock_until` opens its lock file for overlapped I/O, submits `LockFileEx`, waits on its event,
+and at the deadline calls `CancelIoEx` and observes the terminal overlapped result before dropping
+the state. A successful result wins the race with cancellation and is kept; `ERROR_OPERATION_ABORTED`
+is reported as `TimedOut`. Guards taken on that path wait for an overlapped `UnlockFileEx` before
+closing. A probe established that `CancelIoEx` cancels a pending lock request on Windows. Tests
+cover free and contended ranges, shared and exclusive overlap, a caller that releases before the
+deadline, the grant/cancel race, immediate succession after guard release and a holder killed in
+another process. Revert-probing the path as an unbounded wait hung the run-out test until the test
+guard stopped it.
+
+### <a id="m60-5"></a>M60-5 -- Implement bounded Unix `OsFs` waits with one worker per lock queue. *(completed 2026-12-03 18:56:35 -05:00)*
+
+`OsFs::lock_until` now keeps a process-local queue per path spelling, mode and span. Callers only
+join and wait; one worker performs the uninterruptible kernel lock, publishes its guard in a claim
+slot and either hands it to the first scheduled claimant or releases it when every waiter is gone.
+Timeout removal is ordered by deadline while claims remain unordered. The queue state is shared
+with loom's checks of claim versus expiry, competing claims, claim versus release and release-once;
+the production protocol's tests are separate from the Unix integration tests. WSL cases cover free
+and contended locks, elapsed deadlines, the grant/deadline race, one worker surviving a timed-out
+waiter, separate byte-range queues, an unclaimed grant and a holder killed in another process.
+Revert-probing a deadline-free kernel wait hung the run-out test, and a protocol that recorded a
+release after a claim failed loom. The WSL cargo bridge now forwards `RUSTFLAGS` and
+`CARGO_ENCODED_RUSTFLAGS`, with focused bridge tests, so loom's cfg-restricted tests can run through
+the same cargo toolchain selector as the other Linux checks.
+
+### <a id="m60-6"></a>M60-6 -- Wire bounded waits through coordination. *(completed 2026-12-03 19:25:45 -05:00)*
+
+`Waiting::Until(Instant)` reaches `Vfs::lock_until` in the file and shared coordination
+implementations, and `VfsErrorKind::TimedOut` becomes `CoordError::TimedOut`; `WouldWait` stays
+reserved for `Waiting::Never`. The same absolute deadline is passed through each lock of an
+acquisition. A timeout after the first admission lock releases its intermediate holds; an upgrade
+timeout leaves the participant detached. Contract and process cases cover all coordination
+factories and backends for timeout, grant after release, and a holder in another process.

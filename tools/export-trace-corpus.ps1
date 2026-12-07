@@ -49,7 +49,7 @@
 # file when neither the specs nor the tables changed. With no -Filter, a corpus file nothing wrote is deleted.
 #
 # Requires a JDK (11+) on PATH and tla2tools.jar; see the "TLA+ / TLC" section of
-# .github/copilot-instructions.md for the pinned versions.
+# .github/instructions/tla.instructions.md for the pinned versions.
 
 [CmdletBinding()]
 param(
@@ -65,11 +65,11 @@ $corpusDir = Join-Path $repoRoot 'crates/canopy/tests/traces'
 $workDir = Join-Path $repoRoot '.scratch/tlc/corpus'
 
 if (-not (Test-Path -LiteralPath $Jar)) {
-    Write-Error "tla2tools.jar not found at $Jar; see .github/copilot-instructions.md"
+    Write-Error "tla2tools.jar not found at $Jar; see .github/instructions/tla.instructions.md"
     exit 2
 }
 if (-not (Get-Command java -ErrorAction SilentlyContinue)) {
-    Write-Error 'java not found on PATH; see .github/copilot-instructions.md'
+    Write-Error 'java not found on PATH; see .github/instructions/tla.instructions.md'
     exit 2
 }
 New-Item -ItemType Directory -Force -Path $workDir | Out-Null

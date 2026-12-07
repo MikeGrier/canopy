@@ -590,7 +590,8 @@ fn a_writer_killed_mid_write_is_reported_here_and_recovered_by_a_writer_that_ope
     assert!(attached.recovery_need().unwrap().fenced());
     let mut steps = 0;
     while !run.progress().finished() {
-        run.step()
+        run.step(None)
+            .map(|step| step.expect_progress())
             .expect("step")
             .agent_stamp
             .expect("agent version stamp");

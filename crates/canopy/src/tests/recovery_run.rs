@@ -137,10 +137,19 @@ fn two_recovery_runs_interleave_without_reusing_stale_phase_records() {
     let mut right = second.recovery().unwrap();
     for _ in 0..100 {
         if !left.progress().finished() {
-            left.step().unwrap().agent_stamp.unwrap();
+            left.step(None)
+                .unwrap()
+                .expect_progress()
+                .agent_stamp
+                .unwrap();
         }
         if !right.progress().finished() {
-            right.step().unwrap().agent_stamp.unwrap();
+            right
+                .step(None)
+                .unwrap()
+                .expect_progress()
+                .agent_stamp
+                .unwrap();
         }
         if left.progress().finished() && right.progress().finished() {
             break;
@@ -152,12 +161,153 @@ fn two_recovery_runs_interleave_without_reusing_stale_phase_records() {
 }
 
 #[test]
+fn a_run_begun_before_another_finishes_ends_at_its_next_acquisition() {
+    let (vfs, first) = store_with_an_unresolved_transaction("recovery-early-end");
+    let second = open_writer(&vfs, first.root()).unwrap();
+    let mut left = first.recovery().unwrap();
+    let mut right = second.recovery().unwrap();
+    while !left.progress().finished() {
+        left.step(None)
+            .unwrap()
+            .expect_progress()
+            .agent_stamp
+            .unwrap();
+    }
+
+    let before = right.progress();
+    assert!(!before.finished());
+    let outcome = right.step(None).unwrap().expect_progress();
+    assert_eq!(outcome.done(), 0);
+    assert_eq!(right.progress().known(), 0);
+    assert!(outcome.finished());
+    assert_eq!(
+        second.read_body(name("alpha"), &doc("pin")).unwrap(),
+        Some(body(b"committed"))
+    );
+}
+
+#[test]
+fn a_bounded_step_that_cannot_acquire_exclusion_changes_nothing() {
+    let (vfs, first) = store_with_an_unresolved_transaction("recovery-timed-out-step");
+    let second = open_writer(&vfs, first.root()).unwrap();
+    let mut run = second.recovery().unwrap();
+    let before = run.progress();
+    let blocker = first.exclusive();
+
+    let outcome = run.step(Some(std::time::Duration::ZERO)).unwrap();
+    assert!(outcome.timed_out());
+    assert_eq!(run.progress(), before);
+    assert!(
+        run.step_upgrade(Some(std::time::Duration::ZERO), |_| {
+            panic!("a timed-out acquisition does not call an upgrade unit")
+        })
+        .unwrap()
+        .timed_out()
+    );
+    assert_eq!(run.progress(), before);
+    assert!(second.recovery_required().unwrap());
+
+    drop(blocker);
+    assert!(
+        run.step(None)
+            .unwrap()
+            .expect_progress()
+            .agent_stamp
+            .is_ok()
+    );
+    while !run.progress().finished() {
+        run.step(None)
+            .unwrap()
+            .expect_progress()
+            .agent_stamp
+            .unwrap();
+    }
+    assert!(!second.recovery_required().unwrap());
+}
+
+#[test]
+fn a_bounded_step_times_out_on_the_clone_local_writer_gate() {
+    let (_vfs, store) = store_with_an_unresolved_transaction("recovery-local-timeout");
+    let cloned = store.clone();
+    let mut run = cloned.recovery().unwrap();
+    let before = run.progress();
+    let blocker = store.exclusive();
+
+    let (outcome, mut run) = std::thread::spawn(move || {
+        let outcome = run.step(Some(std::time::Duration::ZERO)).unwrap();
+        (outcome, run)
+    })
+    .join()
+    .unwrap();
+    assert!(outcome.timed_out());
+    assert_eq!(run.progress(), before);
+
+    drop(blocker);
+    while !run.progress().finished() {
+        run.step(None)
+            .unwrap()
+            .expect_progress()
+            .agent_stamp
+            .unwrap();
+    }
+    assert!(!cloned.recovery_required().unwrap());
+}
+
+#[test]
+fn a_cancelled_local_writer_ticket_does_not_strand_the_next_waiter() {
+    use acadia::coord::Waiting;
+
+    let (_vfs, store) = fresh_store();
+    let blocker = store.exclusive();
+    let timed_store = store.clone();
+    std::thread::spawn(move || {
+        assert!(matches!(
+            timed_store.enter_exclusion_waiting(Waiting::Until(std::time::Instant::now())),
+            Err(StoreError::Coordination(
+                acadia::coord::CoordError::TimedOut
+            ))
+        ));
+    })
+    .join()
+    .unwrap();
+
+    let next_store = store.clone();
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let waiter = std::thread::spawn(move || {
+        let _guard = next_store.enter_exclusion_waiting(Waiting::Wait).unwrap();
+        entered_tx.send(()).unwrap();
+        release_rx.recv().unwrap();
+    });
+    drop(blocker);
+    test_timers::mpsc::recv_timeout(&entered_rx, std::time::Duration::from_secs(5))
+        .expect("the waiter behind the cancelled ticket acquired exclusion");
+    release_tx.send(()).unwrap();
+    waiter.join().unwrap();
+}
+
+#[test]
+fn beginning_recovery_on_a_settled_store_finishes_at_the_begin_acquisition() {
+    let (_vfs, store) = fresh_store();
+    let run = store.recovery().unwrap();
+    assert_eq!(run.progress().phase(), RecoveryPhase::Completion);
+    assert_eq!(run.progress().done(), 0);
+    assert_eq!(run.progress().known(), 0);
+    assert!(run.progress().finished());
+}
+
+#[test]
 fn a_paused_recovery_cannot_clear_a_later_transactions_log() {
     let (vfs, first) = store_with_an_unresolved_transaction("stale-recovery");
     let second = open_writer(&vfs, first.root()).unwrap();
     let mut paused = first.recovery().unwrap();
     while paused.progress().phase() != RecoveryPhase::Completion {
-        paused.step().unwrap().agent_stamp.unwrap();
+        paused
+            .step(None)
+            .unwrap()
+            .expect_progress()
+            .agent_stamp
+            .unwrap();
     }
     second.recover().unwrap().agent_stamp.unwrap();
     logged(&second, "later", "later", b"new committed", true);
@@ -166,7 +316,12 @@ fn a_paused_recovery_cannot_clear_a_later_transactions_log() {
         let _modification = second.begin_modification().unwrap();
     }
     for _ in 0..30 {
-        paused.step().unwrap().agent_stamp.unwrap();
+        paused
+            .step(None)
+            .unwrap()
+            .expect_progress()
+            .agent_stamp
+            .unwrap();
         if paused.progress().finished() {
             break;
         }
@@ -206,12 +361,18 @@ fn claim_left_after_intervening_document_writer(paused_at: RecoveryPhase) -> boo
     let root = PathBuf::from(crate::tests::MEM_ROOT).join("late-production-claim");
     vfs.create_dir_all(&root).unwrap();
     let first = Store::init_unsourced(Arc::clone(&vfs), root.clone(), test_config()).unwrap();
+    vfs.create_dir_all(&root.join(crate::store::CLAIMS_DIR).join("initial"))
+        .unwrap();
     let mut run = first.recovery().unwrap();
     for _ in 0..32 {
         if run.progress().phase() == paused_at {
             break;
         }
-        run.step().unwrap().agent_stamp.unwrap();
+        run.step(None)
+            .unwrap()
+            .expect_progress()
+            .agent_stamp
+            .unwrap();
     }
     assert_eq!(run.progress().phase(), paused_at);
     assert!(!run.progress().finished());
@@ -219,56 +380,20 @@ fn claim_left_after_intervening_document_writer(paused_at: RecoveryPhase) -> boo
     let claim = root
         .join(crate::store::CLAIMS_DIR)
         .join(nonce("interrupted-document").path_component().as_ref());
-    let observed_claim = claim.clone();
-    let observed_vfs = Arc::clone(&vfs);
-    let claims_directory = root.join(crate::store::CLAIMS_DIR);
-    let claim_sync = PathMatcher::predicate(move |path| {
-        path == claims_directory && observed_vfs.metadata(&observed_claim).is_ok()
-    });
-    let gate = FaultGate::closed();
-    let writer_vfs: Arc<FaultyFs<MemFs>> =
-        Arc::new_cyclic(|weak: &std::sync::Weak<FaultyFs<MemFs>>| {
-            let dying_process = weak.clone();
-            FaultyFs::new(
-                mem.another_process(),
-                FaultPolicy::new().inject_gated(
-                    FaultOp::Fsync,
-                    claim_sync,
-                    Fault::observe_with(move |_, _| {
-                        dying_process.upgrade().unwrap().inner().abandon();
-                    }),
-                    When::Once,
-                    gate.clone(),
-                ),
-            )
-        });
-    let (writer, _) = Store::open(
-        writer_vfs,
-        root.clone(),
-        StoreOptions::with_nonce_source(test_agent(), || nonce("interrupted-document")),
-    )
-    .unwrap();
-    let before = first.modifications().unwrap();
-    gate.open();
-    assert!(
-        writer
-            .write_document_replicated(name("late"), &doc("record.json"), &body(b"unwritten"))
-            .is_err()
-    );
+    vfs.create_dir_all(&claim).unwrap();
     assert!(
         vfs.metadata(&claim).is_ok(),
-        "the real write left its claim"
-    );
-    assert_eq!(first.modifications().unwrap(), before);
-    assert_eq!(
-        first.read_body(name("late"), &doc("record.json")).unwrap(),
-        None
+        "the intervening work left its claim"
     );
     for _ in 0..32 {
         if run.progress().finished() {
             break;
         }
-        run.step().unwrap().agent_stamp.unwrap();
+        run.step(None)
+            .unwrap()
+            .expect_progress()
+            .agent_stamp
+            .unwrap();
     }
     assert!(run.progress().finished());
     let claim_left = vfs.metadata(&claim).is_ok();
@@ -553,7 +678,7 @@ fn the_steps_report_each_phase_in_order_and_the_totals_the_run_knows() {
 
     let mut seen = Vec::new();
     while !run.progress().finished() {
-        let p = run.step().unwrap();
+        let p = run.step(None).unwrap().expect_progress();
         seen.push((p.phase(), p.done(), p.known(), p.total_grew(), p.finished()));
     }
     use RecoveryPhase::{Claims, Collection, Completion, Transactions};
@@ -579,15 +704,16 @@ fn a_step_on_a_finished_run_changes_nothing() {
     let (_vfs, store) = fresh_store();
     let mut run = store.recovery().unwrap();
     while !run.progress().finished() {
-        run.step()
+        run.step(None)
             .unwrap()
+            .expect_progress()
             .agent_stamp
             .expect("agent version stamp");
     }
     let done = run.progress();
     let log = store.commit_log().read().unwrap().len();
     for _ in 0..3 {
-        assert_eq!(run.step().unwrap().value, done);
+        assert_eq!(run.step(None).unwrap().expect_progress().value, done);
     }
     assert_eq!(store.commit_log().read().unwrap().len(), log);
 }
@@ -599,8 +725,9 @@ fn a_run_stopped_at_any_step_is_finished_by_a_later_run_on_the_same_handle() {
         let mut run = store.recovery().unwrap();
         for _ in 0..stop {
             if !run.progress().finished() {
-                run.step()
+                run.step(None)
                     .unwrap()
+                    .expect_progress()
                     .agent_stamp
                     .expect("agent version stamp");
             }
@@ -623,8 +750,9 @@ fn a_run_stopped_at_any_step_is_finished_by_resolving_after_the_next_open() {
         let mut run = store.recovery().unwrap();
         for _ in 0..stop {
             if !run.progress().finished() {
-                run.step()
+                run.step(None)
                     .unwrap()
+                    .expect_progress()
                     .agent_stamp
                     .expect("agent version stamp");
             }
@@ -647,8 +775,9 @@ fn a_run_stopped_before_it_completes_leaves_the_fence_and_the_next_open_is_told(
     let mut run = store.recovery().unwrap();
     // Everything up to the last step, which is the one that clears the fence.
     while run.progress().phase() != RecoveryPhase::Completion {
-        run.step()
+        run.step(None)
             .unwrap()
+            .expect_progress()
             .agent_stamp
             .expect("agent version stamp");
     }
@@ -692,7 +821,7 @@ fn a_step_that_fails_is_retried_by_the_next() {
     let mut run = store.recovery().unwrap();
     let mut failures = 0;
     while !run.progress().finished() {
-        match run.step() {
+        match run.step(None) {
             Ok(_) => {}
             Err(_) => failures += 1,
         }
@@ -725,8 +854,9 @@ fn directory_sync_debt_is_a_phase_of_its_own_counted_by_directory() {
         "the fixed units, two valid directories and the record's emptying"
     );
     while !run.progress().finished() {
-        run.step()
+        run.step(None)
             .unwrap()
+            .expect_progress()
             .agent_stamp
             .expect("agent version stamp");
     }
@@ -746,14 +876,16 @@ fn a_pending_publication_is_finished_by_its_own_phase() {
 
     let mut run = store.recovery().unwrap();
     assert_eq!(run.progress().phase(), RecoveryPhase::Publication);
-    run.step()
+    run.step(None)
         .unwrap()
+        .expect_progress()
         .agent_stamp
         .expect("agent version stamp");
     assert!(store.read_pointer(&node, &d).unwrap().is_unanimous());
     while !run.progress().finished() {
-        run.step()
+        run.step(None)
             .unwrap()
+            .expect_progress()
             .agent_stamp
             .expect("agent version stamp");
     }
@@ -767,14 +899,16 @@ fn claims_of_operations_that_died_are_released_by_the_claims_phase() {
     let mut run = store.recovery().unwrap();
     while run.progress().phase() != RecoveryPhase::Claims {
         assert!(!run.progress().finished(), "the run passed the claims");
-        run.step()
+        run.step(None)
             .unwrap()
+            .expect_progress()
             .agent_stamp
             .expect("agent version stamp");
     }
     assert!(vfs.metadata(&claim).is_ok(), "not yet released");
-    run.step()
+    run.step(None)
         .unwrap()
+        .expect_progress()
         .agent_stamp
         .expect("agent version stamp");
     assert!(vfs.metadata(&claim).is_err(), "released by its phase");

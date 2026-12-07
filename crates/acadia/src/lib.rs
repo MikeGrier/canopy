@@ -150,6 +150,8 @@ pub enum VfsErrorKind {
     /// because the caller acts on it differently: nothing is misconfigured, and
     /// retrying later may well succeed.
     Locked,
+    /// A bounded lock wait ran out without acquiring the lock.
+    TimedOut,
     /// The process view that issued the operation has ended and issues nothing more.
     ProcessEnded,
     /// The backend does not support the requested operation.
@@ -173,6 +175,7 @@ impl fmt::Display for VfsErrorKind {
             VfsErrorKind::StorageFull => "storage full",
             VfsErrorKind::Interrupted => "interrupted",
             VfsErrorKind::Locked => "held by another owner",
+            VfsErrorKind::TimedOut => "lock wait timed out",
             VfsErrorKind::ProcessEnded => "process ended",
             VfsErrorKind::Unsupported => "unsupported operation",
             VfsErrorKind::Other => "other filesystem error",
@@ -654,6 +657,29 @@ pub trait Vfs: Send + Sync {
             VfsErrorKind::Unsupported,
             "lock",
             "this backend offers no locks",
+        )
+        .with_path(path))
+    }
+
+    /// Takes a lock as [`lock`](Vfs::lock) does, but returns
+    /// [`VfsErrorKind::TimedOut`] if the lock is not granted before `deadline`.
+    ///
+    /// The deadline is absolute and may already have passed. A backend may still grant an
+    /// immediately available lock; otherwise it must not wait past the deadline or return a guard.
+    /// A decorator must forward this explicitly, because the default reports
+    /// [`VfsErrorKind::Unsupported`].
+    fn lock_until(
+        &self,
+        path: &Path,
+        mode: LockMode,
+        span: LockSpan,
+        deadline: std::time::Instant,
+    ) -> VfsResult<Box<dyn VfsLock>> {
+        let _ = (mode, span, deadline);
+        Err(VfsError::new(
+            VfsErrorKind::Unsupported,
+            "lock_until",
+            "this backend offers no bounded lock waits",
         )
         .with_path(path))
     }

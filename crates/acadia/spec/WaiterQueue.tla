@@ -1,0 +1,277 @@
+\* Copyright (c) Michael Grier.
+--------------------------- MODULE WaiterQueue ---------------------------
+(***************************************************************************)
+(* The Unix implementation of BoundedLock: one uninterruptible kernel     *)
+(* wait for a process's bounded callers of one lock, with a deadline-     *)
+(* ordered waiter set, an unordered grant claim and a temporary hold that *)
+(* is released if every waiter has gone. The module refines BoundedLock;  *)
+(* the worker and its slot are invisible under the projection.            *)
+(***************************************************************************)
+EXTENDS Naturals, FiniteSets, TLC
+
+CONSTANTS
+    QueueMode,
+    Control
+
+ASSUME QueueMode \in {"shared", "exclusive"}
+ASSUME Control \in {"none", "claim-and-release", "timeout-holds", "expose-slot"}
+
+Local == {1, 2}
+Other == 3
+Worker == 4
+Procs == Local \cup {Other}
+ModelProcs == Procs \cup {Worker}
+States == {"idle", "waiting", "held", "finished", "timedout", "dead"}
+Modes == {"shared", "exclusive"}
+WorkerStates == {"idle", "waiting", "grant"}
+Dispositions == {"none", "pending", "claimed", "released", "both"}
+
+VARIABLES
+    pc,
+    modes,
+    held,
+    worker,
+    disposition,
+    due,
+    sawTimeoutWhileWorkerWaits,
+    sawUnclaimedReleased,
+    sawClaimBeatsExpiry,
+    sawTwoWaitersShareThread
+
+vars == <<pc, modes, held, worker, disposition, due,
+         sawTimeoutWhileWorkerWaits, sawUnclaimedReleased,
+         sawClaimBeatsExpiry, sawTwoWaitersShareThread>>
+
+Set(f, p, value) == [f EXCEPT ![p] = value]
+Queue == {p \in Local : pc[p] = "waiting"}
+KernelHolders == {p \in Procs : held[p]}
+
+Compatible(mode) ==
+    IF mode = "shared"
+    THEN /\ \A p \in KernelHolders : modes[p] = "shared"
+         /\ worker # "grant" \/ QueueMode = "shared"
+    ELSE /\ KernelHolders = {}
+         /\ worker # "grant"
+
+\* The local caller identity is its deadline rank, with the smallest deadline first.
+IsFirst(p) ==
+    /\ p \in Queue
+    /\ \A q \in Queue : p <= q
+
+Init ==
+    /\ pc = [p \in Procs |-> "idle"]
+    /\ modes = [p \in Procs |-> "shared"]
+    /\ held = [p \in Procs |-> FALSE]
+    /\ worker = "idle"
+    /\ disposition = "none"
+    /\ due = {}
+    /\ sawTimeoutWhileWorkerWaits = FALSE
+    /\ sawUnclaimedReleased = FALSE
+    /\ sawClaimBeatsExpiry = FALSE
+    /\ sawTwoWaitersShareThread = FALSE
+
+RequestLocal(p) ==
+    /\ pc[p] = "idle"
+    /\ pc' = Set(pc, p, "waiting")
+    /\ modes' = Set(modes, p, QueueMode)
+    /\ UNCHANGED <<held, worker, disposition, due,
+                    sawTimeoutWhileWorkerWaits, sawUnclaimedReleased,
+                    sawClaimBeatsExpiry, sawTwoWaitersShareThread>>
+
+RequestOther(mode) ==
+    /\ mode \in Modes
+    /\ pc[Other] = "idle"
+    /\ pc' = Set(pc, Other, "waiting")
+    /\ modes' = Set(modes, Other, mode)
+    /\ UNCHANGED <<held, worker, disposition, due,
+                    sawTimeoutWhileWorkerWaits, sawUnclaimedReleased,
+                    sawClaimBeatsExpiry, sawTwoWaitersShareThread>>
+
+StartWorker ==
+    /\ worker = "idle"
+    /\ Queue # {}
+    /\ worker' = "waiting"
+    /\ disposition' = "none"
+    /\ sawTwoWaitersShareThread' =
+        (sawTwoWaitersShareThread \/ Cardinality(Queue) = 2)
+    /\ UNCHANGED <<pc, modes, held, due, sawTimeoutWhileWorkerWaits,
+                    sawUnclaimedReleased, sawClaimBeatsExpiry>>
+
+KernelGrant ==
+    /\ worker = "waiting"
+    /\ Compatible(QueueMode)
+    /\ worker' = "grant"
+    /\ disposition' = "pending"
+    /\ UNCHANGED <<pc, modes, held, due, sawTimeoutWhileWorkerWaits,
+                    sawUnclaimedReleased, sawClaimBeatsExpiry,
+                    sawTwoWaitersShareThread>>
+
+Claim(p) ==
+    /\ p \in Queue
+    /\ worker = "grant"
+    /\ pc' = Set(pc, p, "held")
+    /\ held' = Set(held, p, TRUE)
+    /\ worker' = "idle"
+    /\ disposition' = IF Control = "claim-and-release" THEN "both" ELSE "claimed"
+    /\ due' = IF Control = "timeout-holds" THEN due ELSE due \ {p}
+    /\ sawClaimBeatsExpiry' = (sawClaimBeatsExpiry \/ p \in due)
+    /\ UNCHANGED <<modes, sawTimeoutWhileWorkerWaits,
+                    sawUnclaimedReleased, sawTwoWaitersShareThread>>
+
+ReleaseUnclaimed ==
+    /\ worker = "grant"
+    /\ Queue = {}
+    /\ worker' = "idle"
+    /\ disposition' = "released"
+    /\ sawUnclaimedReleased' = TRUE
+    /\ UNCHANGED <<pc, modes, held, due, sawTimeoutWhileWorkerWaits,
+                    sawClaimBeatsExpiry, sawTwoWaitersShareThread>>
+
+DeadlineArrives(p) ==
+    /\ p \in Queue
+    /\ due = {}
+    /\ IsFirst(p)
+    /\ due' = {p}
+    /\ UNCHANGED <<pc, modes, held, worker, disposition,
+                    sawTimeoutWhileWorkerWaits, sawUnclaimedReleased,
+                    sawClaimBeatsExpiry, sawTwoWaitersShareThread>>
+
+Expire(p) ==
+    /\ p \in due
+    /\ pc[p] = "waiting"
+    /\ pc' = Set(pc, p, "timedout")
+    /\ due' = {}
+    /\ sawTimeoutWhileWorkerWaits' =
+        (sawTimeoutWhileWorkerWaits \/ (worker = "waiting" /\ Queue \ {p} # {}))
+    /\ UNCHANGED <<modes, held, worker, disposition,
+                    sawUnclaimedReleased, sawClaimBeatsExpiry,
+                    sawTwoWaitersShareThread>>
+
+TimeoutHolds(p) ==
+    /\ Control = "timeout-holds"
+    /\ p \in due
+    /\ pc[p] = "held"
+    /\ pc' = Set(pc, p, "timedout")
+    /\ due' = {}
+    /\ UNCHANGED <<modes, held, worker, disposition,
+                    sawTimeoutWhileWorkerWaits, sawUnclaimedReleased,
+                    sawClaimBeatsExpiry, sawTwoWaitersShareThread>>
+
+GrantOther ==
+    /\ pc[Other] = "waiting"
+    /\ Compatible(modes[Other])
+    /\ pc' = Set(pc, Other, "held")
+    /\ held' = Set(held, Other, TRUE)
+    /\ UNCHANGED <<modes, worker, disposition, due,
+                    sawTimeoutWhileWorkerWaits, sawUnclaimedReleased,
+                    sawClaimBeatsExpiry, sawTwoWaitersShareThread>>
+
+Release(p) ==
+    /\ p \in Procs
+    /\ held[p]
+    /\ pc[p] = "held"
+    /\ held' = Set(held, p, FALSE)
+    /\ pc' = Set(pc, p, "finished")
+    /\ due' = due \ {p}
+    /\ UNCHANGED <<modes, worker, disposition,
+                    sawTimeoutWhileWorkerWaits, sawUnclaimedReleased,
+                    sawClaimBeatsExpiry, sawTwoWaitersShareThread>>
+
+Die(p) ==
+    /\ p \in Procs
+    /\ pc[p] # "dead"
+    /\ pc' = Set(pc, p, "dead")
+    /\ held' = Set(held, p, FALSE)
+    /\ due' = due \ {p}
+    /\ UNCHANGED <<modes, worker, disposition,
+                    sawTimeoutWhileWorkerWaits, sawUnclaimedReleased,
+                    sawClaimBeatsExpiry, sawTwoWaitersShareThread>>
+
+Next ==
+    \/ \E p \in Local : RequestLocal(p) \/ Claim(p) \/ DeadlineArrives(p)
+                         \/ Expire(p) \/ TimeoutHolds(p)
+    \/ \E mode \in Modes : RequestOther(mode)
+    \/ StartWorker \/ KernelGrant \/ ReleaseUnclaimed \/ GrantOther
+    \/ \E p \in Procs : Release(p) \/ Die(p)
+
+Spec == Init /\ [][Next]_vars
+
+WorkerStep == StartWorker \/ KernelGrant \/ ReleaseUnclaimed
+FairSpec ==
+    /\ Spec
+    /\ \A p \in Local : WF_vars(DeadlineArrives(p) \/ Expire(p) \/ Claim(p))
+    /\ \A p \in Procs : WF_vars(Release(p))
+    /\ WF_vars(WorkerStep)
+    /\ WF_vars(GrantOther)
+
+\* Audience: internal. The variables always name a well-formed queue, lock and worker.
+TypeOK ==
+    /\ pc \in [Procs -> States]
+    /\ modes \in [Procs -> Modes]
+    /\ held \in [Procs -> BOOLEAN]
+    /\ worker \in WorkerStates
+    /\ disposition \in Dispositions
+    /\ due \subseteq Local
+    /\ \A p \in Procs : held[p] => pc[p] \in {"held", "timedout"}
+    /\ due = {}
+       \/ \E p \in Local :
+            due = {p}
+            /\ (p \in Queue \/ (Control = "timeout-holds" /\ held[p]))
+
+\* Audience: internal. Every grant has exactly one disposition: a claim or an unclaimed
+\* release. A pending grant is the worker's hold; no ended grant is still pending.
+GrantIsClaimedOrReleased ==
+    /\ disposition # "both"
+    /\ (worker = "grant") <=> (disposition = "pending")
+    /\ (worker = "waiting") => (disposition = "none")
+
+\* Audience: client. A timed-out bounded call holds nothing. Shows through: a call returning
+\* TimedOut returns no guard and other compatible calls can proceed.
+TimedOutHoldsNothing == \A p \in Local : pc[p] = "timedout" => ~held[p]
+
+\* Audience: client. Shared and exclusive holds remain mutually compatible. Shows through:
+\* at most one writer enters and no writer enters beside a reader.
+CompatibleKernelHolds ==
+    \A p, q \in Procs :
+        held[p] /\ held[q] /\ p # q => modes[p] = "shared" /\ modes[q] = "shared"
+
+\* Audience: internal. A grant nobody can claim is released and the worker ends.
+AnUnclaimedGrantIsReleased ==
+    (worker = "grant" /\ [](Queue = {})) ~>
+        (worker = "idle" /\ disposition = "released")
+
+-----------------------------------------------------------------------------
+(* The public BoundedLock contract under the projection.                      *)
+
+ProjectedPc == [p \in ModelProcs |->
+    IF p = Worker
+    THEN IF Control = "expose-slot" /\ worker = "grant" THEN "held" ELSE "idle"
+    ELSE pc[p]]
+ProjectedModes == [p \in ModelProcs |->
+    IF p = Worker THEN QueueMode ELSE modes[p]]
+
+Bounded == INSTANCE BoundedLock WITH
+    Procs <- ModelProcs,
+    Bounded <- Local,
+    pc <- ProjectedPc,
+    modes <- ProjectedModes
+
+\* Audience: internal. Every mechanism behaviour is one public BoundedLock step under a
+\* projection that hides the worker and the claim slot.
+BoundedLockRefined ==
+    /\ Bounded!Init
+    /\ [][Bounded!Next]_<<ProjectedPc, ProjectedModes>>
+
+\* Audience: client. Every bounded waiter either acquires or ends. Shows through: the bounded
+\* lock call returns or its guarded work enters.
+EveryBoundedWaitEnds == Bounded!EveryBoundedWaitEnds
+
+-----------------------------------------------------------------------------
+(* Witnesses.                                                                *)
+
+Witness_AWaiterTimesOutWhileTheWorkerWaits == ~sawTimeoutWhileWorkerWaits
+Witness_AnUnclaimedGrantIsReleased == ~sawUnclaimedReleased
+Witness_AClaimBeatsItsExpiry == ~sawClaimBeatsExpiry
+Witness_TwoWaitersShareOneThread == ~sawTwoWaitersShareThread
+
+=============================================================================

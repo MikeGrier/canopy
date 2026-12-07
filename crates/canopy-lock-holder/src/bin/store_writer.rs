@@ -145,7 +145,7 @@ fn session(store: &Store, node: &NodePath, document: &str, text: &str) -> ExitCo
                 }
                 let run = recovery.as_mut().unwrap();
                 let phase = run.progress().phase();
-                checked(run.step())
+                checked(run.step(None).map(|step| step.expect_progress()))
                     .map(|progress| say(&format!("phase:{phase:?}:{}", progress.finished())))
             }
             "status" => store
@@ -408,7 +408,7 @@ fn main() -> ExitCode {
         };
         while !run.progress().finished() {
             let phase = run.progress().phase();
-            if let Err(error) = checked(run.step()) {
+            if let Err(error) = checked(run.step(None).map(|step| step.expect_progress())) {
                 return fail(&format!("step failed: {error}"));
             }
             say(&format!("phase:{phase:?}"));

@@ -91,9 +91,13 @@ pub(super) fn resume(
     let mut recovery = store.recovery().map_err(|error| error.to_string())?;
     while !recovery.progress().finished() {
         if recovery.progress().phase() == canopy::RecoveryPhase::UpgradeBody {
-            checked(recovery.step_upgrade(|context| unit(context, node, document, text)))?;
+            checked(
+                recovery
+                    .step_upgrade(None, |context| unit(context, node, document, text))
+                    .map(|step| step.expect_progress()),
+            )?;
         } else {
-            checked(recovery.step())?;
+            checked(recovery.step(None).map(|step| step.expect_progress()))?;
         }
     }
     Ok(())

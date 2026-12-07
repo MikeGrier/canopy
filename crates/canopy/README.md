@@ -105,7 +105,8 @@ Each `SchemaUpgrade::step` supplies an idempotent unit through `MigrationUnit`, 
 identifies the request and durable unit ordinal. The cursor advances only after the unit's journal
 work settles. `complete` refuses unfinished bodies. A failure, cancellation or panic leaves intent
 and a fence; recovery reaches `RecoveryPhase::UpgradeBody` after ordinary journal work and uses
-`Recovery::step_upgrade` for the remaining units. A plain recovery call reports
+`Recovery::step_upgrade` with an optional wait timeout for the remaining units. A plain recovery
+call reports
 `UpgradeBodyRequired` rather than guessing or discarding units.
 
 Canopy-owned migration units require a concrete schema-change specification; undefined requests

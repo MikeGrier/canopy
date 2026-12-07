@@ -1,0 +1,296 @@
+---
+description: 'The TLA+ / TLC toolchain and workflow: pinned JDK and tla2tools.jar, run-tlc and run-tlc-all, generated configurations, timelines, the trace corpus, tiers, probes and audience tags. Load for any spec, configuration, TLC run, corpus export or probe work.'
+applyTo: '**/spec/**, **/*.tla, **/*.cfg, tools/run-tlc*.ps1, tools/run-apalache.ps1, tools/check-run-tlc-all.ps1, tools/run-probes.ps1, tools/export-trace-corpus.ps1, tools/gen-*.ps1, tools/gen-coordination-cfgs/**, tools/trace-*.ps1, tools/fmt-header.ps1, tools/check-audience-tags.ps1, tools/lib/**'
+---
+
+# TLA+ and TLC
+
+## TLA+ / TLC
+
+Protocol specs live in a crate's `spec/` directory as `<Name>.tla` with a sibling
+`<Name>.cfg`. Why the repository has them, and how code is held to them, is the formal-model
+decision in [crates/canopy/DESIGN-NOTES.md](../../crates/canopy/DESIGN-NOTES.md).
+
+A spec that grows past the source-module size scale is a chain of modules, each `EXTENDS` the one
+before it, split at the same fracture points and with the same provenance trail as source. A
+chain's `<Name>.tla` is a facade that extends the last module, so configurations and the tools
+below name it unchanged.
+
+**Pinned toolchain** (Windows host):
+
+- JDK: Microsoft Build of OpenJDK 25 -- `winget install -e --id Microsoft.OpenJDK.25`.
+  Open a new terminal afterwards so `java` is on `PATH`. If Java must be named explicitly,
+  discover it beneath the environment-selected Program Files directory:
+  `$java = Get-ChildItem (Join-Path $env:ProgramFiles 'Microsoft\jdk-25*\bin\java.exe') |
+  Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName`.
+- `tla2tools.jar` **v1.8.0**, kept outside the repository at
+  `%USERPROFILE%\.tla\1.8.0\tla2tools.jar`:
+
+  ```powershell
+  $dir = Join-Path $env:USERPROFILE '.tla\1.8.0'
+  New-Item -ItemType Directory -Force -Path $dir | Out-Null
+  Invoke-WebRequest -Uri 'https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar' -OutFile (Join-Path $dir 'tla2tools.jar') -UseBasicParsing
+  (Get-FileHash (Join-Path $dir 'tla2tools.jar') -Algorithm SHA256).Hash
+  ```
+
+  The SHA-256 must be
+  `df7cef5d37bcca879817424c001696e07fd094d68a72690449af3045fd972469` (GitHub's published
+  digest for the current release asset). Changing the pinned version is a deliberate change to this
+  section, not a silent upgrade.
+
+- Apalache **v0.63.0**, kept outside the repository at
+  `%USERPROFILE%\.apalache\0.63.0\apalache-0.63.0\`:
+
+  ```powershell
+  $dir = Join-Path $env:USERPROFILE '.apalache\0.63.0'
+  New-Item -ItemType Directory -Force -Path $dir | Out-Null
+  $zip = Join-Path $dir 'apalache-0.63.0.zip'
+  Invoke-WebRequest -Uri 'https://github.com/apalache-mc/apalache/releases/download/v0.63.0/apalache-0.63.0.zip' -OutFile $zip -UseBasicParsing
+  (Get-FileHash $zip -Algorithm SHA256).Hash
+  Expand-Archive -LiteralPath $zip -DestinationPath $dir -Force
+  ```
+
+  The zip SHA-256 must be
+  `5dcd53dfe118fa5b1433ae74c6b350937c88a01aa2aa4c4cc0f052fe4c63e21d` (the official
+  v0.63.0 release digest). Run it with the same pinned JDK 25 as TLC. Changing either the pinned
+  version or digest is a deliberate toolchain change, never a silent upgrade.
+
+**Run a spec** with [tools/run-tlc.ps1](../../tools/run-tlc.ps1):
+
+```powershell
+pwsh tools/run-tlc.ps1 -Spec crates/canopy/spec/<Name>.tla
+pwsh tools/run-tlc.ps1 -Spec crates/canopy/spec/<Name>.tla -Depth 20
+```
+
+It uses the sibling `.cfg` (or `-Config`), writes TLC's output to `.scratch/tlc/<name>.out`
+and its state files under `.scratch/tlc/states`, suppresses TLC's generated trace-explorer
+spec so nothing is written beside the spec, and exits with TLC's code: `0` when every
+invariant and property holds, non-zero otherwise (`12` for a safety violation). A spec check
+is therefore a gate like `cargo test`.
+`-Depth N` bounds each path to N steps for a fixed-depth comparison; it does not replace a full
+closure.
+
+`-Profile` runs a publication configuration through the generated action-split relation. It adds
+TLC coverage and an always-true sampled-view invariant; `-ProfileInstruments coverage|sampling|all`
+selects one instrument, `-CoverageMinutes N` sets the coverage interval, and `-ProfileEvery K`
+sets the sample interval. When the run starts it writes a stamp -- model fingerprint, TLC and JDK,
+and its settings -- to `.scratch/tlc/profile/<config>/stamp.json`.
+[tools/tlc-profile-summary.ps1](../../tools/tlc-profile-summary.ps1) extracts the stamp, one
+progress row per depth, the latest complete action-coverage report and the samples from a
+completed, stopped or still-running log; `-OutputPath tlc-results/profiles/<config>.md` writes the
+summary to be committed, and the samples stay under `.scratch/`.
+
+**Typecheck or bounded-model-check a spec** with
+[tools/run-apalache.ps1](../../tools/run-apalache.ps1):
+
+```powershell
+pwsh tools/run-apalache.ps1 -Spec crates/canopy/spec/<Name>.tla -Command typecheck
+pwsh tools/run-apalache.ps1 -Spec crates/canopy/spec/<Name>.tla -Command check -Init Init -Next Next -Invariant Inv -Length 10
+```
+
+It requires JDK 25, runs the pinned `apalache-mc.bat`, and writes Apalache's output and run
+directories beneath `.scratch/apalache/`. The command propagates Apalache's exit code: a
+typecheck, parse, configuration or invariant failure is non-zero (`12` for an invariant
+violation), while a held check exits `0`. A check must name its invariant explicitly. `-HeapGB`
+invokes the distribution jar with that heap directly because the bundled batch wrapper otherwise
+forces a 4 GB maximum.
+
+The second-process publication reduction has two checked drivers:
+[tools/check-second-process-commutation.ps1](../../tools/check-second-process-commutation.ps1)
+runs the decomposed Apalache obligation and its external-order mutation, and
+[tools/check-second-process-reduction.ps1](../../tools/check-second-process-reduction.ps1)
+runs the reduced TLC relation against every selected `SharedPublicationCheck` configuration and
+reports the fixed-depth state comparison.
+
+The complete quotient theorem gate is
+[tools/check-quotient-obligations.ps1](../../tools/check-quotient-obligations.ps1). It checks
+recovery-request budget over-approximation, runs induction, renaming and irrelevance, and requires
+every M13 mutation to fail. The pair tool remains the bounded reduced/raw outcome oracle and a
+counterexample-confirmation tool; configurations marked `Pair closure: proof-covered` do not need
+multi-day positive raw closures.
+
+The quotient induction gate uses
+[tools/check-quotient-inductive.ps1](../../tools/check-quotient-inductive.ps1). By default it
+checks initiation and arbitrary consecution in the maximum-dimension Apalache skeleton and
+requires its generation-leading control to fail. `-FullModel` additionally attempts the exact
+90-variable publication predicates, and is intentionally opt-in because their inlining exceeds
+24 GB on the current host.
+
+The quotient renaming gate uses
+[tools/check-quotient-renaming.ps1](../../tools/check-quotient-renaming.ps1). It checks the
+coordination, publication, recovery and transaction action families under version, even-count and
+transaction-cell renaming; requires the literal version/count mutations to fail; and then runs the
+item-tier `QuotientSoundness` configurations as the exact full-model state/step oracle.
+
+The quotient irrelevance gate uses
+[tools/check-quotient-irrelevance.ps1](../../tools/check-quotient-irrelevance.ps1). It checks
+every unreferenced, stale, forgotten, cached, intent, readiness and intervention distinction
+against every action family, requires the fence and waiting-request-intent controls to fail, and
+then runs the item-tier `QuotientSoundness` configurations for the exact full-model oracle.
+
+**Run every configuration of a spec** with
+[tools/run-tlc-all.ps1](../../tools/run-tlc-all.ps1):
+
+```powershell
+pwsh tools/run-tlc-all.ps1 -Spec crates/canopy/spec/<Name>.tla
+pwsh tools/run-tlc-all.ps1 -Spec crates/canopy/spec/<Name>.tla -Filter '*Witness*'
+pwsh tools/run-tlc-all.ps1 -Spec crates/canopy/spec/<Name>.tla -Filter '*Cumulative*,<Name>-Txn' -FailFast
+pwsh tools/run-tlc-all.ps1 -Spec crates/canopy/spec/<Name>.tla -Tier item
+pwsh tools/run-tlc-all.ps1 -Spec crates/canopy/spec/<Name>.tla -Tier evidence -Parallel 6
+```
+
+A `-Filter` list is one comma-separated string, so that it arrives whole however `pwsh` is started.
+`-Parallel N` runs N configurations at once, each with an equal share of the processors and of
+three quarters of memory (`-Workers` and `-HeapGB` override them); TLC's liveness check uses about
+one thread per branch, so liveness configurations side by side use cores a single run leaves idle.
+
+A spec's configurations are its sibling `<Name>.cfg` and `<Name>-*.cfg` files. Each states the
+outcome it requires in its header comment -- `TLC must report <Name> violated` for a negative
+control or a witness, `TLC must report a deadlock` for a negative control for a wait that never
+ends, or `every invariant and property holds` -- and the tool runs each one and compares. It
+exits non-zero when any outcome differs, so a negative control that stops failing, or a witness
+whose state becomes unreachable, is caught instead of passing. A configuration whose header
+states no outcome is listed as unchecked. Write the header so it can be read: a new
+configuration of a spec this tool covers states its outcome in one of those three forms.
+
+**Configurations are generated.** Every `Coordination*.cfg` is written by
+[tools/gen-coordination-cfgs.ps1](../../tools/gen-coordination-cfgs.ps1), every `Acquisition*.cfg` by
+[tools/gen-acquisition-cfgs.ps1](../../tools/gen-acquisition-cfgs.ps1), every `Creation*.cfg` by
+[tools/gen-creation-cfgs.ps1](../../tools/gen-creation-cfgs.ps1), every `PointerPublication*.cfg` by
+[tools/gen-pointer-publication-cfgs.ps1](../../tools/gen-pointer-publication-cfgs.ps1), every
+`SharedPublication*.cfg` by
+[tools/gen-shared-publication-cfgs.ps1](../../tools/gen-shared-publication-cfgs.ps1), every
+`QuotientSoundness*.cfg`, and the generated `QuotientSoundnessPair.tla`, by
+[tools/gen-quotient-soundness.ps1](../../tools/gen-quotient-soundness.ps1) and every
+`Doorbell*.cfg` by [tools/gen-doorbell-cfgs.ps1](../../tools/gen-doorbell-cfgs.ps1), from tables --
+the parts under `tools/gen-coordination-cfgs/` for Coordination -- that carry each configuration's
+constants, its required outcome and its tier. Change a configuration by changing its table and
+regenerating, never the generated file; regenerating changes no file when the tables have not. A new
+configuration is a new table entry.
+
+**Timelines are replayed.** Each timeline in a design note has a scenario table under
+`crates/canopy/spec/timelines/<Spec>/`, and
+[tools/gen-timeline-replays.ps1](../../tools/gen-timeline-replays.ps1) writes from them
+`Replay<Spec>.tla` and one `Replay<Spec>-<Timeline>.cfg` each, witnesses that the sweep runs as
+`-Spec crates/canopy/spec/Replay<Spec>.tla`. A new timeline gets a table in the same change;
+[tools/trace-to-scenario.ps1](../../tools/trace-to-scenario.ps1) drafts one from the counterexample
+it was read from.
+
+**Traces are exported.** [tools/export-trace-corpus.ps1](../../tools/export-trace-corpus.ps1) writes
+the trace corpus the replay harness runs against the code, `crates/canopy/tests/traces/`, from
+TLC: every timeline's replay, random walks of the configurations
+[corpus.psd1](../../crates/canopy/spec/corpus.psd1) lists, and the counterexamples it names. Re-run it
+whenever a spec, a scenario table or the corpus table changes, and commit what it writes; run whole
+it deletes the corpus files nothing wrote, and `-Filter '<Spec>/<name>'` exports a part. A full run
+takes several minutes, so start it in a terminal of its own and run nothing else there until it
+ends.
+
+[tools/check-run-tlc-all.ps1](../../tools/check-run-tlc-all.ps1) checks that the sweep can fail, and
+is run when the sweep tool changes. [tools/trace-summary.ps1](../../tools/trace-summary.ps1) prints a
+counterexample as each state's action and the variables that changed in it, and
+[tools/fmt-header.ps1](../../tools/fmt-header.ps1) formats a spec's header comment at the box width.
+
+**Tiers.** A configuration whose header carries the line `\* Tier: milestone.` is slow enough
+that the sweep keeps it out of the work-item loop; every other configuration is in the `item`
+tier, apart from the `evidence` tier below. `-Tier item` runs the item tier, `-Tier milestone`
+the milestone tier, and the default sweep runs both. `-List` shows what a filter and tier select
+without running anything, and a sweep reports any item-tier configuration that ran slowly, so the
+tags stay honest.
+
+A configuration whose header carries `\* Tier: evidence.` takes a quarter of an hour to hours --
+the liveness checks under strong fairness are the case -- and establishes a finding recorded in a
+design note rather than guarding a rule. The default sweep, the milestone boundary's included,
+leaves it out and names it as not run. It is run with `-Tier evidence` (and a `-Filter`) only when
+a change touches what its finding rests on, which the table that tags it says; a work item whose
+change does names those configurations in its `Verify:` line with `-Tier evidence`. `-Tier all`
+runs every tier.
+
+**Do not start a multi-hour or multi-day exhaustive TLC closure without approval.** Before
+launching one, state the exact decision or finding the result will establish, estimate its cost from
+smaller bounds or prior runs, identify which upcoming model changes could invalidate it, and show why
+bounded reference runs, controls, witnesses, reduction proofs, or deterministic simulation cannot
+answer the question. Obtain the engineer's explicit approval for the cost; while a work stream is
+still changing the reached model, a multi-day positive closure is an exception rather than the
+normal gate. Reserve it for a frozen milestone, release candidate, or other durable evidence point.
+If a run's queue and reachable depth keep growing beyond the estimate, stop and reassess rather than
+letting calendar time substitute for a decision to continue.
+
+**Counters are normalized by a view; budgets bound faults.** When a spec models a counter the
+implementation keeps unbounded -- a modification count, a generation, a content version -- check it
+through a `VIEW` that keeps only the relations the protocol reads (equality, order, parity,
+successor, current-or-stale against a saved value), and keeps a value nothing can name again only
+as present or absent. Do not bound a counter's history with a budget to make TLC stop. A budget
+constant bounds the operations or faults the checks are scoped to; say which in the configuration's
+header. The decision and its measurements are in
+[DESIGN-NOTES.md](../../crates/canopy/DESIGN-NOTES.md) "Views normalize counters; budgets bound faults".
+
+**Cadence: guardrails, not a lawyer for every adjustment.** A work item that changes a spec ends
+with a `Verify:` line naming the `-Filter` patterns of the configurations that show it -- its
+controls and witnesses, and the mains it touches -- and is checked by running exactly those with
+`-FailFast`. The full sweep belongs to the milestone boundary, and an hour there is welcome once
+the PR has merged; a mismatch it finds is ordinary realignment, not a failure of the item. A
+change to a definition every configuration shares may justify a broader run sooner (`-Tier
+item`); say why it was run. While a model's rules are being authored such changes are frequent
+and the cost is accepted, but a broad run is never the standard cadence.
+
+**Selection by what changed.** `run-tlc-all.ps1 -Changed` and `run-probes.ps1 -Changed` run only
+the configurations and probes whose outcome can have changed since each last came out as it
+should: a configuration is selected when its `.cfg`, the TLC jar, a declaration it reaches or a
+definition it reaches changed, and `-List` says which. Every run that comes out as required is
+recorded, with a pass's distinct-state count, in git-ignored state under `.scratch/tlc/record`; a
+run without `-Changed` ignores the record, and a count that differs from it is reported. An edit
+to `Init`, `vars` or an action reaches nearly every configuration, so `-Changed` narrows the run
+only once edits are local to a property, a witness or a scenario; `-Changed -FailFast` can then
+stand in for a hand-written `Verify:` filter.
+
+**Probes.** A probe is a mutation test of a model: in a scratch copy of the spec one rule is
+broken, and the property written for that rule must fail. A mutant that survives shows a check
+that cannot fail. Probes are written and run at the milestone boundary, never per work item or
+per build, and before the boundary's sweep, because a survivor can change a scenario and so the
+configurations the sweep runs. Choose them from the milestone's diff: a mutant for each rule it
+adds or changes, and the existing mutants whose targets, or the definitions those depend on, it
+changes. A full probe run belongs with the full sweep.
+
+The mutants of a spec are data: `<spec dir>/probes/<Name>/*.psd1`, one file per subject, each
+mutant a name, a base configuration, the one property that must fail and an `Old`/`New` text
+edit. [tools/run-probes.ps1](../../tools/run-probes.ps1) runs them, `-Parallel` at a time, and its
+header describes every field:
+
+```powershell
+pwsh tools/run-probes.ps1 -Spec crates/canopy/spec/<Name>.tla -Check
+pwsh tools/run-probes.ps1 -Spec crates/canopy/spec/<Name>.tla -Filter 'terminate-*,*upgrade*' -Parallel 6
+```
+
+`Old` must occur exactly once -- in the body of the mutant's `Def` when it names one -- and an
+UNCHANGED tuple's contents are not compared, so a variable added to a frame leaves a mutant as it
+was. A mutant whose text no longer matches is STALE: it is reported before any TLC run, it fails
+the run, and it is never skipped. `-Check` finds the stale ones without running TLC, and
+re-expressing them against the current text, or retiring them on purpose, is the first step of the
+boundary's probe work: it is what a rule having changed costs, not a defect in the milestone. A
+repaired mutant is trusted only once it has run and come out as recorded.
+
+**Audience tags.** Every invariant and property a configuration checks, other than the `Witness_`
+ones, opens its header comment with `\* Audience: client.` or `\* Audience: internal.`; a client
+one states the guarantee in a user's words and the outcome it `Shows through:`. The rule for which
+is in [crates/canopy/DESIGN-NOTES.md](../../crates/canopy/DESIGN-NOTES.md) "Who a property is for", and
+[tools/check-audience-tags.ps1](../../tools/check-audience-tags.ps1) `-Spec <spec.tla>` fails a spec
+in which a property has none, so a work item that adds a property tags it and runs the check.
+
+A configuration cannot state a sequence, so a spec that needs per-process data names it with a
+string constant that selects a table in the spec itself (`Scenario` in `Coordination.tla`).
+TLC also refuses to compare values of different kinds, so a "no process" sentinel for a set of
+numbered processes is a number, not a string.
+
+WSL has no JDK installed, so TLC runs on the Windows host only.
+
+**Narrow TLC filters include the separator.** Use `*-PublicationUnits`, not
+`*PublicationUnits`: the latter can also match a default spec named
+`SharedPublicationUnits` and start its exhaustive reference run. Use `-List` before
+a new filter whose suffix can also match the spec name.
+
+**Stopping a terminal may leave TLC descendants running.** Inspect the `java.exe`
+and `pwsh.exe` command lines with `Get-CimInstance Win32_Process`. Stop only launcher
+trees whose spec/configuration paths identify the superseded run; on Windows,
+`taskkill /PID <verified-launcher-pid> /T /F` stops that launcher and its Java children.
+Never stop every Java process by name. Verify those descendants ended before starting
+replacement checks, and never count an interrupted log as a pass.

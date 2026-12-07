@@ -1,6 +1,7 @@
 // Copyright (c) Michael Grier.
 // Split from mem.rs at 2367be3.
 
+use super::locks::LockWait;
 use super::*;
 
 impl Vfs for MemFs {
@@ -730,17 +731,34 @@ impl Vfs for MemFs {
             "lock_exclusive",
             LockMode::Exclusive,
             LockSpan::File,
-            false,
+            LockWait::Never,
             true,
         )
     }
 
     fn try_lock(&self, path: &Path, mode: LockMode, span: LockSpan) -> VfsResult<Box<dyn VfsLock>> {
-        self.take_lock(path, "try_lock", mode, span, false, true)
+        self.take_lock(path, "try_lock", mode, span, LockWait::Never, true)
     }
 
     fn lock(&self, path: &Path, mode: LockMode, span: LockSpan) -> VfsResult<Box<dyn VfsLock>> {
-        self.take_lock(path, "lock", mode, span, true, true)
+        self.take_lock(path, "lock", mode, span, LockWait::Wait, true)
+    }
+
+    fn lock_until(
+        &self,
+        path: &Path,
+        mode: LockMode,
+        span: LockSpan,
+        deadline: std::time::Instant,
+    ) -> VfsResult<Box<dyn VfsLock>> {
+        self.take_lock(
+            path,
+            "lock_until",
+            mode,
+            span,
+            LockWait::Until(deadline),
+            true,
+        )
     }
 
     fn lock_existing(
@@ -749,7 +767,7 @@ impl Vfs for MemFs {
         mode: LockMode,
         span: LockSpan,
     ) -> VfsResult<Box<dyn VfsLock>> {
-        self.take_lock(path, "lock_existing", mode, span, true, false)
+        self.take_lock(path, "lock_existing", mode, span, LockWait::Wait, false)
     }
 
     fn publish_new(&self, path: &Path, contents: &[u8]) -> VfsResult<()> {

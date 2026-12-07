@@ -566,6 +566,79 @@ fn an_unterminated_intent_tail_is_not_acted_on_at_reopen() {
 }
 
 #[test]
+fn a_retried_directory_creation_records_its_intent_once() {
+    // A creation that fails after recording its intent is retried from the start, and the retry
+    // records the same chain again. Appending it each time would grow the record by a copy per
+    // retry, without bound while the fault lasts.
+    use acadia::{Fault, FaultGate, FaultOp, FaultPolicy, FaultyFs, PathMatcher, When};
+    let gate = FaultGate::closed();
+    let root = PathBuf::from(crate::tests::MEM_ROOT).join("retried-intent");
+    let partition = root.join(crate::store::NAMESPACE_TREE_DIR).join("p0");
+    let faulty = Arc::new(FaultyFs::new(
+        acadia::MemFs::new(),
+        FaultPolicy::new().inject_gated(
+            FaultOp::Fsync,
+            PathMatcher::exact(&partition),
+            Fault::io_error(),
+            When::Always,
+            gate.clone(),
+        ),
+    ));
+    let vfs: Arc<dyn Vfs> = faulty.clone();
+    vfs.create_dir_all(&root).unwrap();
+    let store = Store::init_unsourced(Arc::clone(&vfs), root.clone(), test_config()).unwrap();
+
+    gate.open();
+    store
+        .write_document_replicated_as(name("tickets"), &doc("first"), &body(b"a"), &nonce("t1"))
+        .expect_err("the node's parent sync fails");
+    // One run, stepped until its unit fails and then retried: a run resumes the unit it stopped
+    // in rather than starting again from the directory record.
+    let mut recovery = store.recovery().unwrap();
+    let mut failures = 0;
+    for _ in 0..20 {
+        match recovery.step(None) {
+            Ok(crate::RecoveryStep::Progress(_)) => {}
+            Ok(other) => panic!("an unbounded step does not time out: {other:?}"),
+            Err(_) => {
+                failures += 1;
+                if failures == 3 {
+                    break;
+                }
+            }
+        }
+    }
+    assert_eq!(
+        failures, 3,
+        "the creation's retries fail while the sync does"
+    );
+    gate.close();
+
+    let record = vfs
+        .read(&root.join(crate::store::DIR_SYNC_DEBT_NAME))
+        .unwrap();
+    let record = String::from_utf8(record).unwrap();
+    let lines: Vec<&str> = record.lines().collect();
+    let distinct: std::collections::HashSet<&str> = lines.iter().copied().collect();
+    assert!(
+        lines.iter().any(|line| line.ends_with("tickets")),
+        "the node's intent is recorded: {record:?}"
+    );
+    assert_eq!(
+        lines.len(),
+        distinct.len(),
+        "each directory is named once: {record:?}"
+    );
+    drop(recovery);
+    let _ = store
+        .recover()
+        .expect("recovery succeeds once the sync does");
+    store
+        .write_document_replicated_as(name("tickets"), &doc("first"), &body(b"a"), &nonce("t9"))
+        .expect("the store is writable again");
+}
+
+#[test]
 fn a_torn_intent_record_does_not_hide_the_directory_a_retry_creates() {
     // A short append leaves an unterminated prefix. Appending the retry's record onto it would
     // durably name a different path, so a reopen would discharge the wrong one and never sync

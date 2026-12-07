@@ -52,7 +52,7 @@ releases its lock.
 
 Run the crate with the `cargo_test` MCP tool, selecting package `canopy-lock-holder`.
 Linux execution uses the opt-in WSL toolchain described in
-[copilot-instructions.md](../../.github/copilot-instructions.md#running-tests-on-linux-via-wsl).
+[rust.instructions.md](../../.github/instructions/rust.instructions.md#running-tests-on-linux-via-wsl).
 
 ## The `canopy-store-writer` binary
 

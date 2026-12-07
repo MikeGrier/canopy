@@ -469,6 +469,10 @@ a wait through it sees the level `Signal::wait` sees.
 
 ## A lock may be waited for, without a bound, 2026-11-12
 
+> **SUPERSEDED in part, 2026-12-03, by "A bounded lock wait is a separate acquisition mode"
+> below.** `Vfs::lock` still waits without a bound; `Vfs::lock_until` now owns the bounded form,
+> so the no-bound bullet below applies only to `lock`.
+
 `Vfs::lock` takes the same locks as `Vfs::try_lock` and waits while another holder's lock
 conflicts, for canopy's writer exclusion, which waits rather than refusing ([canopy's
 DESIGN-NOTES.md](../canopy/DESIGN-NOTES.md) "Writer exclusion and its ownership record, modelled in
@@ -635,6 +639,10 @@ suite[^m6-1].
     [completed 2026-11-13; `d7daade`]
 
 ## The coordination interface, defined, 2026-11-13
+
+> **SUPERSEDED in part, 2026-12-03, by "A bounded lock wait is a separate acquisition mode"
+> below.** `Waiting::Until` now offers a caller-owned deadline; the paragraph below about not
+> offering to give up a wait applies to `Waiting::Wait`, not to `Waiting::Until`.
 
 `acadia::coord` states every part of the contract as a trait of its own, with each operation's
 contract on it[^m6-1]:
@@ -2496,3 +2504,57 @@ directory operations answer only semantic questions needed by creation. A future
 or store revision therefore changes this internal boundary rather than Acadia's public `Creation`
 API. Physical control and staging names are resolver-owned storage protocol, not members of the
 mapped logical namespace and not names a public caller may adopt.
+
+## A bounded lock wait is a separate acquisition mode, 2026-12-03
+
+The bounded form is a new operation, not a change to the existing unbounded one. `Vfs::lock`
+and `Waiting::Wait` still wait without a bound, with no cancellation and no promised order.
+`Vfs::lock_until` takes an absolute `Instant`, and `Waiting::Until` passes that same point in time
+through every lock of one coordination acquisition. A wait that runs out returns
+`VfsErrorKind::TimedOut` at the filesystem seam and `CoordError::TimedOut` at the coordination
+seam. `Waiting::Never` continues to return `WouldWait`. These errors say what happened without
+making an upper layer infer it from the clock, which preemption makes unreliable. A passed
+deadline may still coincide with an immediately available lock on a backend; otherwise it fails
+without leaving a hold.
+
+`WriterExclusion::acquire`, `Admission::attach` and `Attachment::upgrade` are the acquisitions
+that accept `Waiting`; creation retains its direct unbounded wait. One deadline therefore covers
+all locks an `attach` or `upgrade` takes. A failure releases every lock already taken by that
+operation. An `upgrade` consumes and releases its attachment before waiting, so a timeout leaves
+the participant detached, exactly as a `WouldWait` does. `TimedOut` carries no stronger promise
+than the rest of `CoordError`: a refusal changes nothing except what the operation's contract
+already gives up on failure.
+
+Windows uses `LockFileEx` on a handle opened with `FILE_FLAG_OVERLAPPED`. The bounded caller waits
+for the `OVERLAPPED` event, cancels the pending operation with `CancelIoEx` at the deadline, and
+waits for the request to finish before dropping its state. A request that finishes successfully
+won the race with cancellation and is kept. The guard waits for `UnlockFileEx` on that handle.
+M60's probe establishes that a pending file-lock request is cancellable; if it is not, this part
+of the decision returns to the engineer before an implementation is built on it.
+
+On Linux and the other Unix targets, one uninterruptible kernel wait is shared by all bounded
+waiters for the same lock in one process. The process keeps one waiter set per path spelling,
+mode and span, ordered only by deadline for expiry. That ordering never chooses a grant.
+Waiters join and remove themselves independently of the thread, which continues its kernel wait.
+Once the thread acquires the lock, it publishes one grant and wakes every waiter. Whichever waiter
+runs first claims it; there is no selected waiter and no promised order. A claim that wins the
+race with its deadline keeps the guard. If every waiter expires before a claim, the thread
+releases the grant at once and ends. If more waiters remain, it opens another description it
+owns and waits again. The kernel keeps the thread in the ordinary waiter order; the thread never polls
+or makes an additional acquisition attempt. Unbounded and never-waiting calls do not join the
+set. This is an implementation of the VFS contract, not part of that contract: files, handles
+and the filesystem namespace are only how native locks are named and transferred.
+
+A bounded waiter whose participant is abandoned still waits until a grant or its deadline; the
+existing post-acquisition liveness check drops a late grant. `MemFs` implements the same public
+behavior with a timed condition-variable wait, including `ProcessEnded` when its process view
+ends. `OsFs` has no process view. `FaultyFs` and canopy's `Recorder` forward `lock_until`
+explicitly, as they do the other lock operations; acadia's capability-free `Bare` test backend
+retains the trait's `Unsupported` default.
+
+`BoundedLock.tla` is the public bounded-wait contract. `WaiterQueue.tla` models the Unix mechanism
+and refines that contract, so the queue, worker and claim slot do not leak into canopy's
+coordination or acquisition models. The model's grant step is visible; a worker's empty grant
+acquire and release are stutters. The Rust synchronization is additionally checked with loom.
+The alternatives and their tradeoffs are in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md) "A
+bounded wait and its Unix waiter set".

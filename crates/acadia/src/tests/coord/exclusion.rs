@@ -7,8 +7,12 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
 use std::thread;
+use std::time::{Duration, Instant};
 
-use super::{LONG, on_every_implementation, participant, participant_on, returns_within};
+use super::contract::opened;
+use super::{
+    LONG, on_every_contract, on_every_implementation, participant, participant_on, returns_within,
+};
 use crate::coord::{CoordError, Coordination, Waiting};
 
 #[test]
@@ -69,6 +73,50 @@ fn a_waiting_participant_is_let_in_by_a_release() {
             "{}",
             backend.name()
         );
+    });
+}
+
+#[test]
+fn a_bounded_exclusion_wait_times_out_holding_nothing() {
+    on_every_contract("coord-excl-timeout", &|factory, backend| {
+        let holder = opened(factory, backend);
+        let waiter = opened(factory, backend);
+        let held = holder.acquire(Waiting::Never).expect("holder");
+        assert!(matches!(
+            waiter.acquire(Waiting::Until(Instant::now() + Duration::from_millis(50))),
+            Err(CoordError::TimedOut)
+        ));
+        assert!(matches!(
+            waiter.acquire(Waiting::Never),
+            Err(CoordError::WouldWait)
+        ));
+        drop(held);
+        drop(
+            waiter
+                .acquire(Waiting::Never)
+                .expect("nothing was retained"),
+        );
+    });
+}
+
+#[test]
+fn a_bounded_exclusion_wait_is_granted_by_a_release() {
+    on_every_contract("coord-excl-bounded-release", &|factory, backend| {
+        let holder = opened(factory, backend);
+        let waiter = opened(factory, backend);
+        let held = holder.acquire(Waiting::Never).expect("holder");
+        let waiting = thread::spawn(move || {
+            drop(
+                waiter
+                    .acquire(Waiting::Until(Instant::now() + LONG))
+                    .expect("let in before the deadline"),
+            );
+        });
+        test_timers::thread::sleep(Duration::from_millis(50));
+        drop(held);
+        assert!(returns_within(LONG, move || waiting
+            .join()
+            .expect("waiter")));
     });
 }
 

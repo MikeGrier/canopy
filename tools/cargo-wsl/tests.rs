@@ -63,6 +63,19 @@ fn relative_root_relative_and_network_paths_are_refused() {
 }
 
 #[test]
+fn environment_assignments_keep_rust_flags_literal() {
+    assert_eq!(environment_assignment("RUSTFLAGS", None), "");
+    assert_eq!(
+        environment_assignment("RUSTFLAGS", Some("--cfg canopy_loom -C opt-level=0")),
+        " RUSTFLAGS='--cfg canopy_loom -C opt-level=0'"
+    );
+    assert_eq!(
+        environment_assignment("CARGO_ENCODED_RUSTFLAGS", Some("--cfg\u{1f}canopy_loom")),
+        " CARGO_ENCODED_RUSTFLAGS='--cfg\u{1f}canopy_loom'"
+    );
+}
+
+#[test]
 fn bash_arguments_keep_metacharacters_literal() {
     for (input, expected) in [
         ("", "''"),

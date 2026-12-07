@@ -72,12 +72,17 @@
         @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Witness-AWriteBeneathRemovedNodeIsRejected'; Name = 'write-below-removed-node' }
         @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Witness-ARemovalAtExistingDocumentIsRejected'; Name = 'remove-at-document' }
         @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Witness-ARemovalBeneathExistingDocumentIsRejected'; Name = 'remove-below-document' }
+        @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Witness-ANodeRemovalAtAnAbsentDocumentKeepsOtherDocumentsLive'; Name = 'remove-at-absent-document' }
         @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Witness-ATransactionRemovesANode'; Name = 'transaction-removes-node' }
+        @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Witness-ATransactionEndsWithoutRecovery'; Name = 'transaction-ends-without-recovery' }
         @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Witness-ARecoveryRemovesANode'; Name = 'recovery-removes-node' }
         @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Witness-ADirectoryIntentTears'; Name = 'directory-intent-torn' }
         @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Witness-ADirectoryIntentIsRepaired'; Name = 'directory-intent-repaired' }
         @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Witness-ADirectoryIsCreatedAndRenamed'; Name = 'directory-created-renamed' }
+        @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Witness-ARetriedDirectoryIntentIsNotRecordedAgain'; Name = 'directory-intent-not-recorded-again' }
+        @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Witness-AStoppedCreationResyncsItsParent'; Name = 'stopped-creation-resyncs-parent' }
         @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Witness-ARecoveryCreatesADirectory'; Name = 'recovery-creates-directory' }
+        @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Witness-ARecoveryRunEndsAfterAnotherCompletes'; Name = 'recovery-run-ends-after-another-completes' }
         @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Witness-StaleRecoveryRestarts'; Name = 'stale-recovery-restarts' }
         @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Witness-APointerReplicaIsLost'; Name = 'pointer-replica-lost' }
         @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Witness-APointerRepairSyncs'; Name = 'pointer-repair-syncs' }

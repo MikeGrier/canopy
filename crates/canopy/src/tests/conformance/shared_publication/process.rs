@@ -119,6 +119,7 @@ struct Gate {
     stopped: Option<(u64, Class)>,
     atomic_stop: bool,
     fail: bool,
+    fail_after: bool,
     ended: bool,
     command: Option<Command>,
     busy: bool,
@@ -150,7 +151,11 @@ impl Turnstile {
                 .unwrap_or_else(PoisonError::into_inner);
             gate.stopped = None;
             if !gate.ended && std::mem::take(&mut gate.fail) {
-                return Verdict::Fail;
+                return if std::mem::take(&mut gate.fail_after) {
+                    Verdict::FailAfter
+                } else {
+                    Verdict::Fail
+                };
             }
         }
         if gate.ended {
@@ -276,6 +281,15 @@ impl Process {
     }
 
     pub(super) fn step(&self, stop: Option<Class>, fail: bool) -> Result<(), String> {
+        self.resume(stop, fail, false)
+    }
+
+    /// Resumes the paused call so that it takes effect and then fails.
+    pub(super) fn step_failing_after(&self, stop: Option<Class>) -> Result<(), String> {
+        self.resume(stop, true, true)
+    }
+
+    fn resume(&self, stop: Option<Class>, fail: bool, fail_after: bool) -> Result<(), String> {
         {
             let mut gate = self.turnstile.gate();
             if gate.stopped.map(|(grant, _)| grant) != Some(gate.grants) {
@@ -286,6 +300,7 @@ impl Process {
             }
             gate.stop = stop;
             gate.fail = fail;
+            gate.fail_after = fail_after;
             gate.grants += 1;
         }
         self.turnstile.moved.notify_all();
@@ -587,8 +602,9 @@ fn serve(
                     let progress = recovery
                         .as_mut()
                         .ok_or("no recovery run is active")?
-                        .step()
-                        .map_err(|error| error.to_string())?;
+                        .step(None)
+                        .map_err(|error| error.to_string())?
+                        .expect_progress();
                     Ok(Reply::Recovery {
                         phase: progress.value.phase(),
                         finished: progress.value.finished(),

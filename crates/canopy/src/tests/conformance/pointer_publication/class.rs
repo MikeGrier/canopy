@@ -29,6 +29,7 @@ pub(in crate::tests::conformance) enum Class {
     LogAppend,
     LogRead,
     LogTruncate,
+    StagingSweep,
     Other,
 }
 
@@ -72,6 +73,11 @@ pub(in crate::tests::conformance) fn classify_root(
             FaultOp::Truncate => Class::LogTruncate,
             _ => Class::Other,
         },
+        (Some(NAMESPACE_TREE_DIR), _, Some(_))
+            if part(2) == Some(STAGING_DIR) && op == FaultOp::RemoveDirAll =>
+        {
+            Class::StagingSweep
+        }
         (Some(NAMESPACE_TREE_DIR), length, Some(index))
             if length >= 2 && part(2) != Some(STAGING_DIR) =>
         {

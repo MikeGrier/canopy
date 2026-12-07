@@ -18,6 +18,13 @@ pub(super) enum Access {
     Write,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LockWait {
+    Never,
+    Wait,
+    Until(std::time::Instant),
+}
+
 /// The lock table of one filesystem, and the condition a waiting lock sleeps on until a
 /// release lets it in.
 #[derive(Debug, Default)]
@@ -296,7 +303,7 @@ impl MemFs {
         op: &'static str,
         mode: LockMode,
         span: LockSpan,
-        wait: bool,
+        wait: LockWait,
         create: bool,
     ) -> VfsResult<Box<dyn VfsLock>> {
         let mut table = self.table();
@@ -318,7 +325,7 @@ impl MemFs {
         } else {
             self.existing_file(&parts, op, path)?
         };
-        while wait && table.excludes(file, mode, start, end) {
+        while wait != LockWait::Never && table.excludes(file, mode, start, end) {
             #[cfg(test)]
             if let Some(hook) = self
                 .locks
@@ -329,12 +336,45 @@ impl MemFs {
             {
                 (hook.0)();
             }
-            table = self
-                .locks
-                .released
-                .wait(table)
-                .unwrap_or_else(PoisonError::into_inner);
-            table.running(process, op, path)?;
+            table = match wait {
+                LockWait::Until(deadline) => {
+                    let Some(remaining) =
+                        deadline.checked_duration_since(std::time::Instant::now())
+                    else {
+                        return Err(err(
+                            VfsErrorKind::TimedOut,
+                            op,
+                            path,
+                            "the lock wait's deadline passed",
+                        ));
+                    };
+                    let (table, result) = self
+                        .locks
+                        .released
+                        .wait_timeout(table, remaining)
+                        .unwrap_or_else(PoisonError::into_inner);
+                    table.running(process, op, path)?;
+                    if result.timed_out() && table.excludes(file, mode, start, end) {
+                        return Err(err(
+                            VfsErrorKind::TimedOut,
+                            op,
+                            path,
+                            "the lock wait's deadline passed",
+                        ));
+                    }
+                    table
+                }
+                LockWait::Wait => {
+                    let table = self
+                        .locks
+                        .released
+                        .wait(table)
+                        .unwrap_or_else(PoisonError::into_inner);
+                    table.running(process, op, path)?;
+                    table
+                }
+                LockWait::Never => unreachable!("a never-waiting lock is outside the wait loop"),
+            };
         }
         if table.excludes(file, mode, start, end) {
             return Err(err(

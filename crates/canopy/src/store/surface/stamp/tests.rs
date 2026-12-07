@@ -426,7 +426,11 @@ fn maintenance_stamps_work_but_not_empty_runs() {
             _ => {
                 let mut run = store.recovery().unwrap();
                 while !run.progress().finished() {
-                    run.step().unwrap().agent_stamp.unwrap();
+                    run.step(None)
+                        .unwrap()
+                        .expect_progress()
+                        .agent_stamp
+                        .unwrap();
                 }
             }
         }

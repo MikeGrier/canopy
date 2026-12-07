@@ -4,6 +4,48 @@ EXTENDS SharedPublication
 
 ASSUME (MaxReads = 0 \/ MaxBacklog > 0) /\ MaxUpgrades = 0 /\ ~Callbacks /\ ~Notifications
 
+\* A step of a process that has not acquired exclusion and is still attaching or requesting
+\* it. The opening-settles control changes documents during admission, so that step stays in
+\* the unreduced ordering.
+SpWaitingProcessLocalCore(holder) ==
+    /\ holder # lockHolder
+    /\ \/ Quiet(BeginAttach(holder))
+       \/ Quiet(TakeGateS(holder))
+       \/ Quiet(TakeReaderS(holder))
+       \/ Quiet(DropGate(holder))
+       \/ Quiet(TakeWriterS(holder))
+       \/ (SAdmit(holder) /\ PubControl # "open-settles")
+       \/ Quiet(Request(holder))
+
+SpWaitingProcessLocal(holder) ==
+    SpWaitingProcessLocalCore(holder) /\ SpStepFrame
+
+\* A holder transition is changing publication work, rather than observing a waiting process.
+\* External events remain unreduced even when they interrupt the same phase.
+SpHolderDocumentTransition ==
+    /\ SpNext
+    /\ lockHolder # None
+    /\ (wph # "none" \/ wph' # "none")
+    /\ terminations' = terminations
+    /\ crashes' = crashes
+    /\ damages' = damages
+
+SpWaitingProcessCanStep ==
+    \E holder \in Procs : ENABLED SpWaitingProcessLocal(holder)
+
+\* External events observe the intermediate ordering, so a live fault budget keeps the
+\* original relation until those choices are spent.
+ObservableExternalWorkRemains ==
+    terminations < MaxTerminations \/ crashes < MaxCrashes \/ damages < MaxDamages
+
+\* Canonicalize the commute-safe order by finishing the waiting process's local input before
+\* the holder's next publication step. SpNext stays unchanged as the side-by-side oracle.
+SpReducedNext ==
+    SpNext /\ ~(SpHolderDocumentTransition /\ SpWaitingProcessCanStep
+                /\ ~ObservableExternalWorkRemains)
+
+SpReducedSpec == SpInit /\ [][SpReducedNext]_spvars
+
 \* Versions something other than a blob replica names. A blob version outside this set is
 \* never named again -- every step writes the generation or a version already named -- and
 \* collection removes all of it together, so the view keeps only whether a replica holds any.
@@ -33,6 +75,7 @@ RankedVersions(versions) == {VersionRank(version) : version \in versions}
 BlobClass(versions) ==
     <<RankedVersions(versions \cap NamedVersions), versions \ NamedVersions # {}>>
 
+\* @type: (Seq({doc: Int, ver: Int, effect: Str, precondition: Str, expected: Int})) => (Int -> {doc: Int, ver: Int, effect: Str, precondition: Str, expected: Int});
 RankedSwaps(swaps) ==
     [index \in DOMAIN swaps |->
         [doc |-> swaps[index].doc,
@@ -94,15 +137,14 @@ QuotientView ==
       wph, wdoc, wix, RankedVersions(wkeep), damages, scrubListed, scrubUnrepairable,
       RankedBacklog, backlogDropped, runPhase, SavedCountClasses,
     RelevantUnitReadiness, RelevantRequestIntent, directoryLive, directoryDurable,
-    directoryTorn, runDirectories, RelevantIntervention, RememberedGenerations,
+    directoryTorn, directoryNamed, directoryNamedDurable, runDirectories, RelevantIntervention,
+    RememberedGenerations,
     writes, ordinaryRequests, rkinds>>
-
-BoundedTypes == INSTANCE SharedPublication
-    WITH gen <- 0, mygen <- [holder \in Procs |-> 0]
 
 \* Audience: internal.
 QuotientTypeOK ==
-    /\ BoundedTypes!SpTypeOK
+    /\ TypeOKCore
+    /\ SpTypeOKCore
     /\ gen \in Nat
     /\ mygen \in [Procs -> Nat \cup {NoVal}]
     /\ \A holder \in Procs : pc[holder] \in {"opening", "open", "begun", "ingested", "prepared", "writing", "applied", "ended", "wrote", "closing"} => ~requestRecovery[holder]
@@ -123,6 +165,15 @@ StoredVersionsNeverLeadTheGeneration ==
 \* Audience: internal.
 OnlyOrdinaryRequestsConsumeTheBudget == requests = ordinaryRequests
 
+\* Audience: internal. The facts the quotient obligations assume at every arbitrary state.
+QuotientInductive ==
+    /\ QuotientTypeOK
+    /\ DocumentWorkUsesCurrentGeneration
+    /\ SavedRecoveryCountNeverLeads
+    /\ StoredVersionsNeverLeadTheGeneration
+    /\ OnlyOrdinaryRequestsConsumeTheBudget
+    /\ WritesBounded
+
 IsRecoveryRequest ==
     \E holder \in Procs : requestRecovery'[holder]
         /\ pc[holder] = "idle" /\ pc'[holder] = "waiting"
@@ -142,6 +193,16 @@ QuotientNext ==
     \/ SpNext /\ ~IsRecoveryRequest
     \/ \E holder \in Procs : RecoveryRequest(holder)
 
+InductiveQuotientNext ==
+    QuotientInductive /\ QuotientNext
+
+InductiveInitStutter == UNCHANGED spvars
+
+SpReducedQuotientNext ==
+    \/ SpReducedNext /\ ~IsRecoveryRequest
+    \/ \E holder \in Procs : RecoveryRequest(holder)
+
 QuotientSpec == SpInit /\ [][QuotientNext]_spvars
+SpReducedQuotientSpec == SpInit /\ [][SpReducedQuotientNext]_spvars
 
 =============================================================================

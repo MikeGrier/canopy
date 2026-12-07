@@ -827,7 +827,7 @@ action". The pair gate's closures were run with `-Closure` in five shards. On 20
 `RecordTxn` pair reported the same violation of `LivePointersHaveTheirNode` through the view in 26
 minutes and in the unreduced model in about 28 hours; only one shard was still making progress, and
 the closures were stopped. The violation is a
-model defect, `NODE-REMOVAL-CLEARS-EVERY-DOCUMENT`[^m13-1], and its fix changes an action every
+model defect, `NODE-REMOVAL-CLEARS-EVERY-DOCUMENT`[^m13-0], and its fix changes an action every
 transaction configuration reaches, so the closures already paid for would not have outlived it.
 
 - **Where the unreduced states come from.** `SharedPublicationCheck` takes every `SpNext` step and
@@ -849,6 +849,22 @@ transaction configuration reaches, so the closures already paid for would not ha
   and need no new toolchain, but would still check only reached states. The engineer chose to go
   straight to Apalache, whose inductive checks close that gap at the cost of a second pinned
   toolchain, type annotations across the `Coordination` chain, and an inductive invariant.
+- **The Apalache type pass is a representation change, not a model change.** Its inventory
+  found no recursive operators in the reachable publication chain. `CHOOSE` remained where its
+  result domain is explicit, with typed operands and a scenario correspondence expressed
+  element by element. The incompatible cases were TLC-module dependencies, a parameterized
+  `INSTANCE`, a polymorphic function-update helper, direct equality between a sequence and a
+  function, `<<...>>` ambiguity between tuple and sequence, and type predicates that included
+  generation-specific bounds. Acquisition's scenario table now uses a typed `CASE` and direct
+  function updates; its sentinels and process sets have instance-local names. The coordination
+  refinement uses a static Acquisition instance and an explicit local scenario copy. The numeric
+  no-holder sentinel already kept its process sets homogeneous, and the annotations now make that
+  contract explicit. Shared type cores are separate from scenario assumptions, so the publication
+  check composes `TypeOKCore` and `SpTypeOKCore` without a second `Procs`. Sequence sizes were
+  replaced with `DOMAIN` where the typed value is a function. Apalache still warns when it
+  substitutes the temporal `LEADS_TO` expressions, but TLC remains the authority for those
+  outcomes: all changed item-tier configurations preserved their required pass, witness, or
+  control result.
 - **TLAPS** would remove the size bound as well, at an authoring cost not justified while the model
   is revised.
 - **An unreduced search guided by the reduced counterexample** would confirm a violation cheaply,
@@ -857,8 +873,49 @@ transaction configuration reaches, so the closures already paid for would not ha
 - **Interleaving reduction** -- ordering commuting steps and fusing step sequences -- is real
   redundancy in both forms, and is scheduled after the view proof. A crash, termination or damage
   between two steps can observe the state between them, so a fusion needs its own proof.
+- **The waiting process's local input is a bounded reduction.** The 25.6-times two-process
+  multiplier is worth ordering before the view proof, but only in the strict disjoint case.
+  `SpReducedQuotientNext` lets a non-holder finish attachment and request input before work
+  scoped to an existing holder. It retains the original relation whenever crash, termination or
+  damage choices remain, and it does not classify lockless repair or an admission that changes
+  documents as holder work. This guard preserved the restart and lockless-repair controls, which
+  initially showed why reducing across observable external choices is unsound. The exact
+  publication model is checked by TLC beside the original; Apalache's smaller skeleton proves
+  the disjoint ordering and rejects a mutation that makes the holder observe the local input.
+- **The induction assumptions are facts owned by the quotient, not incidental TLC reachability.**
+  Later equivariance and irrelevance obligations start from any state admitted by
+  `QuotientInductive`. Its generation, count and holder facts are therefore named and checked
+  independently of a particular counterexample. A 90-variable inlined Apalache check is currently
+  beyond the host's memory, so the symbolic arithmetic skeleton uses every maximum cardinality
+  while the exact configurations continue to enforce each full-model predicate. The negative
+  generation-leading transition shows that the selected invariant catches the precise failure
+  that would invalidate version renaming.
+- **Equivariance is checked by explicit paired successors.** A translation of all version names,
+  an even translation of all count samples, and a common translation of transaction cells are the
+  renamings for which the quotient does not assign meaning to absolute values. The action-family
+  skeleton applies the same deterministic action to both copies and compares normalized view,
+  state facts and step facts. This is intentionally stricter than merely showing that some renamed
+  action exists. The existing exact soundness product then checks the concrete model definitions
+  that instantiate the four families. Controls that compare a version or count to a literal fail,
+  demonstrating that the proof rejects dependence on incidental current values.
+- **Irrelevance covers the values no bijection can name.** The view also collapses values by
+  class: unreferenced blob versions, stale count values, old generation observations and
+  irrelevant process-local readiness bits. Each class gets a same-action obligation because its
+  members may change independently rather than move together. The state and step predicates are
+  included in the answer requirement, so "same view" alone cannot conceal a changed guarantee.
+  Fence and waiting-request-intent mutations remain explicit counterexamples: both are observable
+  when the model says the action can read them and therefore must not be forgotten globally.
+- **A safety pass through the quotient is the raw model's at the same bounds.** The induction
+  invariant supplies the arbitrary-state assumptions, equivariance identifies the absolute
+  version/count/cell values the view normalizes, and irrelevance supplies the same-action answers
+  for values the view collapses. The final over-approximation step maps the raw request transition
+  after erasing recovery's contribution to the bounded request counter to `RecoveryRequest`; all
+  ordinary requests, writes and recovery intent otherwise agree. These obligations replace a
+  multi-day raw positive closure for safety results. They do not prove liveness, and a reduced
+  violation can be introduced by over-approximation, so its raw counterpart or a raw constrained
+  search remains mandatory.
 
-[^m13-1]: `M13-1` in [CHECKLIST.md](CHECKLIST.md)
+[^m13-0]: `M13-0` in [CHECKLIST.md](CHECKLIST.md)
 
 ## Profiling long closures
 
@@ -876,6 +933,29 @@ explores anyway.
   minutes, its queue still growing, when it reported the `LivePointersHaveTheirNode` violation,
   while `HealthyPublication` closes through the view at 843,422. Its closure after the fix is
   expected to take days, which is what makes recording its states worth an instrument.
+- **The publication actions are named by a generated split relation.** `SpNext` conjoins
+  `SpNextCore` with `SpStepFrame`, and its `SpFileNext`, `SpSharedNext` and `QuotientNext` wrappers
+  each conjoin another condition. TLC does not unfold those conjunctions for coverage, so a
+  coverage run credits every publication step to the wrapper. `tools/gen-split-next.ps1` reads
+  every `SpNextCore` disjunct from the specification text and distributes each wrapper's frame and
+  condition to one generated action. It fails on a disjunct it cannot place. The generated module
+  and configurations live under `.scratch/`, and the committed relation remains unchanged.
+- **The state growth is interleaving first.** At the former prepared-transaction control's
+  bounds, the pre-M13-0 relation reached its violation after 40,033,870 generated states and
+  4,514,515 distinct states at depth 65. After M13-0, the same control reached it after
+  204,402,999 generated and 20,076,331 distinct states at depth 66. With the same post-M13-0 model
+  and one process, it reached the violation after 4,618,566 generated and 785,628 distinct states
+  at depth 65. Thus the second process multiplies the distinct frontier by 25.6, while M13-0's new
+  successful-transaction behaviour is reached in its larger model. Per-action coverage attributes
+  the post-M13-0 increase chiefly to `SCrash`, `STerminate`, `SEndEmpty`, `PlanNodeRemoval` and
+  `FinishNodePlan`, followed by `Lock`, `Release` and `Record`.
+- **The no-op collection fusion is not yet a reduction.** A scratch copy fused `CollSync` steps
+  whose durable replica already matched and `CollRem` steps with no garbage. It preserved the
+  control's violation, at depth 65 rather than 66, but explored 224,115,327 generated and
+  21,772,709 distinct states -- 8.4 percent more distinct states than the unfused run before the
+  violation. The frontier's changed ordering explains why a shallower violation can cost more to
+  reach, but this experiment does not size a useful reduction. It needs a proved, outcome-matched
+  composition with a matching-depth comparison before it is promoted.
 - **What TLC can report, checked 2026-12-02 on a throwaway spec with the pinned jar.** `-coverage`
   prints each action's distinct and generated states at an interval; an invariant can read
   `TLCGet("stats").distinct` and `TLCGet("level")` and print a value; `TLCGet("action")` read from
@@ -891,3 +971,155 @@ explores anyway.
 - **The profiled closures run after the view proof.** The rewrites Apalache needs change the
   specification's text, and an obligation that fails can change the view; either would invalidate a
   closure run before them.
+- **Profiling is observational.** The action-split relation distributes the unchanged
+  `SpNextCore` and `SpStepFrame` over disjuncts, and `ProfileSample` prints a view before
+  returning true. On the `HealthyPublication` milestone configuration at depth 55, plain TLC,
+  coverage-only and sampling-only all reached 1,068,127 distinct states. Their throughput was
+  6,174.3, 6,191.3 and 6,448.2 states/s respectively. That 0.3-percent coverage difference and
+  4.4-percent sampling difference are inside the ten-percent budget and below run-to-run noise.
+  The sample interval defaults to 10,000 and remains a per-run setting so million-state closures
+  do not produce unbounded text.
+- **At 16 workers coverage is not cheap.** On 2026-12-06 the two-process `HealthyTransactions`
+  found 2,907,110 distinct states in its first five minutes plain, 2,552,450 with sampling only
+  and 1,823,781 with coverage only, and both together found 3,416,585 against 5,879,435 plain in
+  ten minutes: 12, 37 and 42 percent less. Coverage counts every evaluation in counters the workers
+  share, whatever its print interval; the M13-9 measurement used eight workers. The engineer chose
+  to run the closures with sampling only and to take the attribution to actions from coverage
+  runs that are short: the one-process closures, two and eleven minutes plain, and a two-process
+  run bounded at depth 100. A one-process configuration is the milestone configuration with
+  `Procs = {1}` and `Scenario = "Plain1"`; its file is generated under `.scratch/` and its summary,
+  committed, names it.
+- **The closures' cost, re-estimated on 2026-12-06.** The two-process `HealthyTransactions`, plain,
+  reached 35,335,146 distinct states at depth 98 in an hour, about 1.1 million new states per level
+  and slowly rising, its queue at 1.09 million; the one-process closures end at depths 217 and 252.
+  The estimate was 150 to 600 million states, 5 to 18 hours, for `HealthyTransactions` and about
+  2.8 times that for `RecordTxn`, 12 to 50 hours, before the sampling's cost. K is 100,000 and
+  250,000 respectively, a few thousand samples each.
+
+## Model simplifications with sign-off
+
+The decision is [DESIGN-NOTES.md](DESIGN-NOTES.md) "Two simplifications the model may take, each
+with the engineer's sign-off". The engineer raised both on 2026-12-03, while the fixes for
+`LIVE-TRANSACTION-NEVER-COMPLETES` and `NODE-REMOVAL-CLEARS-EVERY-DOCUMENT`[^m13-0] were finding
+that the publication composition's fault paths and transaction shapes are where its
+defects and its state count both come from.
+
+- **Giving up after a second fault.** The engineer's comparison is a CPU's machine check: a device
+  error, then a device error while interacting with the log to recover from it, is a point at which
+  stopping cleanly is reasonable, perhaps after a bounded retry. Recovering from a fault met during
+  recovery is otherwise a branch of the model that multiplies with every fault the bounds allow.
+  The engineer defined a clean stop the same day: the instance that detected it permits no writes
+  but repairs, and a new instance may try to recover; a recovery that completes without error is
+  fine. Recovery stays explicit, as every mutation's entry already requires: a mutation refuses
+  with `RecoveryRequired` rather than recovering, and settles only a pending single-document
+  publication before it acts.
+- **Limiting transactions.** The engineer called this undesirable, because it narrows what a client
+  can express, and acceptable if it lets a solid model be built that can later be expanded.
+- **Sign-off on each use, not a blanket permission.** Either simplification, applied without a
+  precise statement of what it removes, would let the model stop checking behaviour the code still
+  has; the engineer wants to approve each limitation as stated.
+
+## A recovery run's early end
+
+The decision is [DESIGN-NOTES.md](DESIGN-NOTES.md) "A recovery run ends at the first acquisition
+that finds nothing left". The engineer raised it on 2026-12-03 as a requirement that had not been
+settled: recovery must be idempotent and synchronized when n callers begin it concurrently.
+
+- **Idempotent was already true.** Every recovery step is bounded and idempotent, and a later run
+  is the same recovery from the start ("Recovery is a run the caller drives").
+- **Rejected: single-flight recovery.** One recoverer would proceed and the others wait for it,
+  through a recovery claim in acadia's coordination. It needed a way to wait across handles and
+  processes, and answers to what a waiter does when the run fails, is abandoned between steps or
+  dies with its process. Interleaving needs none of that: a run that stops leaves its work for the
+  next step of any recoverer, from what is durable.
+- **Kept: interleaving, with an early end.** Each step already takes writer exclusion, re-measures
+  after another holder and restarts after a modification. What it lacked was ending: a recoverer
+  that arrived after another finished still passed through the publication, claims and completion
+  phases, an acquisition each. The engineer asked that it sense the completed recovery on one
+  acquisition, and then that every acquisition in the run make the same check.
+- **A step's wait is the caller's to bound.** A step can spend its whole time waiting for other
+  clients and then do nothing, so the engineer asked that its documentation say so, and that it
+  take an optional timeout whose expiry is a result of its own rather than an error: a caller that
+  bounds the wait expects it to run out sometimes. A zero timeout is the existing never-wait
+  acquisition. `RecoveryStep::TimedOut` is returned without changing the run or store; the same
+  deadline covers the clone-local writer gate and `Waiting::Until` through acadia, and an acquired
+  local gate is released when acadia times out.
+- **The model and replay hold the early return to one acquisition.** The model names that
+  transition `RecoveryEnd`, and its control leaves the transition disabled so
+  `ARecoveryWithNothingToDoDoesNotStartAUnit` fails. The witness `RecoveryEnd` trace checks Store's
+  `Recovery` object whether one already exists: a run begun before another completes uses its next
+  step to end, while a new clean run ends while it begins.
+- **Writers keep failing fast.** A writer refused with `StoreError::RecoveryRequired` is unchanged.
+
+## Collection failure after a transaction's end
+
+The decision is [DESIGN-NOTES.md](DESIGN-NOTES.md) "A collection failure after a transaction's end
+is reported without fencing". On 2026-12-03 the replay of the two-document node-removal witness
+failed `Store`'s collection where the model takes `CollFails`, and the two disagreed. In the
+witness a transaction removes a document: its pointer is removed and synced on every replica and
+`end` is written; the collection's first call, a read of the removed document's pointer entry to
+decide which blobs to keep, fails. The namespace's change is durable and the transaction's outcome
+is not in doubt; only an unreferenced blob is left.
+
+- **The error reaches the caller.** The engineer judged relaying the I/O error reasonable and
+  responsible; `Store` already did so for transactions and for ordinary writes.
+- **Rejected: fencing so recovery collects the garbage.** `Store`'s transaction path set the fence,
+  but not by decision: its error path refuses to roll back once a `prepare` is in the log and marks
+  whatever it does not roll back unresolved, without telling a failure before the commit from one
+  after it. Refusing every writer until recovery runs, to delete a blob nothing names, costs
+  availability and buys no correctness, and an ordinary write whose collection fails was never
+  fenced.
+- **Kept: the model's account.** `CollFails` leaves the garbage and ends the operation; `Store` was
+  changed to match it.
+- **The staging sweep stays unresolved.** It also runs after `end`, and exempting it too was tried
+  first; the replay of `witness-recovery-collects-committed` then disagreed with the contract,
+  which fails a sweep unresolved from `ended`. The engineer's agreement covered collection, so the
+  sweep keeps the contract's behaviour.
+
+## Model defects found estimating the transaction closures
+
+The decisions are [DESIGN-NOTES.md](DESIGN-NOTES.md) "A directory intent already recorded is not
+appended again", "A node directory whose name is not durable is synced before a pointer enters
+it" and "A recovery unit's start is judged when it starts". All three were found on 2026-12-05 and
+2026-12-06 by the runs that were to estimate the cost of the profiled transaction closures, before
+any closure started; each masked the next, because breadth-first search reports the shallowest
+violation.
+
+- **The record's growth.** The unchanged `SharedPublicationCheck-HealthyTransactions`, 16 workers
+  and a 24 GB heap, violated `QuotientTypeOK` at depth 95 after 31,215,311 distinct states and 52
+  minutes; the second process never attached, and the same configuration with one process failed
+  the same way at depth 95 after 1,199,127 states in 79 seconds. Recovery stopped after appending a
+  directory intent, resumed in the same phase, and appended it again. `Store` did the same: a
+  step-wise `Recovery` that keeps failing past the append wrote the same line on every retry, which
+  [a_retried_directory_creation_records_its_intent_once](src/tests/hierarchy.rs) shows with three
+  identical lines before the fix. `recover()` hides it, because each call is a new run, and a new
+  run empties the record first.
+- **Rejected: widening the type bound.** Recovery requests consume no budget, so the count would
+  still have no bound and the closure no end.
+- **Rejected: a model-only saturating count.** It would make the model disagree with `Store` about
+  the record's length, which the replay compares, and leave `Store`'s record unbounded.
+- **Rejected: discharging the debt before a resumed unit.** It changes the order of recovery's
+  phases, which [DESIGN-NOTES.md](DESIGN-NOTES.md) fixes, to cure a growth that skipping the
+  duplicate append cures in place.
+- **A count cannot say what the record names.** Deduplication has to know whether this chain is
+  already there, and with several pointer replicas the record can legitimately name more than one
+  chain: a creation stopped after its directory exists is skipped on resume, and the next replica's
+  chain is appended beside it. Hence the two replica sets beside the counts, and the bound
+  `InitialDirectoryDebt + NPtr` rather than `InitialDirectoryDebt + 1`.
+- **The unsynced directory.** With the record bounded, the one-process configuration violated
+  `DurablePointersHaveTheirNode` at depth 99 after 1,263,835 states. The model's stop at
+  `dirRename` sits inside what is one call in `Store`; the resumed swap then treated a live
+  directory as present. Routing such a write through a parent sync matches both of `Store`'s
+  outcomes for a failed sync without modelling its in-memory list.
+- **The completion's tail.** With both fixed, the one-process configuration closes: 1,845,216
+  distinct states, depth 217, 2 minutes 13 seconds. The one-process `RecordTxn` then violated
+  `ARecoveryWithNothingToDoDoesNotStartAUnit` at depth 44 after an unfenced crash. The 2026-12-05
+  pair sweep had confirmed the control `RecoveryContinuesAfterEmpty` in 121 seconds in both models,
+  probably through this false alarm rather than the behaviour it names: as an action property its
+  unreduced counterpart at the old bounds took 34,118,404 states and 29 minutes to reach depth 61.
+  At two writers and one document without terminations or crashes it takes 14 seconds reduced and
+  5 minutes 21 seconds unreduced, both at depth 66.
+- **Both one-process transaction configurations close.** With all three fixed,
+  `HealthyTransactions` at one process closes at 1,845,216 distinct states, depth 217, in about two
+  minutes, and `RecordTxn` at one process at 5,223,569 distinct states, depth 252, in 11 minutes,
+  16 workers. They are the baseline from which M13-11's two-process cost is re-estimated.

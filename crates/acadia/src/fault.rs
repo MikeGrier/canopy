@@ -92,6 +92,7 @@ pub enum FaultOp {
     LockExclusive,
     TryLock,
     Lock,
+    LockUntil,
     PublishNew,
     OpenOutput,
     /// [`Vfs::boot_identity`], which names no path; a rule for it is matched against the empty
@@ -119,6 +120,7 @@ impl FaultOp {
             FaultOp::LockExclusive => "lock_exclusive",
             FaultOp::TryLock => "try_lock",
             FaultOp::Lock => "lock",
+            FaultOp::LockUntil => "lock_until",
             FaultOp::PublishNew => "publish_new",
             FaultOp::OpenOutput => "open_output",
             FaultOp::BootIdentity => "boot_identity",
@@ -921,6 +923,19 @@ impl<V: Vfs> Vfs for FaultyFs<V> {
         match self.check(FaultOp::Lock, path)? {
             Some(Fault::Fail(kind)) => Err(fault_err(*kind, "lock", path)),
             _ => self.inner.lock(path, mode, span),
+        }
+    }
+
+    fn lock_until(
+        &self,
+        path: &Path,
+        mode: LockMode,
+        span: LockSpan,
+        deadline: std::time::Instant,
+    ) -> VfsResult<Box<dyn VfsLock>> {
+        match self.check(FaultOp::LockUntil, path)? {
+            Some(Fault::Fail(kind)) => Err(fault_err(*kind, "lock_until", path)),
+            _ => self.inner.lock_until(path, mode, span, deadline),
         }
     }
 

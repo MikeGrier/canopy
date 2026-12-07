@@ -61,21 +61,36 @@
 (*                                recovery does no work on any document.   *)
 (*   "resume-stale-recovery"       a run keeps progress after its saved    *)
 (*                                count becomes stale.                    *)
+(*   "recovery-continues-after-empty"                                      *)
+(*                                a run starts work after an empty       *)
+(*                                acquisition.                            *)
 (***************************************************************************)
 EXTENDS Coordination
 
 CONSTANTS
+    \* @type: Set(Int);
     Docs,        \* the documents, 1..n
+    \* @type: Int;
     NPtr,        \* pointer replicas of each document
+    \* @type: Int;
     NBlob,       \* blob replicas of each document
+    \* @type: Int;
     MaxWrites,
+    \* @type: Str;
     RecoverySchedule,
+    \* @type: Int;
     InitialDirectoryDebt,
+    \* @type: Bool;
     InitialNodeRemoved,
+    \* @type: Str;
     TransactionPreconditions,
+    \* @type: Int;
     MaxDamages,
+    \* @type: Int;
     MaxBacklog,
+    \* @type: Str;
     Fix,         \* the STRANDED-VOTE guard: "record", "resolve" or "none"
+    \* @type: Str;
     PubControl   \* a fault in the publication or its recovery
 
 ASSUME Docs = 1..Cardinality(Docs) /\ Docs # {}
@@ -90,6 +105,7 @@ ASSUME NPtr \in Nat /\ NPtr % 2 = 1 /\ NBlob \in Nat \ {0}
 ASSUME Fix \in {"record", "resolve", "none"}
 ASSUME PubControl \in {"none", "open-settles", "recovery-skips-a-document",
                        "recovery-leaves-the-documents", "resume-stale-recovery",
+                       "recovery-continues-after-empty",
                        "repair-without-exclusion", "repair-stale-pointer",
                        "repair-unverified-blob", "repair-under-recovery",
                        "scrub-reports-removed"}
@@ -107,6 +123,7 @@ PreconditionChoices == IF TransactionPreconditions = "all"
                        THEN Preconditions ELSE {"unconditional"}
 PreparedSwaps == [doc : Docs, ver : Vers, effect : {"write", "remove"},
                   precondition : Preconditions, expected : Vers \cup {NoVal}]
+\* @type: () => Seq(Int);
 NamespaceRoot == <<1>>
 DocumentEntry(d) == Append(NamespaceRoot, d)
 DocumentBelow(d) == Append(DocumentEntry(d), 1)
@@ -116,36 +133,71 @@ PathContains(parent, child) ==
     Len(parent) <= Len(child) /\ \A index \in 1..Len(parent) : parent[index] = child[index]
 
 VARIABLES
+    \* @type: Int -> (Int -> Int);
     ptrLive,     \* [Docs -> [Ptr -> Vers]]: each pointer replica's live value
+    \* @type: Int -> (Int -> Int);
     ptrDur,      \* [Docs -> [Ptr -> Vers]]: what a crash would leave
+    \* @type: Int -> (Int -> Set(Int));
     blobLive,    \* [Docs -> [Blob -> SUBSET Vers]]: versions on each blob replica
+    \* @type: Int -> (Int -> Set(Int));
     blobDur,     \* [Docs -> [Blob -> SUBSET Vers]]
+    \* @type: Int -> {live: Int, dur: Int};
     record,      \* [Docs -> [live, dur]]: each document's publication record
+    \* @type: Seq({doc: Int, ver: Int, effect: Str, precondition: Str, expected: Int});
     prep,        \* staged swaps, or the durable prepare record's swap sequence
+    \* @type: Seq(Seq(Int));
     removeNodes, \* node paths applied after the prepare's document swaps
+    \* @type: Int -> (Int -> Bool);
     nodeLive,    \* [Docs -> [Ptr -> BOOLEAN]]: each replica's live target node
+    \* @type: Int -> (Int -> Bool);
     nodeDur,     \* what a crash would leave of the target nodes
+    \* @type: Str;
     wph,         \* the next step of the work in progress
+    \* @type: Int;
     wdoc,        \* the document it is on, or 0
+    \* @type: Int;
     wix,         \* the replica it is at
+    \* @type: Set(Int);
     wkeep,       \* the versions a collection keeps
+    \* @type: Int;
     txnDoc,
+    \* @type: Int -> Str;
     runPhase,
+    \* @type: Int -> Int;
     runCount,
+    \* @type: Int -> Bool;
     unitReady,
+    \* @type: Int -> Bool;
     requestRecovery,
+    \* @type: Int;
     directoryLive,
+    \* @type: Int;
     directoryDurable,
+    \* @type: Bool;
     directoryTorn,
+    \* @type: Set(Int);
+    directoryNamed,         \* the replicas whose node directory the live record names
+    \* @type: Set(Int);
+    directoryNamedDurable,  \* the replicas whose node directory the durable record names
+    \* @type: Int -> Int;
     runDirectories,
+    \* @type: Int -> Bool;
     unitIntervened,
+    \* @type: Int;
     damages,
+    \* @type: Set(Int);
     scrubListed,
+    \* @type: Set(Int);
     scrubUnrepairable,
+    \* @type: Seq({doc: Int, version: Int});
     repairBacklog,
+    \* @type: Int;
     backlogDropped,
+    \* @type: Int;
     writes,
+    \* @type: Int;
     ordinaryRequests,
+    \* @type: Set(Str);
     rkinds       \* ghost, MixedWrites: which kinds of write recovery has rolled forward
 
 docs == <<ptrLive, ptrDur, blobLive, blobDur, record, prep, removeNodes,
@@ -153,14 +205,18 @@ docs == <<ptrLive, ptrDur, blobLive, blobDur, record, prep, removeNodes,
 work == <<wph, wdoc, wix, wkeep>>
 spvars == <<vars, docs, work, txnDoc, runPhase, runCount, unitReady,
             requestRecovery, directoryLive, directoryDurable, directoryTorn,
-            runDirectories, unitIntervened, damages, scrubListed, scrubUnrepairable,
+            directoryNamed, directoryNamedDurable, runDirectories, unitIntervened, damages,
+            scrubListed, scrubUnrepairable,
             repairBacklog, backlogDropped, writes, ordinaryRequests, rkinds>>
 
+\* @type: (Int -> Int, Int) => Int;
 Holding(f, v) == Cardinality({r \in Ptr : f[r] = v})
+\* @type: (Int -> Int) => Int;
 Majority(f) ==
     IF \E v \in {f[replica] : replica \in Ptr} : 2 * Holding(f, v) > NPtr
     THEN CHOOSE v \in {f[replica] : replica \in Ptr} : 2 * Holding(f, v) > NPtr
     ELSE NoMajority
+\* @type: (Int -> Int) => Bool;
 Unanimous(f) == \A r \in Ptr : f[r] = f[1]
 
 \* The version the holder p publishes.
@@ -177,7 +233,7 @@ Phases == {"none", "planned", "planRemove", "planRemoveAtDocument", "planRemoveB
            "rsRen", "rsSync", "rvDone", "txRen", "txSync", "txDone",
            "rbCollRead", "rbCollSync", "rbCollRem", "rbCollFsync", "rbDone",
            "dirAppend", "dirAppendSync", "dirAppendRepair", "dirAppendTorn", "dirCreate",
-           "dirRename", "nodeRen", "nodeSync", "nodeDone",
+           "dirRename", "dirResync", "nodeRen", "nodeSync", "nodeDone",
            "unitStart", "unitTxnDone", "claimsDone", "dirSync", "dirClear", "dirClearSync", "dirDone",
            "ptrRepairRead", "ptrRepairRen", "ptrRepairSync",
            "blobRepairRead", "blobRepairRen", "blobRepairSync",
@@ -216,6 +272,7 @@ SwapSetPreconditionsHold ==
     /\ ~\E path \in PlannedRemovalTargets : RemovalIsBelowWrite(path)
     /\ NodeRemovalPreconditionsHold
 
+\* @type: ({doc: Int, ver: Int, effect: Str, precondition: Str, expected: Int}) => Bool;
 SwapPreconditionHolds(swap) ==
     CASE swap.precondition = "unconditional" -> TRUE
       [] swap.precondition = "digest" -> Majority(ptrLive[swap.doc]) = swap.expected
@@ -246,16 +303,16 @@ NamespaceWorkTypeOK == NamespacePhaseTypeOK /\ NamespaceDocumentTypeOK
     /\ NamespaceReplicaTypeOK /\ NamespaceIndexTypeOK
 
 DirectoryTypeOK ==
-    /\ directoryLive \in 0..(InitialDirectoryDebt + 1)
-    /\ directoryDurable \in 0..(InitialDirectoryDebt + 1)
+    /\ directoryLive \in 0..(InitialDirectoryDebt + NPtr)
+    /\ directoryDurable \in 0..(InitialDirectoryDebt + NPtr)
     /\ directoryTorn \in BOOLEAN
+    /\ directoryNamed \in SUBSET Ptr
+    /\ directoryNamedDurable \in SUBSET Ptr
 
 NamespaceTypeOK == PreparationTypeOK /\ RemovalTypeOK /\ NodeTypeOK
     /\ NamespaceWorkTypeOK /\ DirectoryTypeOK
 
-\* Audience: internal.
-SpTypeOK ==
-    /\ TypeOK
+SpTypeOKCore ==
     /\ ptrLive \in [Docs -> [Ptr -> Vers \cup {NoVal}]]
     /\ ptrDur \in [Docs -> [Ptr -> Vers \cup {NoVal}]]
     /\ blobLive \in [Docs -> [Blob -> SUBSET Vers]]
@@ -276,10 +333,12 @@ SpTypeOK ==
     /\ runCount \in [Procs -> (0..MaxCount) \cup {NoVal}]
     /\ unitReady \in [Procs -> BOOLEAN]
     /\ requestRecovery \in [Procs -> BOOLEAN]
-    /\ directoryLive \in 0..InitialDirectoryDebt + 1
-    /\ directoryDurable \in 0..InitialDirectoryDebt + 1
+    /\ directoryLive \in 0..InitialDirectoryDebt + NPtr
+    /\ directoryDurable \in 0..InitialDirectoryDebt + NPtr
     /\ directoryTorn \in BOOLEAN
-    /\ runDirectories \in [Procs -> 0..InitialDirectoryDebt + 1]
+    /\ directoryNamed \in SUBSET Ptr
+    /\ directoryNamedDurable \in SUBSET Ptr
+    /\ runDirectories \in [Procs -> 0..InitialDirectoryDebt + NPtr]
     /\ unitIntervened \in [Procs -> BOOLEAN]
     /\ damages \in 0..MaxDamages
     /\ scrubListed \in SUBSET Docs
@@ -290,6 +349,11 @@ SpTypeOK ==
     /\ writes \in 0..MaxRequests
     /\ ordinaryRequests \in 0..MaxRequests
     /\ rkinds \in SUBSET {"unlogged", "logged"}
+
+\* Audience: internal.
+SpTypeOK ==
+    /\ TypeOK
+    /\ SpTypeOKCore
 
 SpInit ==
     /\ Init
@@ -309,6 +373,7 @@ SpInit ==
     /\ requestRecovery = [holder \in Procs |-> FALSE]
     /\ directoryLive = 0 /\ directoryDurable = InitialDirectoryDebt
     /\ directoryTorn = FALSE
+    /\ directoryNamed = {} /\ directoryNamedDurable = {}
     /\ runDirectories = [holder \in Procs |-> 0]
     /\ unitIntervened = [holder \in Procs |-> FALSE]
     /\ damages = 0
@@ -337,10 +402,31 @@ RunUnitFinished(holder) ==
        \/ (runPhase[holder] = "collection" /\ wph = "txDone")
        \/ (runPhase[holder] = "claims" /\ wph = "claimsDone")
 
+StoreRootSettled ==
+    /\ wph = "none"
+    /\ directoryLive = 0 /\ ~directoryTorn
+    /\ log = "empty" /\ prep = NoPrep
+    /\ \A document \in Docs : record[document] = NoRecord
+
+RecoveryRunCanEnd(holder) ==
+    /\ ~Reported
+    /\ StoreRootSettled
+    /\ requestRecovery[holder]
+
+SRunEnd(holder) ==
+    /\ W(holder) /\ pc[holder] \in {"held", "told"} /\ unitReady[holder]
+    /\ RecoveryRunCanEnd(holder)
+    /\ PubControl # "recovery-continues-after-empty"
+    /\ pc' = Set(pc, holder, "told")
+    /\ NoWork
+    /\ UNCHANGED <<adm, req, lockHolder, owner, fence, trusted, count, gen,
+                   store, handle, reader, terminatedIn, counts, docs>>
+
 SRunStart(holder) ==
     /\ W(holder) /\ wph = "none"
     /\ pc[holder] \in {"held", "told"}
     /\ requestRecovery[holder] /\ unitReady[holder]
+    /\ (PubControl = "recovery-continues-after-empty" \/ ~RecoveryRunCanEnd(holder))
     /\ IF runPhase[holder] = "none" THEN pc[holder] = "told" ELSE unitReady[holder]
     /\ LET phase == EffectivePhase(holder)
        IN /\ pc' = Set(pc, holder,
@@ -438,9 +524,13 @@ SBeginClose(p) ==
 
 \* The prepare record names every staged document and version; one whose append
 \* failed may or may not be in the log, and the record says the same as the log.
+\* A node directory created but whose name is not yet durable -- its creation stopped before the
+\* parent sync -- has its parent synced before a pointer is published into it.
 ApplyTargetPhase(index, replica) ==
     IF prep[index].effect = "write" /\ ~nodeLive[prep[index].doc][replica]
     THEN IF directoryTorn THEN "dirAppendRepair" ELSE "dirAppend"
+    ELSE IF prep[index].effect = "write" /\ ~nodeDur[prep[index].doc][replica]
+    THEN "dirResync"
     ELSE "txRen"
 
 SPrepare(p) ==
@@ -1069,24 +1159,27 @@ RvCollFsync(p) ==
     /\ RvCollNext
     /\ UNCHANGED <<vars, ptrLive, ptrDur, blobLive, record, prep, wkeep>>
 
+\* A rollback collects the targets `begin` names, which are the writes: a removal ingests nothing.
+RbWrites(after) == {i \in DOMAIN prep : i > after /\ prep[i].effect = "write"}
+
+RbCollectFrom(after) ==
+    IF RbWrites(after) = {}
+    THEN /\ wph' = (IF pc[lockHolder] = "recEnd" THEN "rvDone" ELSE "rbDone")
+         /\ txnDoc' = 0 /\ wdoc' = 0
+    ELSE LET next == CHOOSE i \in RbWrites(after) : \A j \in RbWrites(after) : i <= j
+         IN wph' = "rbCollRead" /\ txnDoc' = next /\ wdoc' = prep[next].doc
+
 RbBegin(holder) ==
     /\ W(holder) /\ pc[holder] \in {"begun", "ingested"}
     /\ wph \in {"none", "ingRen", "ingSync", "staged"}
     /\ stage' = 0
     /\ pc' = Set(pc, holder, "begun")
-    /\ IF prep = NoPrep
-          THEN wph' = "rbDone" /\ txnDoc' = 0 /\ wdoc' = 0
-          ELSE wph' = "rbCollRead" /\ txnDoc' = 1 /\ wdoc' = prep[1].doc
+    /\ RbCollectFrom(0)
     /\ wix' = 1
     /\ UNCHANGED <<adm, req, coord, a, b, shared, log, ptgt,
                    handle, reader, terminatedIn, counts, docs, wkeep, prep>>
 
-RbNext ==
-    IF txnDoc < Len(prep)
-    THEN wph' = "rbCollRead" /\ txnDoc' = txnDoc + 1
-         /\ wdoc' = prep[txnDoc + 1].doc /\ wix' = 1
-    ELSE /\ wph' = (IF pc[lockHolder] = "recEnd" THEN "rvDone" ELSE "rbDone")
-         /\ txnDoc' = 0 /\ wdoc' = 0 /\ wix' = 1
+RbNext == RbCollectFrom(txnDoc) /\ wix' = 1
 
 RbCollected == RbNext
 
@@ -1169,10 +1262,11 @@ TxBegin(p) ==
 
 TxRen(p) ==
     /\ W(p) /\ wph = "txRen"
+    /\ IF pc[p] = "prepared" THEN FirstEffect(p) ELSE UNCHANGED vars
     /\ ptrLive' = [ptrLive EXCEPT ![wdoc][wix] =
                        IF prep[txnDoc].effect = "write" THEN prep[txnDoc].ver ELSE NoVal]
     /\ wph' = "txSync"
-    /\ UNCHANGED <<vars, ptrDur, blobLive, blobDur, record, prep, wdoc, wix, wkeep,
+    /\ UNCHANGED <<ptrDur, blobLive, blobDur, record, prep, wdoc, wix, wkeep,
                    prep, txnDoc>>
 
 TxSync(p) ==
@@ -1187,7 +1281,7 @@ TxSync(p) ==
                ELSE IF removeNodes # NoPrep
                     THEN wph' = "nodeRen" /\ txnDoc' = 1 /\ wdoc' = 0 /\ wix' = 1
                          /\ UNCHANGED vars
-                    ELSE IF pc[p] = "prepared"
+                    ELSE IF pc[p] = "writing"
                          THEN /\ LastEffect(p)
                               /\ txnDoc' = 1 /\ wdoc' = prep[1].doc /\ wix' = 1 /\ wph' = "collRead"
                          ELSE /\ wph' = "txDone" /\ txnDoc' = 1 /\ wdoc' = prep[1].doc
@@ -1221,10 +1315,19 @@ DirectoryRename(p) ==
     /\ UNCHANGED <<vars, ptrLive, ptrDur, blobLive, blobDur, record, prep,
                    removeNodes, nodeLive, wdoc, wix, wkeep, txnDoc>>
 
+\* Leaves the intent record alone: the directory already exists, so nothing is created and
+\* nothing truncates it.
+DirectoryResync(p) ==
+    /\ W(p) /\ wph = "dirResync"
+    /\ wph' = "txRen"
+    /\ UNCHANGED <<vars, ptrLive, ptrDur, blobLive, blobDur, record, prep,
+                   removeNodes, nodeLive, wdoc, wix, wkeep, txnDoc>>
+
 NodeRen(p) ==
     /\ W(p) /\ wph = "nodeRen"
+    /\ IF pc[p] = "prepared" THEN FirstEffect(p) ELSE UNCHANGED vars
     /\ wph' = "nodeSync"
-    /\ UNCHANGED <<vars, ptrLive, ptrDur, blobLive, blobDur, record, prep,
+    /\ UNCHANGED <<ptrLive, ptrDur, blobLive, blobDur, record, prep,
                    removeNodes, nodeDur, wdoc, wix, wkeep, txnDoc>>
 
 NodeSync(p) ==
@@ -1241,7 +1344,7 @@ NodeSync(p) ==
 
 NodeDone(p) ==
     /\ W(p) /\ wph = "nodeDone"
-    /\ IF pc[p] = "prepared"
+    /\ IF pc[p] = "writing"
        THEN LastEffect(p)
             /\ IF prep = NoPrep
                THEN wph' = "done" /\ txnDoc' = 0 /\ wdoc' = 0 /\ wix' = 1
@@ -1266,9 +1369,12 @@ TxnTargets ==
                    ELSE IF wph = "dirCreate" /\ wph' = "dirRename"
                         THEN [d \in Docs |-> [r \in Ptr |-> IF r = wix THEN TRUE ELSE nodeLive[d][r]]]
                    ELSE IF wph = "nodeRen" /\ wph' = "nodeSync"
-                        THEN [d \in Docs |-> [r \in Ptr |-> IF r = wix THEN FALSE ELSE nodeLive[d][r]]]
+                        THEN [d \in Docs |-> [r \in Ptr |->
+                                  IF r = wix /\ removeNodes[txnDoc] = NamespaceRoot
+                                  THEN FALSE
+                                  ELSE nodeLive[d][r]]]
                    ELSE nodeLive
-    /\ nodeDur' = IF wph = "dirRename" /\ wph' = "txRen"
+    /\ nodeDur' = IF wph \in {"dirRename", "dirResync"} /\ wph' = "txRen"
                   THEN [d \in Docs |-> [r \in Ptr |-> IF r = wix THEN nodeLive[d][r] ELSE nodeDur[d][r]]]
                   ELSE IF wph = "nodeSync" /\ wph' \in {"nodeRen", "nodeDone"}
                        THEN [d \in Docs |-> [r \in Ptr |-> IF r = wix THEN nodeLive[d][r] ELSE nodeDur[d][r]]]
@@ -1277,6 +1383,10 @@ TxnTargets ==
     NextRunPhase(holder) ==
         IF crashes' # crashes \/ pc'[holder] = "terminated" THEN "none"
         ELSE IF pc[holder] = "recClear" /\ pc'[holder] = "closed" THEN "none"
+        ELSE IF pc[holder] \in {"held", "told"} /\ pc'[holder] = "told"
+                /\ unitReady[holder] /\ RecoveryRunCanEnd(holder)
+                /\ PubControl # "recovery-continues-after-empty"
+            THEN "none"
         ELSE IF RunUnitFinished(holder) /\ pc'[holder] = "told"
               THEN CASE wph = "unitStart" -> IF directoryLive > 0 THEN "directories" ELSE "publication"
                   [] runPhase[holder] = "directories" -> IF directoryLive = 0 THEN "publication" ELSE "directories"
@@ -1322,15 +1432,26 @@ DirectoryState ==
     /\ directoryTorn' = CASE wph = "dirAppend" /\ wph' = "none" -> TRUE
                          [] wph \in {"dirAppend", "dirAppendRepair"} /\ wph' = "dirAppendSync" -> FALSE
                          [] OTHER -> directoryTorn
+    \* An append of a chain the live record already names adds nothing: a retry after a
+    \* failure past the append would otherwise grow the record without bound.
     /\ directoryLive' = IF crashes' # crashes THEN directoryDurable
                          ELSE IF wph \in {"dirAppend", "dirAppendRepair"} /\ wph' = "dirAppendSync"
-                              THEN directoryLive + 1
+                              THEN IF wix \in directoryNamed THEN directoryLive ELSE directoryLive + 1
                          ELSE IF wph = "dirRename" /\ wph' = "txRen" THEN 0
                          ELSE IF wph = "dirClear" /\ wph' = "dirClearSync" THEN 0
                          ELSE directoryLive
+    /\ directoryNamed' = IF crashes' # crashes THEN directoryNamedDurable
+                          ELSE IF wph \in {"dirAppend", "dirAppendRepair"} /\ wph' = "dirAppendSync"
+                               THEN directoryNamed \cup {wix}
+                          ELSE IF wph = "dirRename" /\ wph' = "txRen" THEN {}
+                          ELSE IF wph = "dirClear" /\ wph' = "dirClearSync" THEN {}
+                          ELSE directoryNamed
     /\ directoryDurable' = IF wph = "dirAppendSync" /\ wph' = "dirCreate" THEN directoryLive
                             ELSE IF wph = "dirClearSync" /\ wph' = "dirDone" THEN directoryLive
                             ELSE directoryDurable
+    /\ directoryNamedDurable' = IF wph = "dirAppendSync" /\ wph' = "dirCreate" THEN directoryNamed
+                                 ELSE IF wph = "dirClearSync" /\ wph' = "dirDone" THEN directoryNamed
+                                 ELSE directoryNamedDurable
     /\ runDirectories' = [holder \in Procs |->
           IF crashes' # crashes \/ pc'[holder] = "terminated" THEN 0
           ELSE IF pc[holder] \in {"held", "told"} /\ pc'[holder] \in RecStates
@@ -1365,7 +1486,7 @@ SpNextCore ==
               \/ Quiet(ReadAfter(p)) \/ Quiet(ReadAfter1(p)) \/ Quiet(ReadAfter2(p))
           \/ \E d \in Docs : ReportedReadAfter(p, d)
           \/ Quiet(Sweep(p)) \/ (Quiet(Quiesce(p)) /\ ~requestRecovery[p])
-            \/ SRunStart(p) \/ RunUnitEnd(p) \/ Quiet(RecWhole(p)) \/ SRecSwap1(p)
+            \/ SRunStart(p) \/ SRunEnd(p) \/ RunUnitEnd(p) \/ Quiet(RecWhole(p)) \/ SRecSwap1(p)
               \/ DirectorySync(p) \/ DirectoryClear(p) \/ DirectoryClearSync(p)
             \/ Quiet(RecSwap2(p)) \/ SRecEnd(p) \/ SRecReset(p)
             \/ SRecSweep(p) \/ Quiet(RecCount(p)) \/ Quiet(RecClear(p))
@@ -1387,6 +1508,7 @@ SpNextCore ==
           \/ RvCollRead(p) \/ RvCollSync(p) \/ RvCollRem(p) \/ RvCollFsync(p)
           \/ TxBegin(p) \/ DirectoryIntentAppend(p) \/ DirectoryIntentTorn(p)
           \/ DirectoryIntentSync(p) \/ DirectoryCreate(p) \/ DirectoryRename(p)
+          \/ DirectoryResync(p)
           \/ TxRen(p) \/ TxSync(p)
           \/ NodeRen(p) \/ NodeSync(p) \/ NodeDone(p)
             \/ RbBegin(p) \/ RbCollRead(p) \/ RbCollSync(p)
@@ -1400,6 +1522,15 @@ SpNextCore ==
     \/ Quiet(Terminal)
 
 WritesBounded == writes <= MaxWrites /\ ordinaryRequests <= MaxWrites
+
+NodeRemovalAtAbsentDocumentFocus ==
+    /\ WritesBounded
+    /\ (prep = NoPrep
+        \/ /\ Len(prep) = 1
+           /\ prep[1].doc = 1
+           /\ prep[1].effect = "remove"
+           /\ prep[1].precondition = "unconditional")
+    /\ (removeNodes = NoPrep \/ removeNodes = <<DocumentEntry(1)>>)
 
 RecoveryInterleaving ==
     IF RecoverySchedule = "all" THEN TRUE
@@ -1421,11 +1552,16 @@ RecoveryInterleaving ==
         /\ ((pc[2] \in {"held", "told"} /\ pc'[2] \in RecStates) => writes = 1)
         /\ wph' \notin {"ptrRen", "ptrSync", "recClr", "recClrSync"}
 
+\* The write budget is a guard: a step that would take either count past MaxWrites is not taken,
+\* rather than generated and then discarded by the WritesBounded constraint. TLC never stored those
+\* states, so the closure is the same; only the successors generated fall, by 4 percent in the
+\* one-process HealthyTransactions closure.
 OperationCounts ==
     /\ writes' = writes + Cardinality({holder \in Procs :
                     pc[holder] = "opening" /\ pc'[holder] = "open"})
     /\ ordinaryRequests' = ordinaryRequests + Cardinality({holder \in Procs :
                     pc[holder] = "idle" /\ pc'[holder] = "waiting" /\ ~requestRecovery'[holder]})
+    /\ writes' <= MaxWrites /\ ordinaryRequests' <= MaxWrites
 
 ExternalDamageStep ==
     /\ crashes' = crashes /\ lockHolder = None
@@ -1542,6 +1678,21 @@ OutcomeIsFixedOnceRecovered ==
         => /\ prep = NoPrep
            /\ \A d \in Docs : /\ Majority(ptrLive[d]) = Majority(ptrDur[d])
                              /\ record[d] = NoRecord
+
+\* A unit starts when its holder leaves "held" or "told" for a recovery state; whether it had
+\* anything to do is judged then. Within a unit the work can remove the reason for recovery --
+\* the completion publishes the trusted state before clearing the fence -- so the judgement is
+\* of the step that starts a unit, not of every state inside one.
+ARecoveryWithNothingToDoDoesNotStartAUnitStep ==
+    \A holder \in Procs :
+        (pc[holder] \in {"held", "told"} /\ pc'[holder] \in RecStates)
+            => ~(requestRecovery[holder] /\ StoreRootSettled /\ ~Reported)
+
+\* Audience: client. A recovery step that acquires exclusion after all work is gone ends there,
+\* without starting publication, collection or completion work. Shows through: a completed
+\* recovery that did no work.
+ARecoveryWithNothingToDoDoesNotStartAUnit ==
+    [][ARecoveryWithNothingToDoDoesNotStartAUnitStep]_spvars
 
 \* Audience: internal.
 \* A holder that is not told recovery is required finds every document settled, so the
@@ -1730,6 +1881,13 @@ Witness_ARecoveryRollsATransactionForward ==
 Witness_ARecoveryCompletesAllUnits ==
     ~(\E holder \in Procs : pc[holder] = "recClear" /\ runPhase[holder] = "completion")
 
+Witness_ARecoveryRunEndsAfterAnotherCompletes ==
+    ~(\E holder \in Procs :
+        /\ requestRecovery[holder]
+        /\ pc[holder] = "told" /\ runPhase[holder] = "none" /\ ~unitReady[holder]
+        /\ StoreRootSettled /\ ~Reported
+        /\ Cardinality({other \in Procs : requestRecovery[other]}) >= 2)
+
 Witness_ADirectoryDebtUnitRuns == ~(wph = "dirSync")
 
 ADirectoryClearSurvivesOnlyLive ==
@@ -1822,7 +1980,23 @@ ARemovalBeneathExistingDocumentIsRejected ==
 Witness_ARemovalBeneathExistingDocumentIsRejected ==
     [][~ARemovalBeneathExistingDocumentIsRejected]_spvars
 
+ANodeRemovalAtAnAbsentDocumentKeepsOtherDocumentsLive ==
+    /\ wph = "nodeDone" /\ log = "prepared" /\ prep = NoPrep
+    /\ DocumentEntry(1) \in PlannedRemovalTargets
+    /\ Majority(ptrLive[1]) \notin Vers
+    /\ \E document \in Docs \ {1} :
+        /\ Majority(ptrLive[document]) \in Vers
+        /\ \A replica \in Ptr : nodeLive[document][replica]
+
+Witness_ANodeRemovalAtAnAbsentDocumentKeepsOtherDocumentsLive ==
+    ~ANodeRemovalAtAnAbsentDocumentKeepsOtherDocumentsLive
+
 Witness_ATransactionRemovesANode == ~(wph = "nodeDone" /\ log = "prepared")
+
+ATransactionEndsWithoutRecovery ==
+    \E p \in Procs : pc[p] = "ended" /\ log = "ended" /\ ~fence
+
+Witness_ATransactionEndsWithoutRecovery == ~ATransactionEndsWithoutRecovery
 Witness_ARecoveryRemovesANode ==
     ~(\E p \in Procs : pc[p] = "recSwap1" /\ wph = "nodeDone")
 
@@ -1831,6 +2005,14 @@ Witness_ADirectoryIntentTears == [][~ADirectoryIntentTears]_spvars
 
 ADirectoryIntentIsRepaired == wph = "dirAppendRepair" /\ wph' = "dirAppendSync"
 Witness_ADirectoryIntentIsRepaired == [][~ADirectoryIntentIsRepaired]_spvars
+
+ARetriedDirectoryIntentIsNotRecordedAgain ==
+    wph \in {"dirAppend", "dirAppendRepair"} /\ wph' = "dirAppendSync" /\ wix \in directoryNamed
+Witness_ARetriedDirectoryIntentIsNotRecordedAgain ==
+    [][~ARetriedDirectoryIntentIsNotRecordedAgain]_spvars
+
+AStoppedCreationResyncsItsParent == wph = "dirResync" /\ wph' = "txRen"
+Witness_AStoppedCreationResyncsItsParent == [][~AStoppedCreationResyncsItsParent]_spvars
 
 Witness_ADirectoryIsCreatedAndRenamed ==
     ~(wph = "txRen" /\ nodeDur[1][1])

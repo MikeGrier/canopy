@@ -29,7 +29,8 @@ pub trait Admission {
     /// # Errors
     ///
     /// [`WouldWait`](super::CoordError::WouldWait) with [`Waiting::Never`] where a step would
-    /// wait, and a failure of the filesystem, either of which leaves nothing held.
+    /// wait, [`CoordError::TimedOut`](super::CoordError::TimedOut) when a bounded wait runs out,
+    /// and a failure of the filesystem, any of which leaves nothing held.
     fn attach(&self, access: Access, waiting: Waiting) -> CoordResult<Box<dyn Attachment>>;
 }
 
@@ -84,8 +85,9 @@ pub trait Attachment: Registrant + Send + fmt::Debug {
     /// # Errors
     ///
     /// [`WouldWait`](super::CoordError::WouldWait) with [`Waiting::Never`] where a step would
-    /// wait, and a failure of the filesystem. Either returns promptly with the participant
-    /// detached, and reattaching is an ordinary [`Admission::attach`].
+    /// wait, [`CoordError::TimedOut`](super::CoordError::TimedOut) when a bounded wait runs out,
+    /// and a failure of the filesystem. Any returns promptly with the participant detached, and
+    /// reattaching is an ordinary [`Admission::attach`].
     fn upgrade(
         self: Box<Self>,
         safety: ReaderSafety,

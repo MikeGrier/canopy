@@ -14,8 +14,9 @@ VARIABLES
     b_woken, b_ptrLive, b_ptrDur, b_blobLive, b_blobDur, b_record, b_prep, b_removeNodes,
     b_nodeLive, b_nodeDur, b_wph, b_wdoc, b_wix, b_wkeep, b_txnDoc, b_runPhase, b_runCount,
     b_unitReady, b_requestRecovery, b_directoryLive, b_directoryDurable, b_directoryTorn,
-    b_runDirectories, b_unitIntervened, b_damages, b_scrubListed, b_scrubUnrepairable,
-    b_repairBacklog, b_backlogDropped, b_writes, b_ordinaryRequests, b_rkinds
+    b_directoryNamed, b_directoryNamedDurable, b_runDirectories, b_unitIntervened, b_damages,
+    b_scrubListed, b_scrubUnrepairable, b_repairBacklog, b_backlogDropped, b_writes,
+    b_ordinaryRequests, b_rkinds
 
 \* The second copy of the composition, over the b_ variables.
 B == INSTANCE SharedPublicationCheck WITH
@@ -99,6 +100,8 @@ B == INSTANCE SharedPublicationCheck WITH
     directoryLive <- b_directoryLive,
     directoryDurable <- b_directoryDurable,
     directoryTorn <- b_directoryTorn,
+    directoryNamed <- b_directoryNamed,
+    directoryNamedDurable <- b_directoryNamedDurable,
     runDirectories <- b_runDirectories,
     unitIntervened <- b_unitIntervened,
     damages <- b_damages,
@@ -119,9 +122,9 @@ bvars ==
       b_terminations, b_crashes, b_reads, b_discoveries, b_upgrades, b_woken, b_ptrLive, b_ptrDur,
       b_blobLive, b_blobDur, b_record, b_prep, b_removeNodes, b_nodeLive, b_nodeDur, b_wph, b_wdoc,
       b_wix, b_wkeep, b_txnDoc, b_runPhase, b_runCount, b_unitReady, b_requestRecovery,
-      b_directoryLive, b_directoryDurable, b_directoryTorn, b_runDirectories, b_unitIntervened,
-      b_damages, b_scrubListed, b_scrubUnrepairable, b_repairBacklog, b_backlogDropped, b_writes,
-      b_ordinaryRequests, b_rkinds>>
+      b_directoryLive, b_directoryDurable, b_directoryTorn, b_directoryNamed, b_directoryNamedDurable,
+      b_runDirectories, b_unitIntervened, b_damages, b_scrubListed, b_scrubUnrepairable,
+      b_repairBacklog, b_backlogDropped, b_writes, b_ordinaryRequests, b_rkinds>>
 
 \* Every variable of the first copy, by name.
 Snap ==
@@ -142,7 +145,8 @@ Snap ==
      wdoc |-> wdoc, wix |-> wix, wkeep |-> wkeep, txnDoc |-> txnDoc, runPhase |-> runPhase,
      runCount |-> runCount, unitReady |-> unitReady, requestRecovery |-> requestRecovery,
      directoryLive |-> directoryLive, directoryDurable |-> directoryDurable,
-     directoryTorn |-> directoryTorn, runDirectories |-> runDirectories,
+     directoryTorn |-> directoryTorn, directoryNamed |-> directoryNamed,
+     directoryNamedDurable |-> directoryNamedDurable, runDirectories |-> runDirectories,
      unitIntervened |-> unitIntervened, damages |-> damages, scrubListed |-> scrubListed,
      scrubUnrepairable |-> scrubUnrepairable, repairBacklog |-> repairBacklog,
      backlogDropped |-> backlogDropped, writes |-> writes, ordinaryRequests |-> ordinaryRequests,
@@ -230,6 +234,8 @@ LoadB(s) ==
     /\ b_directoryLive' = s.directoryLive
     /\ b_directoryDurable' = s.directoryDurable
     /\ b_directoryTorn' = s.directoryTorn
+    /\ b_directoryNamed' = s.directoryNamed
+    /\ b_directoryNamedDurable' = s.directoryNamedDurable
     /\ b_runDirectories' = s.runDirectories
     /\ b_unitIntervened' = s.unitIntervened
     /\ b_damages' = s.damages

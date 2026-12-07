@@ -24,6 +24,8 @@ pub enum CoordError {
     Abandoned,
     /// An acquisition asked not to wait, and would have.
     WouldWait,
+    /// A bounded acquisition reached its deadline while waiting.
+    TimedOut,
     /// The root is coordinated by another implementation.
     ImplementationMismatch {
         /// The implementation the root records.
@@ -73,6 +75,7 @@ impl fmt::Display for CoordError {
             CoordError::Vfs(error) => write!(f, "coordination failed in the filesystem: {error}"),
             CoordError::Abandoned => f.write_str("the participant was abandoned"),
             CoordError::WouldWait => f.write_str("the acquisition would have waited"),
+            CoordError::TimedOut => f.write_str("the acquisition's deadline passed"),
             CoordError::ImplementationMismatch { recorded } => {
                 write!(f, "the root is coordinated by {recorded}")
             }
@@ -93,6 +96,15 @@ impl fmt::Display for CoordError {
                 write!(f, "the coordination state's {what} is malformed")
             }
         }
+    }
+}
+
+pub(crate) fn coord_lock_error(error: VfsError) -> CoordError {
+    match error.kind() {
+        VfsErrorKind::Locked => CoordError::WouldWait,
+        VfsErrorKind::TimedOut => CoordError::TimedOut,
+        VfsErrorKind::ProcessEnded => CoordError::Abandoned,
+        _ => CoordError::Vfs(error),
     }
 }
 

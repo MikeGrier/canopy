@@ -12,11 +12,12 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::mpsc;
 use std::thread;
+use std::time::Instant;
 
 use test_timers::mpsc::recv_timeout;
 
 use super::super::TempDir;
-use super::{LONG, implementations, participant_on};
+use super::{LONG, coordination_factories, implementations, participant_on};
 use crate::coord::file::FileFactory;
 use crate::coord::file::count::raising::Modifications;
 use crate::coord::file::restart::Standing;
@@ -44,6 +45,10 @@ enum Action {
     HoldExclusion,
     /// Waits for writer exclusion, then holds it until it is killed.
     AwaitExclusion,
+    /// Holds writer exclusion through any coordination implementation.
+    HoldExclusionAny,
+    /// Waits with a deadline for writer exclusion through any coordination implementation.
+    AwaitBoundedExclusion,
     /// Acquires writer exclusion through the interface, recording itself as its holder, and holds
     /// it until it is killed.
     AcquireHold,
@@ -71,6 +76,8 @@ impl Action {
         match self {
             Action::HoldExclusion => "hold-exclusion",
             Action::AwaitExclusion => "await-exclusion",
+            Action::HoldExclusionAny => "hold-exclusion-any",
+            Action::AwaitBoundedExclusion => "await-bounded-exclusion",
             Action::AcquireHold => "acquire-hold",
             Action::HoldCreation => "hold-creation",
             Action::RecordVouched => "record-vouched",
@@ -85,6 +92,8 @@ impl Action {
         [
             Action::HoldExclusion,
             Action::AwaitExclusion,
+            Action::HoldExclusionAny,
+            Action::AwaitBoundedExclusion,
             Action::AcquireHold,
             Action::HoldCreation,
             Action::RecordVouched,
@@ -174,6 +183,31 @@ fn helper_process() {
     };
     let root = PathBuf::from(std::env::var_os(ROOT).expect("a root"));
     let name = std::env::var(IMPLEMENTATION).expect("an implementation");
+    let action = Action::parse(&action);
+    if matches!(
+        action,
+        Action::HoldExclusionAny | Action::AwaitBoundedExclusion
+    ) {
+        let factory = coordination_factories()
+            .into_iter()
+            .find(|factory| factory.implementation().as_str() == name)
+            .expect("a known implementation");
+        let participant = factory
+            .open(Arc::new(OsFs::new()), &root)
+            .expect("open participant");
+        let waiting = if action == Action::HoldExclusionAny {
+            Waiting::Never
+        } else {
+            Waiting::Until(Instant::now() + LONG)
+        };
+        let _hold = participant
+            .acquire(waiting)
+            .expect("the helper holds exclusion");
+        println!("{READY}");
+        loop {
+            thread::park();
+        }
+    }
     let implementation = implementations()
         .into_iter()
         .find(|implementation| implementation.implementation().as_str() == name)
@@ -183,9 +217,9 @@ fn helper_process() {
     let mut hold = None;
     let mut attachment = None;
     let mut upgrade = None;
-    let lock = match Action::parse(&action) {
+    let lock = match action {
         Action::HoldExclusion | Action::AwaitExclusion => {
-            let waiting = if Action::parse(&action) == Action::HoldExclusion {
+            let waiting = if action == Action::HoldExclusion {
                 Waiting::Never
             } else {
                 Waiting::Wait
@@ -245,6 +279,9 @@ fn helper_process() {
                     .expect("the helper upgrades"),
             );
             None
+        }
+        Action::HoldExclusionAny | Action::AwaitBoundedExclusion => {
+            unreachable!("generic bounded helpers returned above")
         }
     };
     if let Some(lock) = lock {
@@ -552,5 +589,58 @@ fn a_count_raised_in_another_process_rings_a_registration_in_this_one() {
         );
         recv_timeout(&rings, LONG).expect("the other process's raise rings it");
         assert_eq!(mine.sample().expect("sample"), ModCount::new(7));
+    }
+}
+
+#[test]
+fn a_bounded_wait_times_out_on_a_holder_in_another_process() {
+    for factory in coordination_factories() {
+        let dir = TempDir::new("coord-process-bounded-timeout");
+        let helper = Helper::spawn(
+            factory.implementation().as_str(),
+            Action::HoldExclusionAny,
+            dir.path(),
+        );
+        assert!(helper.ready_within(LONG), "the helper holds exclusion");
+        let participant = factory
+            .open(Arc::new(OsFs::new()), dir.path())
+            .expect("open participant");
+        assert!(matches!(
+            participant.acquire(Waiting::Until(
+                Instant::now() + std::time::Duration::from_millis(50)
+            )),
+            Err(CoordError::TimedOut)
+        ));
+        helper.kill();
+        drop(
+            participant
+                .acquire(Waiting::Never)
+                .expect("the dead holder releases exclusion"),
+        );
+    }
+}
+
+#[test]
+fn a_bounded_wait_in_another_process_is_granted_by_release() {
+    for factory in coordination_factories() {
+        let dir = TempDir::new("coord-process-bounded-release");
+        let participant = factory
+            .open(Arc::new(OsFs::new()), dir.path())
+            .expect("open participant");
+        let held = participant
+            .acquire(Waiting::Never)
+            .expect("the parent holds exclusion");
+        let helper = Helper::spawn(
+            factory.implementation().as_str(),
+            Action::AwaitBoundedExclusion,
+            dir.path(),
+        );
+        assert!(
+            !helper.ready_within(std::time::Duration::from_millis(100)),
+            "the helper waits while exclusion is held"
+        );
+        drop(held);
+        assert!(helper.ready_within(LONG), "the helper is granted");
+        helper.kill();
     }
 }

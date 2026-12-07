@@ -154,15 +154,11 @@ impl Coordinated {
         self.hold.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(crate) fn acquire(&self) -> Result<(Acquired, bool), StoreError> {
-        self.acquire_waiting(Waiting::Wait)
-    }
-
     pub(crate) fn try_acquire(&self) -> Result<(Acquired, bool), StoreError> {
         self.acquire_waiting(Waiting::Never)
     }
 
-    fn acquire_waiting(&self, waiting: Waiting) -> Result<(Acquired, bool), StoreError> {
+    pub(crate) fn acquire_waiting(&self, waiting: Waiting) -> Result<(Acquired, bool), StoreError> {
         let mut slot = self.hold();
         if slot.is_none() {
             *slot = Some(self.participant.acquire(waiting)?);

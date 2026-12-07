@@ -46,6 +46,10 @@ fn execution_root(host: &Path, native: Option<&str>) -> io::Result<String> {
     }
 }
 
+fn environment_assignment(name: &str, value: Option<&str>) -> String {
+    value.map_or_else(String::new, |value| format!(" {name}={}", quoted(value)))
+}
+
 fn forward() -> io::Result<ExitCode> {
     let native_root = std::env::var("CANOPY_WSL_ROOT").ok();
     let root = execution_root(&std::env::current_dir()?, native_root.as_deref())?;
@@ -67,11 +71,19 @@ fn forward() -> io::Result<ExitCode> {
         .skip(1)
         .map(|argument| quoted(&argument))
         .collect();
+    let rustflags = std::env::var("RUSTFLAGS").ok();
+    let encoded_rustflags = std::env::var("CARGO_ENCODED_RUSTFLAGS").ok();
+    let forwarded_flags = format!(
+        "{}{}",
+        environment_assignment("RUSTFLAGS", rustflags.as_deref()),
+        environment_assignment("CARGO_ENCODED_RUSTFLAGS", encoded_rustflags.as_deref())
+    );
     let script = format!(
-        "cd {} && exec env -u RUSTC -u RUSTUP_TOOLCHAIN CARGO_HOME={} CARGO_TARGET_DIR={} {program} {}",
+        "cd {} && exec env -u RUSTC -u RUSTUP_TOOLCHAIN CARGO_HOME={} CARGO_TARGET_DIR={}{} {program} {}",
         quoted(&root),
         quoted(&home),
         quoted(&target),
+        forwarded_flags,
         arguments.join(" ")
     );
     let status = Command::new("wsl.exe")

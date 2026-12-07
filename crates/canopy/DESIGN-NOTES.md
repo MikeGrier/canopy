@@ -4421,12 +4421,13 @@ caller's, and recovery is a run of bounded, idempotent steps[^m7-4].
   fence set and the next recovery starts from what the commit log says. It reads the log and never the
   coordination state, and settles each transaction by the log alone: a prepared one rolls forward and a
   begun one rolls back.
-- **A step does one unit and reports where the run is.** `Recovery::step` returns the phase, the units
-  done and known, whether the known total grew in that step, and whether the run has finished. A phase's
-  units are counted when it is entered, so the total grows as the run reaches phases it had not
-  measured. A step that fails leaves its unit for the next, and every unit is idempotent: a sync made
-  again, a swap landing on the cell it already moved, an end record written only while the log's last
-  record is the prepare, a sweep that finds nothing.
+- **A step does one unit and reports where the run is.** A progressed `Recovery::step` returns the
+  phase, the units done and known, whether the known total grew in that step, and whether the run
+  has finished. A bounded acquisition that times out returns its own outcome and changes nothing.
+  A phase's units are counted when it is entered, so the total grows as the run reaches phases it
+  had not measured. A step that fails leaves its unit for the next, and every unit is idempotent:
+  a sync made again, a swap landing on the cell it already moved, an end record written only while
+  the log's last record is the prepare, a sweep that finds nothing.
 - **Stopping or dying is resuming.** A run dropped part-way leaves the handle needing recovery, and a
   later `recovery` begins from what is durable; a process that dies leaves the fence, and the next
   open is told. A recovery that has finished again does no work.
@@ -5872,18 +5873,18 @@ to its release, so the view keeps it while the holder is in `InOperationStates`.
 
 The evidence that `SharedPublicationCheck`'s `QuotientView` preserves outcomes is a proof that the
 view is sound, checked with Apalache action by action from every state an inductive invariant
-admits rather than from the states TLC reaches[^m13-4]. It has three parts:
+admits rather than from the states TLC reaches[^m13-5]. It has three parts:
 
 - **Renaming equivariance.** Each step commutes with a renaming that preserves the relations the
   view keeps: an order-preserving bijection of versions, and one even shift of the count together
   with every value compared against it. The renamed step is its own witness, so the obligation
-  has no existential[^m13-5].
+  has no existential[^m13-6].
 - **Irrelevance.** Each value the view forgets without a bijection -- versions nothing names, a
   stale saved count's value, request intent and readiness outside the window a step reads them,
   the cached revision -- can be replaced by another the view identifies without changing what a
-  step can do or what a checked predicate says[^m13-6].
+  step can do or what a checked predicate says[^m13-7].
 - **Over-approximation.** Every unreduced step, with recovery requests' contribution to the
-  request budget erased, is a `QuotientNext` step[^m13-7].
+  request budget erased, is a `QuotientNext` step[^m13-8].
 
 Together they make a safety property's outcome through the view the unreduced model's at the same
 bounds, which is what an unreduced positive closure establishes, at a cost that does not grow with
@@ -5893,22 +5894,196 @@ adds behaviours. The unreduced model stays runnable, as "A reduction keeps the o
 to" requires, and [QuotientSoundness.tla](spec/QuotientSoundness.tla) remains the TLC check of the
 same distinctions. "Unreduced closures wait for a frozen boundary" stays in force until the
 obligations hold; the gate's role after that, and how a violation through the view is confirmed in
-the unreduced model, are decided with the engineer then[^m13-7]. Reducing the interleavings the
+the unreduced model, are decided with the engineer then[^m13-8]. Reducing the interleavings the
 composition explores is separate, later work[^m13+-2]. Rationale is in
 [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#view-soundness-proof).
 
-[^m13-4]: `M13-4` in [CHECKLIST.md](CHECKLIST.md)
 [^m13-5]: `M13-5` in [CHECKLIST.md](CHECKLIST.md)
 [^m13-6]: `M13-6` in [CHECKLIST.md](CHECKLIST.md)
 [^m13-7]: `M13-7` in [CHECKLIST.md](CHECKLIST.md)
+[^m13-8]: `M13-8` in [CHECKLIST.md](CHECKLIST.md)
 [^m13+-2]: `M13+-2` in [CHECKLIST.md](CHECKLIST.md)
 
+## Waiting process local input before holder work, 2026-12-05
+
+The reduced publication relation keeps the original relation as its oracle. When a process holds
+writer exclusion and is changing document or per-replica work, a different process's attachment
+and request inputs run first; those inputs belong to the waiting process, while the holder's
+document phase and durable state stay unchanged. The reduction applies only while no crash,
+termination or damage budget remains. A live external event can distinguish the intermediate
+orders, so those configurations keep every original transition. Lockless repair is not holder
+work, and the `open-settles` control's admission step changes documents, so neither is reordered.
+
+The proof is decomposed because Apalache 0.63.0 exhausts the 64 GB host while inlining the exact
+two-copy publication diamond before SMT: a one-action check exhausted 24 GB, and the aggregate
+check exhausted 48 GB. The small Apalache obligation proves the disjoint local/holder shape for
+publication and transaction inputs and rejects a mutation in which the holder observes the local
+order. TLC applies that shape to the complete model: every item-tier original and reduced
+configuration has the same outcome. At fixed depth 20, the stale-recovery control falls from 2,864
+to 1,724 distinct states. A later machine with more memory may replace the decomposition with the
+same exact diamond; it need not change the reduced relation.
+
+## The quotient induction facts are explicit, 2026-12-05
+
+The view obligations are reasoned from an arbitrary state admitted by `QuotientInductive`, not
+only from states TLC has reached. The invariant names the owned assumptions: the model's type
+predicates, a holder's remembered generation while it does document work, saved recovery counts
+that do not lead, every stored or referenced version that does not lead the generation, the
+ordinary-request budget and bounded writes. `SpInit` admits those facts and each quotient step is
+checked for preservation.
+
+Apalache 0.63.0 cannot inline the 90-variable publication state at this machine's 24 GB per
+single-fact check: it exhausted the heap after 25 minutes during preprocessing without reaching
+SMT. The arithmetic and dependency skeleton therefore uses the maximum process, document and
+pointer-replica cardinalities together -- three of each -- while TLC remains the exact full-model
+check. A future verifier with enough memory can rerun the opt-in full-model probe without changing
+the invariant. The generation-leading mutation fails the stored-version conjunct, so the check can
+detect removal of the protection it exists to establish.
+
+## The quotient proof replaces positive unreduced closures, 2026-12-05
+
+The proof has four layers. M13-5 admits an arbitrary state satisfying the model, generation,
+count, request and write facts and proves their preservation. M13-6 shows that order-preserving
+version renaming, an even shift of every count value, and a common transaction-cell shift
+commute with every action family. M13-7 shows that every value the view forgets without a
+bijection can be replaced by another member of its class without changing the normalized view or
+the checked state/step facts. M13-8 then erases a recovery request's consumption of the bounded
+raw request counter and represents that raw step by `RecoveryRequest` in `QuotientNext`; ordinary
+requests, writes and recovery intent retain the same observable effect.
+
+Together these facts mean that a safety property through `QuotientView` has the same outcome in
+the unreduced model at the same finite bounds. The theorem does not cover liveness, and an
+unreduced state space is not embedded in every reachable reduced state: the quotient is an
+over-approximation. A violation found only through the view is therefore a candidate, not proof
+of a raw violation; [check-shared-publication-pairs.ps1](../../tools/check-shared-publication-pairs.ps1)
+confirms negative controls at their bounded configurations, and a new candidate is confirmed by
+its raw counterpart or by an unreduced search constrained to the reduced counterexample.
+
+The pair gate now classifies long positive raw closures as `proof-covered`. Bounded reduced/raw
+outcome checks and witnesses continue to run, but a multi-day positive closure is no longer the
+gate that establishes safety. G-3's former requirement to close every positive raw configuration
+is resolved by the theorem. `-Closure` remains available as a diagnostic, not a milestone
+correctness prerequisite.
+
+## Quotient renamings are explicit same-action diamonds, 2026-12-05
+
+Every quotient action family is checked against the distinctions the view can normalize by a
+bijection. Version-valued state moves together under an order-preserving translation. Count,
+saved counts and samples move together by an even amount, preserving parity and the current/stale
+class. The abstract transaction cells move together so their relative values and the checked
+predicates do not change. The Apalache skeleton uses the same action for the original and renamed
+states and checks the exact paired successor, rather than asking for an existential witness.
+
+The four families are coordination acquisition, publication work, recovery/count work and
+transaction-cell work. The full `QuotientSoundness` product remains the exact model oracle:
+publication and transaction configurations challenge every existing state and step predicate for
+the version, count and cell perturbations, while stale recovery covers saved-count movement and
+the fence control proves the checked view still distinguishes observable coordination state.
+Literal-comparison mutations in publication and recovery fail, so the proof detects an action
+that binds to incidental numeric values rather than the view-preserving relations.
+
+## Forgotten values are explicit irrelevance obligations, 2026-12-05
+
+Each value the quotient identifies without a bijection is named beside a same-action response:
+unreferenced live and durable blob content, stale saved-count values, forgotten or older
+remembered generations, the shared and cached revisions, and request intent, readiness and
+intervention outside the state window in which an action reads them. The obligation challenges
+each against coordination, publication, recovery and transaction action families. Within the
+selected window the value may differ, but the action reaches the same normalized view and the
+checked state and step facts still agree.
+
+The abstract Apalache checks isolate the dependence boundary at low cost. The existing
+`QuotientSoundness` product remains the exact full-model oracle and owns the concrete variable
+perturbations. Hiding the fence fails because a recovery action observes it. Hiding request
+intent while a holder waits also fails, so the view is allowed to forget the bit only outside
+that relevant window. Adding another irrelevance class to the view requires both an exact
+`QuotientSoundness` perturbation and a family obligation here.
+
+## Node-directory presence is shared across documents, 2026-12-02
+
+`nodeLive[d][r]` and `nodeDur[d][r]` are projections of the one physical node-directory replica
+`r` through each document `d`; equal values in every document are one directory, not separate
+per-document directories. Removing the namespace root removes that directory, so the root removal
+clears its projection for every document. Removing a path at or below a document does not remove the
+shared directory and leaves every projection alone. The model defect
+`NODE-REMOVAL-CLEARS-EVERY-DOCUMENT` conflated those cases by clearing every projection for any
+node-removal path.
+
+## A live transaction's first swap is its first effect, 2026-12-03
+
+In [SharedPublication.tla](spec/SharedPublication.tla) a live transaction's first effect is its
+first swap: the first `TxRen` taken while the holder is `prepared`, or the first `NodeRen` when
+the transaction only removes nodes. Directory-intent append and directory creation come before it
+and change no document, so they stay outside the effect bracket; recovery's swaps, made from
+`recSwap1`, are not first effects. The model defect `LIVE-TRANSACTION-NEVER-COMPLETES` had no live
+step call `FirstEffect`, so the `LastEffect` that ends a transaction's swaps was never enabled and
+a transaction that did not fail could not end[^m13-0].
+
+[^m13-0]: `M13-0` in [CHECKLIST.md](CHECKLIST.md)
+
+## Two simplifications the model may take, each with the engineer's sign-off, 2026-12-03
+
+The engineer permits two kinds of simplification of the formal models and of the behaviour they
+check. Neither applies by default: each use is proposed to the engineer, naming exactly what is
+limited, what it removes from the model and why, and applies only once the engineer signs it off;
+a signed-off use is then recorded as its own decision.
+
+- **A fault while handling a fault may end in a clean terminal state.** When an I/O error is being
+  recovered from -- a rollback, a recovery step, an append to or read of the commit log -- and that
+  work meets a further device or log error, the store may give up cleanly instead of recovering
+  from the second fault, as a CPU stops on a machine check. A bounded retry before giving up is
+  allowed. A clean stop permits no further writes, except repairs, through the store instance that
+  detected it; a new instance may try to recover, and if it recovers without error the store is
+  usable again. Repairs are refused while recovery is required (`RepairRefusesRecoveryRequired`),
+  so a use that permits them in a stopped instance changes that rule in `Store` and the model.
+- **A transaction may be limited in the operations it contains or the order they appear in.** This
+  narrows what a client can express and is undesirable; it is accepted where it lets a solid model
+  be built first and expanded later.
+
+A model checks the code, so each proposal also says whether `Store` enforces the limitation or the
+behaviour it removes is left unchecked. This decision schedules no work; a use is proposed in the
+checklist item that needs it. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#model-simplifications-with-sign-off).
+
+## A recovery run ends at the first acquisition that finds nothing left, 2026-12-03
+
+Concurrent recoverers each run their own steps and interleave unit by unit, as "Recovery takes
+writer exclusion once per unit" describes. Every acquisition of writer exclusion in a recovery run --
+the one that begins it and each step's -- first asks whether anything is left to recover: whether
+the acquisition found recovery required, and whether the store root holds unresolved work. When
+neither holds, the run declares success and ends there. A recoverer that arrives after another has
+finished therefore returns after one acquisition, and a run begun on a store with nothing to
+recover ends the same way. The test is not the fence alone, because a store that needs no recovery
+may still owe directory names and a pending publication, which a run must finish. Writers are
+unchanged: while recovery is unfinished they are refused with `StoreError::RecoveryRequired`.
+
+`Recovery::step` therefore may wait for other clients of the store, and may end without doing any
+work: it waits for writer exclusion while another client holds it, and when another client has
+finished the recovery in the meantime, the step ends the run having recovered nothing itself. Its
+documentation says both. It takes an optional timeout, an `Option<Duration>`: `None` waits as long as
+exclusion is held, and `Some` bounds the wait. A step whose wait runs out returns an outcome of its
+own, distinct from progress, from the run's end and from an error, and changes nothing, so the
+same run can step again. One absolute deadline bounds both the attachment-local writer gate and
+acadia's coordination acquisition. Acadia cancels a bounded coordination wait with nothing held.
+Rationale is in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#a-recovery-runs-early-end).
+
 ## A long closure records where its states come from, 2026-12-02
+
+> **SUPERSEDES in part, 2026-12-06, by the engineer.** At 16 workers TLC's coverage costs the
+> transaction closures 37 percent and sampling 12 percent, so the closures run with sampling only,
+> and the attribution to actions comes from separate coverage runs: the one-process closures and a
+> two-process run bounded in depth. Rationale is in
+> [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#profiling-long-closures).
+
+> **SUPERSEDES in part, 2026-12-04, by the publication-coverage split relation below.** TLC cannot
+> unfold the publication composition's conjunctions for per-action coverage. Its coverage
+> instrument is therefore read through `tools/gen-split-next.ps1`'s generated relation; the
+> committed specification is not rewritten for instrumentation.
 
 A TLC closure expected to run for hours or more is run in a profiling mode that adds two
 instruments and changes neither its states nor its outcome: TLC's coverage, which reports each
 action's distinct and generated states, and an always-true sampling invariant that prints every
-K-th newly found state's view value with its level[^m13-8]. A run that long is otherwise paid for
+K-th newly found state's view value with its level[^m13-9]. A run that long is otherwise paid for
 only by its outcome, yet it is the one measurement that reaches the states in question: which
 actions produce them, how they grow by level, and which variables vary together. Both instruments
 write as the run proceeds, so a run stopped before it ends still yields its data. An instrument is
@@ -5916,9 +6091,68 @@ used only when its measured cost is small, and K is chosen per run from its cost
 summary is committed under `tlc-results/profiles/`, stamped like the pair results; its samples are
 kept outside the repository. The first profiled closures, and the analysis that attributes the
 reduced model's size to interleaving, composition, fault residue or counters, are scheduled
-work[^m13-9][^m13+-1]. Rationale is in
+work[^profiled-transaction-closures][^m13+-1]. Rationale is in
 [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#profiling-long-closures).
 
-[^m13-8]: `M13-8` in [CHECKLIST.md](CHECKLIST.md)
 [^m13-9]: `M13-9` in [CHECKLIST.md](CHECKLIST.md)
+[^profiled-transaction-closures]: [profiled-transaction-closures](CHECKLIST.md#profiled-transaction-closures)
 [^m13+-1]: `M13+-1` in [CHECKLIST.md](CHECKLIST.md)
+
+## A collection failure after a transaction's end is reported without fencing, 2026-12-03
+
+Once a transaction's `end` record is durable and its staging is swept, the transaction is
+committed and applied, and what follows -- the collection of what it superseded (`D328`) -- is
+cleanup. A failure there is returned to the caller as the error it is, and the writer is not marked
+unresolved: no fence is set, the ownership record is kept, and the next writer proceeds. What the
+collection did not finish stays behind as garbage, as it does when an ordinary write's collection
+fails after its publication record is cleared. The model's `CollFails` ends the operation the same
+way, and the shared-publication replay checks that the two agree[^m13-0]. A failed staging sweep is
+not cleanup in this sense: the contract fails it unresolved from `ended` (`Witness_TheSweepFails`),
+and `Store` does the same. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#collection-failure-after-a-transactions-end).
+
+## A directory intent already recorded is not appended again, 2026-12-06
+
+`Store` records the chain of directories it is about to create in `.dir-sync-debt` before creating
+any of them, and appends only the directories the record's complete lines do not already name. It
+still flushes the record when it appends nothing, because an earlier append that reached the page
+cache may never have been flushed. A creation retried after a failure past its append -- a
+recovery run resumes the unit it stopped in rather than starting again from the directory record
+-- would otherwise add a copy of the chain on every retry, and the record would grow without bound
+while the fault lasted. The model defect `DIRECTORY-INTENT-GROWS-ON-RETRY` was that growth, exact
+in both `Store` and [SharedPublication.tla](spec/SharedPublication.tla): its record count left its
+type bound and, since recovery requests consume no budget, had no bound at all, so no closure could
+end.
+
+The model tells which chains the record names by the pointer replica whose node directory each
+creates: `directoryNamed` for the live record and `directoryNamedDurable` for the durable one,
+beside the line counts `directoryLive` and `directoryDurable` the replay compares with the real
+record. An append for a replica already named changes neither; a crash restores the live set from
+the durable one, as it does the count. With one chain per pointer replica, the record holds at
+most `InitialDirectoryDebt + NPtr` lines, the counts' type bound. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#model-defects-found-estimating-the-transaction-closures).
+
+## A node directory whose name is not durable is synced before a pointer enters it, 2026-12-06
+
+When a write's target replica has a node directory that exists but whose name is not yet durable,
+the model syncs the directory's parent, in the `dirResync` phase, before the swap renames a pointer
+into it. The intent record is left alone, since nothing is created. This is what `Store` does: it
+creates a directory and syncs its parent in one call, and when the sync fails it either removes the
+directory or remembers it, and every later `create_dir_durably` syncs the parents of remembered
+directories before anything else; a new recovery run syncs every directory the record names
+before it settles a transaction. The model defect `STOPPED-CREATION-SKIPS-THE-PARENT-SYNC` let a
+recovery stopped between a directory's creation and its parent sync resume with the swap, leaving a
+durable pointer under a directory whose name was not durable. A stop before the creation covers
+`Store`'s removed directory. `Store` is unchanged.
+
+## A recovery unit's start is judged when it starts, 2026-12-06
+
+`ARecoveryWithNothingToDoDoesNotStartAUnit` is an action property: no step that takes a holder
+from `held` or `told` into a recovery state does so while the holder asked for recovery, the store
+root is settled and nothing is reported. It was written as a state invariant over every recovery
+state, which a unit's own work can falsify -- the completion publishes the trusted state before it
+clears the fence, so the indivisible `RecClear` that follows finds nothing reported. That was
+`COMPLETION-TAIL-TRIPS-THE-NOTHING-TO-DO-CHECK`, a mistake in how the property was written rather
+than in the model. Its negative control `RecoveryContinuesAfterEmpty` now reaches the behaviour it
+names, and runs at two writers and one document without terminations or crashes, the smallest
+bounds that do.

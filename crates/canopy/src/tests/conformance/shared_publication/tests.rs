@@ -407,13 +407,28 @@ fn document_steps_are_inferred_from_the_work_phase() {
         ("collRead", "collSync", "CollRead"),
         ("collSync", "collRem", "CollSync"),
         ("collRem", "collFsync", "CollRem"),
-        ("collFsync", "done", "CollFsync"),
     ] {
         let action = infer(&state("writing", before), &state("writing", after)).unwrap();
         assert_eq!(action.name, name);
         assert_eq!(
             (action.actor, action.document, action.replica),
             (Some(1), 1, 1)
+        );
+    }
+    let mut finished = state("writing", "done");
+    finished.insert("wdoc".into(), json!(0));
+    assert_eq!(
+        infer(&state("writing", "collFsync"), &finished)
+            .unwrap()
+            .name,
+        "CollFsync"
+    );
+    for work in ["collRead", "collSync", "collRem", "collFsync"] {
+        assert_eq!(
+            infer(&state("writing", work), &state("writing", "done"))
+                .unwrap()
+                .name,
+            "CollFails"
         );
     }
 }
@@ -586,6 +601,21 @@ fn unit_completion_is_distinct_from_interrupted_completion() {
         after.insert("pc".into(), json!(["told"]));
         after.insert("wph".into(), json!("none"));
         assert_eq!(infer(&before, &after).unwrap().name, expected);
+    }
+}
+
+#[test]
+fn an_empty_recovery_acquisition_is_distinct_from_a_unit_end() {
+    for phase in ["none", "publication"] {
+        let mut before = state("held", "none");
+        before.insert("runPhase".into(), json!([phase]));
+        before.insert("requestRecovery".into(), json!([true]));
+        let mut after = before.clone();
+        after.insert("pc".into(), json!(["told"]));
+        after.insert("runPhase".into(), json!(["none"]));
+        let action = infer(&before, &after).unwrap();
+        assert_eq!(action.name, "RecoveryEnd");
+        assert_eq!(action.actor, Some(1));
     }
 }
 
@@ -848,12 +878,19 @@ corpus_cases! {
     write_below_removed_node_witness => "witness-write-below-removed-node.json",
     remove_at_document_witness => "witness-remove-at-document.json",
     remove_below_document_witness => "witness-remove-below-document.json",
+    remove_at_absent_document_witness => "witness-remove-at-absent-document.json",
     transaction_removes_node_witness => "witness-transaction-removes-node.json",
+    transaction_ends_without_recovery_witness => "witness-transaction-ends-without-recovery.json",
     recovery_removes_node_witness => "witness-recovery-removes-node.json",
     directory_intent_torn_witness => "witness-directory-intent-torn.json",
     directory_intent_repaired_witness => "witness-directory-intent-repaired.json",
     directory_created_renamed_witness => "witness-directory-created-renamed.json",
+    directory_intent_not_recorded_again_witness =>
+        "witness-directory-intent-not-recorded-again.json",
+    stopped_creation_resyncs_parent_witness => "witness-stopped-creation-resyncs-parent.json",
     recovery_creates_directory_witness => "witness-recovery-creates-directory.json",
+    recovery_run_ends_after_another_completes_witness =>
+        "witness-recovery-run-ends-after-another-completes.json",
     committed_collection_witness => "witness-recovery-collects-committed.json",
     recovered_rollback_collection_witness => "witness-recovery-collects-rollback.json",
     rollback_collection_witness => "witness-rollback-collects.json",
@@ -959,8 +996,10 @@ fn the_unit_corpus_exercises_publication_transaction_collection_and_recovery() {
         "DirectoryIntentTorn",
         "DirectoryCreate",
         "DirectoryRename",
+        "DirectoryResync",
         "RecoveryBegin",
         "RecoveryStep",
+        "RecoveryEnd",
         "PointerDamage",
         "PointerRepairRename",
         "BlobDamage",

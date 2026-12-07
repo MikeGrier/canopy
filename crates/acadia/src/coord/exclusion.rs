@@ -27,7 +27,8 @@ pub trait WriterExclusion {
     /// # Errors
     ///
     /// [`WouldWait`](super::CoordError::WouldWait) with [`Waiting::Never`] when another holds it,
-    /// and a failure of the filesystem, either of which leaves exclusion not held.
+    /// [`CoordError::TimedOut`](super::CoordError::TimedOut) when a bounded wait runs out, and a
+    /// failure of the filesystem, any of which leaves exclusion not held.
     fn acquire(&self, waiting: Waiting) -> CoordResult<Box<dyn ExclusionHold>>;
 }
 

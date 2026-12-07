@@ -39,3 +39,28 @@ function Get-DefinitionAt([string]$outFile, [string]$module, [int]$line) {
     }
     return $module
 }
+
+# A SHA-256 over every .tla and .cfg file in $specDir and the given tool files, each hashed with
+# its repository-relative path, in path order. Two results stamped with the same fingerprint were
+# produced from the same model and the same tooling.
+function Get-ModelFingerprint([string]$repoRoot, [string]$specDir, [string[]]$toolFiles) {
+    $files = @(
+        Get-ChildItem -LiteralPath $specDir -File |
+            Where-Object { $_.Extension -in @('.tla', '.cfg') }
+        Get-Item -LiteralPath $toolFiles
+    ) | Sort-Object FullName
+    $hash = [Security.Cryptography.SHA256]::Create()
+    try {
+        foreach ($file in $files) {
+            $relative = [IO.Path]::GetRelativePath($repoRoot, $file.FullName).Replace('\', '/')
+            $nameBytes = [Text.Encoding]::UTF8.GetBytes("$relative`0")
+            $contentBytes = [IO.File]::ReadAllBytes($file.FullName)
+            $hash.TransformBlock($nameBytes, 0, $nameBytes.Length, $null, 0) | Out-Null
+            $hash.TransformBlock($contentBytes, 0, $contentBytes.Length, $null, 0) | Out-Null
+        }
+        $hash.TransformFinalBlock([byte[]]@(), 0, 0) | Out-Null
+        return [Convert]::ToHexString($hash.Hash).ToLowerInvariant()
+    } finally {
+        $hash.Dispose()
+    }
+}

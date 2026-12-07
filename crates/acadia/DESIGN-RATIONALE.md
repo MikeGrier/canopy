@@ -741,3 +741,59 @@ publication; the final physical path remains inside coordination. Preflight and 
 need to recognize resolver control and staging entries, but those questions are answered inside
 the component directory so creation orchestration depends on semantics rather than physical-name
 classification.
+
+## A bounded wait and its Unix waiter set
+
+The canonical decision is [DESIGN-NOTES.md](DESIGN-NOTES.md) "A bounded lock wait is a separate
+acquisition mode". The contract has to distinguish a deadline from a never-waiting request.
+`WouldWait` means `Waiting::Never`: there was a conflict and no wait was requested. `TimedOut`
+means a bounded request ran out. Looking at a wall-clock reading after the call cannot make that
+distinction because the caller may be preempted before, during or after the wait. The error must
+name the result itself.
+
+The deadline is absolute so one point in time can bound a coordination operation that takes several
+locks. A relative duration recalculated at every internal step would extend the operation past the
+caller's bound. A timed-out upgrade leaves the caller detached because `upgrade` consumes and
+releases its attachment before it begins, which is already the refusal shape of `WouldWait`.
+
+Windows can cancel a pending overlapped lock operation, so a waiter queue there would spend a
+thread and duplicate a native capability. `LockFileEx` can finish concurrently with cancellation;
+keeping a successful result and returning `TimedOut` only after a completed cancellation is the
+only rule that never loses a granted lock. M60-4 establishes the operation's cancellation behavior
+before the rest of the Windows implementation depends on it.
+
+No Unix lock wait has a deadline, and the rejected platform-specific alternatives do not preserve
+acadia's contract as cleanly as the waiter set:
+
+- Polling a never-waiting lock with a backoff adds kernel calls and lock-table traffic precisely
+  while the lock is contended. It also loses every release to a process already queued in the
+  kernel, so a bounded waiter can remain starved while work continues.
+- A helper process keeps its kernel queue position but creates a process for a short bounded wait.
+  It also exposes another process to host management and makes the API's resource cost difficult
+  to state.
+- A signal can interrupt a waiting syscall only if the library installs process-global handler
+  state, ownership which must remain with the host. A private thread does not solve that problem.
+- io_uring can wait for and cancel ring requests, but regular files do not expose `fcntl` or
+  `flock` locking as an io_uring operation.
+
+A waiter set uses a thread only as one uninterruptible kernel proxy. It does not create an order
+among callers. Its deadline order exists only so one timer can retire expired waiters and detect
+that nobody can claim a later grant. Choosing a recipient by arrival, by deadline, by a slot
+position or at random would make the lock sit unused while that one recipient is unscheduled.
+Publishing a grant and waking all bounded waiters lets the first one that runs claim it. That
+preserves the ordinary kernel rule of no promised order and avoids the handoff convoy. The rare
+thundering-herd cost is limited to this process's waiters on one lock; the kernel still makes only
+one lock attempt.
+
+When the last waiter expires, the thread may still be blocked. It cannot be stopped safely on
+Unix, so it remains until the kernel grants it. A grant with no live claimant is released at once;
+keeping it without a caller would only exclude other processes. This bounded return is therefore
+not a cancellation of the thread. It is removal from the caller's waiter set, with a guaranteed
+release if the thread is granted after that removal.
+
+The public `BoundedLock.tla` model contains no files, worker threads, queues or slots. It states
+only lock holding, an arbitrary grant, timeout, release and death. `WaiterQueue.tla` contains the
+Unix mechanism and refines that public contract. A mechanism can then change without forcing
+canopy's models to learn it, and a model mismatch is a failed refinement rather than a silently
+narrowed state space. Loom checks the Rust synchronization of the same claim-and-expiry protocol;
+it complements the formal model rather than replacing it.

@@ -52,7 +52,7 @@
 # modules in the spec directory that the spec extends or instances. Exit code is 0 when every
 # probe came out as it should, 1 when any was stale, survived, was unexpected or could not be
 # judged, and 2 when the spec, its mutants, java or tla2tools.jar cannot be found. See the
-# "TLA+ / TLC" section of .github/copilot-instructions.md for when probes run.
+# "TLA+ / TLC" section of .github/instructions/tla.instructions.md for when probes run.
 #
 # A probe that comes out as it should is recorded with a digest of what its verdict depends on:
 # the mutant as written, everything its base configuration reaches (tools/lib/Impact.ps1), and
@@ -118,7 +118,10 @@ function New-ProbeConfig([string]$specDir, [string]$base, $mutant) {
     }
     if ($mutant.Property) {
         $head = @()
-        foreach ($line in $result) { $head += $line; if ($line -match '^SPECIFICATION\s') { break } }
+        foreach ($line in $result) {
+            if ($line -match '^(INVARIANTS?|PROPERTIES|CHECK_DEADLOCK)\s') { break }
+            $head += $line
+        }
         $result = $head + @($mutant.Kind, "    $($mutant.Property)", 'CHECK_DEADLOCK FALSE')
     }
     return ($result -join "`n") + "`n"
@@ -155,11 +158,11 @@ if (-not (Test-Path -LiteralPath $corpusDir)) {
 }
 $running = -not ($Check -or $List)
 if ($running -and -not (Test-Path -LiteralPath $Jar)) {
-    Write-Error "tla2tools.jar not found at $Jar; see .github/copilot-instructions.md" -ErrorAction Continue
+    Write-Error "tla2tools.jar not found at $Jar; see .github/instructions/tla.instructions.md" -ErrorAction Continue
     exit 2
 }
 if ($running -and -not (Get-Command java -ErrorAction SilentlyContinue)) {
-    Write-Error 'java not found on PATH; see .github/copilot-instructions.md' -ErrorAction Continue
+    Write-Error 'java not found on PATH; see .github/instructions/tla.instructions.md' -ErrorAction Continue
     exit 2
 }
 

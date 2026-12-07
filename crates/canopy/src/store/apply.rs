@@ -158,6 +158,10 @@ impl Store {
     /// point, so every handle to this store then refuses writes with
     /// [`StoreError::RecoveryRequired`] and leaves the journal untouched until
     /// [`Store::recover`] has finished it.
+    ///
+    /// A failure while collecting what a committed transaction superseded is returned
+    /// without fencing: the transaction is committed, applied and swept, and only garbage
+    /// is left behind.
     pub fn apply_transaction(&self, swaps: &SwapSet) -> Result<WriteOutcome<Commit>, StoreError> {
         self.apply_transaction_parts(swaps, &[], &[])
     }
@@ -257,8 +261,14 @@ impl Store {
         // swaps; dropped after any fence below is set, so an unresolved one stays odd.
         let _modifying = self.begin_modification()?;
         let mut began = false;
-        let result = self.apply_transaction_gated(swaps, checks, appends, txn, &mut began);
-        if result.is_err() && began && !matches!(self.rollback_unprepared(txn), Ok(true)) {
+        let mut collecting = false;
+        let result =
+            self.apply_transaction_gated(swaps, checks, appends, txn, &mut began, &mut collecting);
+        if result.is_err()
+            && began
+            && !collecting
+            && !matches!(self.rollback_unprepared(txn), Ok(true))
+        {
             self.writer.mark_unresolved();
         }
         result
@@ -266,7 +276,8 @@ impl Store {
 
     /// [`apply_transaction`](Store::apply_transaction)'s phases, run with the gate held.
     /// `began` is set before the `begin` record is appended, so the caller knows whether a
-    /// failure has anything in the journal to roll back.
+    /// failure has anything in the journal to roll back; `collecting` once the staging is
+    /// swept, after which a failure leaves only garbage and nothing to recover.
     fn apply_transaction_gated(
         &self,
         swaps: &SwapSet,
@@ -274,6 +285,7 @@ impl Store {
         appends: &[TransactionAppend],
         txn: &Nonce,
         began: &mut bool,
+        collecting: &mut bool,
     ) -> Result<TransactionOutcome, StoreError> {
         // Phase 1: builder checks, then write preconditions, before any disk mutation.
         for check in checks {
@@ -436,16 +448,18 @@ impl Store {
 
         // Phase 5: end, then sweep the transaction's staging trees.
         log.append(&LogRecord::End { txn: txn.clone() })?;
+        // A failed sweep stays unresolved: the log must not be reset over unswept staging.
         self.sweep_transaction_staging(txn)?;
+        *collecting = true;
 
         // Phase 6: discard what this transaction superseded (`D328`). After `end` because
         // deleting any earlier destroys the body a rollback returns to. A crash between the
         // two leaves superseded blobs behind, and recovery re-runs this pass for every ended
         // transaction still in the log -- which is why no collector or scan is needed.
         //
-        // An error here surfaces for the same reason phase 4's does: the transaction is
-        // committed and applied, and what is left undone is cleanup that recovery will
-        // complete, but a fault is still worth reporting rather than swallowing.
+        // An error here is reported to the caller but fences nothing: the transaction is
+        // committed and applied, and what is left undone is garbage, as when an ordinary
+        // write's collection fails.
         self.collect_superseded(&prepared)?;
         self.report_committed(swaps);
 

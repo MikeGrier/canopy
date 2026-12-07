@@ -4,9 +4,11 @@
 # SharedPublication counterpart. Both generated files must promise the same outcome, and
 # TLC must produce that same outcome from both models.
 #
-# An unreduced counterpart whose header carries "Pair closure: boundary." is too large to close
-# while the model is revised; without -Closure only its reduced side is checked, and the pair is
-# reported as deferred. -Closure runs every unreduced counterpart, for a frozen boundary.
+# An unreduced counterpart whose header carries "Pair closure: proof-covered." is covered by
+# M13-8's quotient theorem, so its multi-day positive closure is not the gate. Its reduced bounded
+# run and expected-outcome agreement still run, while an unreduced bounded run remains available
+# through -Closure for diagnostic comparison. Negative controls and reduced violations are always
+# confirmed in the raw model by the pair's configurations or an explicit constrained raw run.
 #
 # Usage:
 #   pwsh tools/check-shared-publication-pairs.ps1 -List
@@ -43,6 +45,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'lib/Tlc.ps1')
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $pinnedTlcSha256 = 'DF7CEF5D37BCCA879817424C001696E07FD094D68A72690449AF3045FD972469'
 $pinnedTlcDownloadUrl = 'https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar'
@@ -89,30 +92,11 @@ if ($Shard -gt $ShardCount) {
 
 $machinePrefix = if ($MachineLabel) { "[$MachineLabel] " } else { '' }
 
-function Get-ModelFingerprint {
-    $files = @(
-        Get-ChildItem -LiteralPath $specDir -File |
-            Where-Object { $_.Extension -in @('.tla', '.cfg') }
-        Get-Item -LiteralPath $PSCommandPath, (Join-Path $PSScriptRoot 'run-tlc.ps1'),
-            (Join-Path $PSScriptRoot 'lib/Tlc.ps1')
-    ) | Sort-Object FullName
-    $hash = [Security.Cryptography.SHA256]::Create()
-    try {
-        foreach ($file in $files) {
-            $relative = [IO.Path]::GetRelativePath($repoRoot, $file.FullName).Replace('\', '/')
-            $nameBytes = [Text.Encoding]::UTF8.GetBytes("$relative`0")
-            $contentBytes = [IO.File]::ReadAllBytes($file.FullName)
-            $hash.TransformBlock($nameBytes, 0, $nameBytes.Length, $null, 0) | Out-Null
-            $hash.TransformBlock($contentBytes, 0, $contentBytes.Length, $null, 0) | Out-Null
-        }
-        $hash.TransformFinalBlock([byte[]]@(), 0, 0) | Out-Null
-        return [Convert]::ToHexString($hash.Hash).ToLowerInvariant()
-    } finally {
-        $hash.Dispose()
-    }
-}
-
-$modelFingerprint = Get-ModelFingerprint
+$modelFingerprint = Get-ModelFingerprint $repoRoot $specDir @(
+    $PSCommandPath
+    (Join-Path $PSScriptRoot 'run-tlc.ps1')
+    (Join-Path $PSScriptRoot 'lib/Tlc.ps1')
+)
 if ($ExpectedModelFingerprint -and $modelFingerprint -ne $ExpectedModelFingerprint.ToLowerInvariant()) {
     Write-Error "model fingerprint is $modelFingerprint, expected $ExpectedModelFingerprint" -ErrorAction Continue
     exit 2
@@ -133,7 +117,11 @@ function Get-Tier([string]$path) {
 }
 
 function Test-BoundaryClosure([string]$path) {
-    return (Get-Header $path) -match '\bPair closure: boundary\.'
+    return (Get-Header $path) -match '\bPair closure: (?:boundary|proof-covered)\.'
+}
+
+function Test-ProofCovered([string]$path) {
+    return (Get-Header $path) -match '\bPair closure: proof-covered\.'
 }
 
 function Get-Expectation([string]$path) {
@@ -143,8 +131,6 @@ function Get-Expectation([string]$path) {
     if ($header -match 'every invariant and property holds') { return 'PASS' }
     return $null
 }
-
-. (Join-Path $PSScriptRoot 'lib/Tlc.ps1')
 
 function Invoke-TlcWithProgress {
     param(
@@ -236,7 +222,8 @@ $allPairs = @(foreach ($check in $configs) {
         Raw = Get-Item -LiteralPath $rawPath
         ExpectedCheck = $expectedCheck
         ExpectedRaw = $expectedRaw
-        Deferred = -not $Closure -and (Test-BoundaryClosure $rawPath)
+        ProofCovered = (Test-ProofCovered $rawPath)
+        Deferred = (Test-ProofCovered $rawPath) -and -not $Closure
     }
 })
 
@@ -269,7 +256,9 @@ if ($List) {
     foreach ($pair in $pairs) {
         '{0}{1,-9} {2} <=> {3}{4}' -f $machinePrefix, (Get-Tier $pair.Check.FullName),
             $pair.Check.Name, $pair.Raw.Name,
-            $(if ($pair.Deferred) { ' (closure deferred)' } else { '' })
+            $(if ($pair.Deferred) {
+                  if ($pair.ProofCovered) { ' (closure proof-covered)' } else { ' (closure deferred)' }
+              } else { '' })
     }
     "${machinePrefix}listed: $($pairs.Count) of $($allPairs.Count) pairs (shard $Shard of $ShardCount)"
     exit 0
@@ -286,6 +275,7 @@ $assignedPairs = @($pairs | ForEach-Object {
         boundaryClosure = (Test-BoundaryClosure $_.Raw.FullName)
         expectedCheck = $_.ExpectedCheck
         expectedRaw = $_.ExpectedRaw
+        proofCovered = $_.ProofCovered
     }
 })
 
@@ -334,7 +324,7 @@ foreach ($pair in $pairs) {
     Invoke-TlcWithProgress 'reduced' $checkSpec $pair.Check.FullName $checkOut $pairNumber $pairs.Count | Out-Null
     $checkActual = Get-Outcome $checkOut
     if ($pair.Deferred) {
-        $rawActual = 'deferred'
+        $rawActual = if ($pair.ProofCovered) { 'proof-covered' } else { 'deferred' }
         $deferred++
         $matched = $pair.ExpectedCheck -eq $pair.ExpectedRaw -and $checkActual -eq $pair.ExpectedCheck
     } else {
@@ -371,7 +361,7 @@ foreach ($pair in $pairs) {
 
 Write-ShardResult $(if ($mismatched -gt 0 -or $notRun -gt 0) { 'failed' } else { 'passed' })
 "${machinePrefix}result: $resultPath"
-"${machinePrefix}checked: $ran, mismatched: $mismatched, unreduced closure deferred: $deferred"
+"${machinePrefix}checked: $ran, mismatched: $mismatched, unreduced closure proof-covered: $deferred"
 if ($notRun -gt 0) { "${machinePrefix}stopped at the first mismatch: $notRun pair(s) not run" }
 if ($mismatched -gt 0) { exit 1 }
 exit 0

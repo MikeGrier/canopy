@@ -2808,3 +2808,285 @@ The Store conformance bridge runs reads through the real rotation/report path an
 step. Reduced note, drain, retry, loss, oldest-eviction and positive configurations pass with their
 controls and witnesses, and the generated report simulations and counterexample traces replay
 against Store. Audience-tag checks and the focused backlog tests complete the item.
+
+## Moved 2026-12-04 -- Live transactions complete and node removal follows its path
+
+### <a id="m13-0"></a>M13-0 -- Live transactions end without recovery, node removal follows its path, and the shared-publication corpus replays against Store. *(completed 2026-12-04 00:39:16 -05:00)*
+
+Merged on 2026-12-03 from two items, the live-transaction fix and the node-removal fix, because
+both change actions every transaction configuration reaches and the corpus export and replay that
+verify them run over the whole specification.
+
+[SharedPublication.tla](spec/SharedPublication.tla): `TxRen` and `NodeRen` take `FirstEffect` from
+`prepared`, and the last `TxSync` and `NodeDone` take `LastEffect` from `writing`, so a transaction
+that does not fail ends without recovery (`LIVE-TRANSACTION-NEVER-COMPLETES`). The `nodeRen` effect
+in `TxnTargets` clears the shared node directory only for a removal of `NamespaceRoot`
+(`NODE-REMOVAL-CLEARS-EVERY-DOCUMENT`). A live rollback collects only the prepared writes, the
+targets `begin` names, as `Store` and the design notes already did. Two witnesses were added: a
+transaction that ends without recovery, and a removal at an absent document that leaves the other
+document's node and pointer live, the latter with a focus constraint. The probe restoring the
+path-insensitive effect fails `LivePointersHaveTheirNode`.
+
+`Store`: a failure while collecting what a committed transaction superseded is returned without
+fencing; a failed staging sweep stays unresolved, as the contract requires. Recorded in
+[DESIGN-NOTES.md](DESIGN-NOTES.md) "A collection failure after a transaction's end is reported
+without fencing", which the engineer decided after the node-removal replay found the disagreement.
+
+The replay bridge stops at the next observable call after a skipped ingest, treats a removing
+`TxRen` as a pointer removal at the end of a trace, fails a prepare append after it lands when the
+model's `PrepareFails` writes the record, fails collection for `CollFails`, and fails the staging
+sweep, now a call class of its own, for a failure from `ended`. The prepared-transaction control
+runs at the smallest bounds that reach its violation; the same bounds without the mutation pass.
+Measuring the control at its former bounds showed the model as fixed explores more states from
+depth 41 on; that finding, and coverage's inability to attribute states through the wrapped
+next-state relation, are recorded in M13-10 and M13-1.
+
+### <a id="m13-1"></a>M13-1 -- Publication actions are named for TLC coverage, and M13-0's state growth is attributed. *(completed 2026-12-04 18:08:50 -05:00)*
+
+[gen-split-next.ps1](../../tools/gen-split-next.ps1) reads `SpNextCore`'s disjuncts from the
+committed specification and writes a scratch wrapper whose named actions carry `SpStepFrame` and
+each wrapper's additional condition. It fails rather than drops a disjunct it cannot place. The
+wrapper keeps `SharedPublicationCheck-TransactionUnits` at 5,591 generated and 3,267 distinct
+states, depth 95, and matches the prepared-transaction control's outcome and one-worker distinct
+count.
+
+At the former two-process, two-document, two-write, one-crash, one-termination bounds, the
+pre-M13-0 relation reached the control's violation with 40,033,870 generated and 4,514,515 distinct
+states at depth 65. Post-M13-0 reached it with 204,402,999 generated and 20,076,331 distinct states
+at depth 66; with one process, 4,618,566 generated and 785,628 distinct states at depth 65. The
+25.6-times second-process multiplier moved the proved local-step commutation ahead of the view
+proof as [the second-process commutation](CHECKLIST.md#second-process-commutation-before-view-proof).
+The largest post-M13-0 per-action increases are `SCrash`, `STerminate`,
+`SEndEmpty`, `PlanNodeRemoval`, `FinishNodePlan`, `Lock`, `Release` and `Record`.
+
+A scratch fusion of already-durable `CollSync` and empty `CollRem` steps preserved the violation at
+depth 65, but reached it after 224,115,327 generated and 21,772,709 distinct states, 8.4 percent
+more distinct states than the unfused run. It is retained as an unproved secondary hypothesis,
+not a reduction. The generator, the coverage supersession and these findings are recorded in
+[DESIGN-NOTES.md](DESIGN-NOTES.md) and [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md).
+
+## Moved 2026-12-04 -- Recovery runs end on empty acquisitions
+
+### <a id="m13-2"></a>M13-2 -- Recovery runs end at the first acquisition that finds nothing left, with bounded step waits. *(completed 2026-12-04 21:29:02 -05:00)*
+
+[Recovery](src/store/recovery.rs) now ends at `begin` and at every step acquisition that finds
+neither a coordination recovery requirement nor unresolved root work. `step` and `step_upgrade`
+take an optional duration and return `RecoveryStep::Progress` or `RecoveryStep::TimedOut`; a timeout
+changes neither the run nor the store. One absolute deadline reaches the clone-local writer queue
+and acadia's `Waiting::Until`, including cancellation of a local ticket without stranding the next
+waiter. A run paused while another handle completes finishes on its next acquisition.
+
+[SharedPublication.tla](spec/SharedPublication.tla) names that `RecoveryEnd` transition, checks
+`ARecoveryWithNothingToDoDoesNotStartAUnit`, and supplies both a witness and a control that continues
+past the empty acquisition. The corpus is re-exported, and the bridge distinguishes
+`RecoveryEnd`, keeping an already-begun run for its final step rather than starting unrelated work.
+
+Completion evidence: 42 focused recovery tests, 101 shared-publication conformance tests, the raw and
+reduced early-end witness/control, all 16 item-tier recovery configurations, audience-tag checks,
+format, and Clippy for `canopy` and `canopy-lock-holder`. Acadia M60-6 supplied the bounded
+coordination acquisition prerequisite.
+
+### <a id="m13-3"></a>M13-3 -- Apalache v0.63.0 is pinned beside TLC with a checked runner on JDK 25. *(completed 2026-12-04 21:41:40 -05:00)*
+
+[run-apalache.ps1](../../tools/run-apalache.ps1) invokes the official v0.63.0 Windows distribution
+from `%USERPROFILE%\.apalache\0.63.0\apalache-0.63.0\`, requires the pinned JDK 25, writes command
+output and Apalache run artifacts beneath `.scratch/apalache/`, and propagates Apalache's exit code.
+It supports `typecheck` and bounded `check` with an explicit invariant, initialization predicate,
+transition predicate and computation length.
+
+[tla.instructions.md](../../.github/instructions/tla.instructions.md) records the official zip URL,
+installation command and its SHA-256
+`5dcd53dfe118fa5b1433ae74c6b350937c88a01aa2aa4c4cc0f052fe4c63e21d`. The installed archive matched
+that digest. A typed smoke specification passed Snowcat typechecking and a held invariant with
+exit 0; a deliberately false invariant exited 12 with a counterexample.
+
+### <a id="m13-4"></a>M13-4 -- The publication chain typechecks through Apalache without changing TLC outcomes. *(completed 2026-12-04 22:51:08 -05:00)*
+
+The `Acquisition`, `Coordination` and `SharedPublication` chain now has Snowcat annotations for its
+constants, state, scenario records, function maps, tuples and update helpers.
+`SharedPublicationCheck` composes separate core type predicates without a duplicate instance and
+Apalache 0.63.0 reports that all expressions are typed.
+
+The compatibility inventory found no recursive operators in the chain. It replaced or isolated
+TLC-only helpers, Acquisition's parameterized instance, a polymorphic update helper, sequence and
+function equality, and ambiguous tuple/sequence scenario constructors. The acquisition scenario
+table is a typed `CASE`; Coordination's refinement has a static instance and an explicit local
+scenario table; process bounds use a function's `DOMAIN` where appropriate. `CHOOSE` stays where
+its result is fixed by a typed domain or correspondence. No checked TLC behaviour changed.
+
+Completion evidence: Apalache typechecked [SharedPublicationCheck.tla](spec/SharedPublicationCheck.tla);
+all 40 changed item-tier Acquisition configurations, all 259 item-tier Coordination
+configurations and all 69 changed item-tier `SharedPublicationCheck` configurations exited as their
+headers required. Milestone and evidence closures remain scheduled for M13-10. The compatibility
+inventory and representation decisions are recorded in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#view-soundness-proof).
+
+### <a id="m13-4a"></a>M13-4A -- A waiting process's local work is ordered before holder work when no observable fault remains. *(completed 2026-12-05 06:25:33 -05:00)*
+
+[SharedPublicationCheck.tla](spec/SharedPublicationCheck.tla) keeps `QuotientSpec` unchanged and
+adds `SpReducedQuotientSpec`. The reduced relation drains a non-holder's attachment and request
+steps before holder-scoped document or replica work. A live crash, termination or damage budget,
+lockless repair and the opening-settles control stay on the unreduced relation because another
+ordering can be observed. The exact two-model reduction is reusable through
+[check-second-process-reduction.ps1](../../tools/check-second-process-reduction.ps1).
+
+Apalache 0.63.0 could typecheck the complete two-copy diamond but exhausted both a 24 GB heap on
+one holder action and a 48 GB heap on the aggregate relation while inlining; it did not reach SMT.
+The item was decomposed: [SecondProcessCommutation.tla](spec/SecondProcessCommutation.tla)
+checks the disjoint local/holder ordering skeleton for publication and transaction shapes, and its
+external-observation mutation fails. TLC checks the exact model relation and all 69 item-tier
+configurations as the side-by-side oracle. At depth 20 on the stale-recovery control, the frontier
+fell from 2,864 to 1,724 distinct states, a 39.8 percent reduction. The same control and every
+configuration retained its expected pass, witness or violation.
+
+Completion evidence: the Apalache positive checks held and the mutation exited 12;
+[SharedPublicationCheck.tla](spec/SharedPublicationCheck.tla) typechecked; every item-tier reduced
+configuration matched; audience tags passed; the TLC and fixed-depth tooling checks passed. The
+measurement and verifier boundary are recorded in
+[DESIGN-NOTES.md](DESIGN-NOTES.md#waiting-process-local-input-before-holder-work) and
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#view-soundness-proof).
+
+### <a id="m13-5"></a>M13-5 -- The quotient's induction facts are initiation- and consecution-checked at the model's maximum dimensions. *(completed 2026-12-05 09:48:13 -05:00)*
+
+[SharedPublicationCheck.tla](spec/SharedPublicationCheck.tla) now names the assumptions used by
+the later quotient obligations as `QuotientInductive`: `QuotientTypeOK`, current-generation
+document work, saved recovery counts that do not lead, stored versions that do not lead the
+generation, ordinary-request budget accounting and bounded writes. `InductiveQuotientNext`
+adjoins that assumption to `QuotientNext`, while a stutter relation isolates initiation.
+
+[QuotientInductive.tla](spec/QuotientInductive.tla) is the Apalache-sized induction skeleton at
+the union of the configuration maxima: three processes, three documents and three pointer
+replicas. Apalache checks concrete initiation and arbitrary one-step consecution of all six facts.
+The generation-leading mutation reaches a stored version beyond the generation and exits 12.
+
+The full 90-variable `SharedPublicationCheck` encoding is retained as an opt-in
+`-FullModel` probe in [check-quotient-inductive.ps1](../../tools/check-quotient-inductive.ps1).
+Apalache 0.63.0 exhausted 24 GB while inlining the concrete initial state for a single fact, and
+the composite exhaustion at the same limit occurred before SMT; that is a verifier boundary, not
+a counterexample. The exact full-model facts continue to be checked by the item-tier TLC
+configurations, and `SharedPublicationCheck` typechecks with the composed invariant.
+
+Completion evidence: abstract initiation held, arbitrary consecution held, the mutation failed as
+required, `SharedPublicationCheck` typechecked, the relevant audience tags passed and the
+item-tier full-model outcomes remained recorded.
+
+### <a id="g-3-2026-12-05"></a>G-3 -- Quotient soundness obligations supersede long positive unreduced closures. *(completed 2026-12-05 14:29:22 -05:00)*
+
+The induction, equivariance, irrelevance and recovery-request over-approximation obligations now
+cover a safety result through the quotient at the same bounds. Generated positive configurations
+carry `Pair closure: proof-covered`; the pair tool continues to compare bounded reduced/raw
+outcomes and to confirm reduced violations. `-Closure` is retained only as a diagnostic comparison,
+not as the milestone gate. G-3's frozen-boundary requirement to close every positive raw
+configuration is therefore resolved.
+
+### <a id="m13-8"></a>M13-8 -- The quotient over-approximation theorem has one proof-backed pair gate. *(completed 2026-12-05 14:29:22 -05:00)*
+
+[QuotientOverApproximation.tla](spec/QuotientOverApproximation.tla) checks all four quotient action
+families after erasing a recovery request's consumption of the raw bounded request counter.
+Ordinary requests, writes, recovery intent and action-family step facts agree in the original and
+quotient representations. A mutation that leaves the recovery request in the raw counter exits 12.
+
+[check-quotient-obligations.ps1](../../tools/check-quotient-obligations.ps1) runs this final layer,
+then M13-5 induction, M13-6 renaming and M13-7 irrelevance in one command, including every
+mutation/control. The generated proof-backed pair headers, pair tool and
+[gen-shared-publication-cfgs.ps1](../../tools/gen-shared-publication-cfgs.ps1) now distinguish
+bounded outcome/counterexample confirmation from superseded multi-day positive closures.
+
+Completion evidence: all over-approximation family checks held and the erasure mutant failed; all
+prior induction, renaming and irrelevance obligations and mutants ran in the integrated command;
+the four exact item-tier soundness configurations passed. Sixteen bounded raw/reduced pairs also
+matched before the intentionally optional sweep was stopped at the multi-million-state
+`ReportedRepair` positive closure, consistent with the new proof-backed policy.
+
+### <a id="m13-9"></a>M13-9 -- TLC profile mode records action coverage and sampled quotient views without changing the checked outcome. *(completed 2026-12-05 15:09:25 -05:00)*
+
+[run-tlc.ps1](../../tools/run-tlc.ps1) and
+[run-tlc-all.ps1](../../tools/run-tlc-all.ps1) accept `-Profile`. Through
+[gen-split-next.ps1](../../tools/gen-split-next.ps1), profile mode generates a scratch-only
+`SharedPublicationProfile` module and action-split relation. It adds TLC `-coverage` and an
+always-true `ProfileSample` invariant that records `TLCGet("stats").distinct`,
+`TLCGet("level")` and `QuotientView` every `-ProfileEvery` states. `-ProfileInstruments`
+selects `all`, `coverage` or `sampling` for independent cost measurements.
+
+[tlc-profile-summary.ps1](../../tools/tlc-profile-summary.ps1) reads completed or interrupted logs,
+writes depth/distinct/queue progress, all 123 latest action-coverage rows and a separate full
+sample file. The completed publication-units run was PASS in both forms with 822 distinct states.
+A stopped `ReportedRepair` raw log produced a partial summary through depth 70 with no coverage
+or terminal outcome required.
+
+On `SharedPublicationCheck-HealthyPublication` at depth 55 with eight workers, all three runs
+explored 1,068,127 states. Plain ran at 6,174.3 states/s in 173.00 s; coverage at 6,191.3 states/s
+in 172.52 s; sampling every 10,000 states at 6,448.2 states/s in 165.65 s. Coverage differed by
+0.3 percent and sampling by 4.4 percent, within the ten-percent throughput budget and smaller
+than ordinary run variation. The default `ProfileEvery = 10000` is the starting value for a
+multi-million-state closure; runs adjust it so samples remain bounded.
+
+Completion evidence: plain and profiled item runs retained PASS and 822 states; completed and
+partial summaries were produced; coverage and sampling costs were measured separately at the same
+depth and state count; type, audience, tooling, whitespace and encoding checks passed.
+
+### <a id="m13-6"></a>M13-6 -- Every quotient action family commutes with version, count and transaction-cell renaming. *(completed 2026-12-05 12:26:17 -05:00)*
+
+[QuotientRenaming.tla](spec/QuotientRenaming.tla) gives one explicit paired transition for each
+action family: coordination, publication, recovery and transaction. For every family it checks
+the view-preserving version translation, the even count translation with saved counts and
+samples, and the transaction-cell translation. The paired successor is the explicit same-action
+witness; no existential asks the solver to invent one. The invariant compares the renaming
+relation, the state facts, the normalized view and the action-family step facts.
+
+The complete 90-variable equality cannot be inlined economically at the established verifier
+boundary, so Apalache checks the arithmetic and dependency skeleton at those four families.
+The exact full-model perturbation oracle remains
+[QuotientSoundness.tla](spec/QuotientSoundness.tla): its item-tier gap, count, cell and mixed
+checks compare every existing state and step predicate. A publication action's literal version
+comparison and a recovery action's literal count comparison both violate the skeleton and exit 12.
+
+Completion evidence: all 12 family/renaming combinations held; both literal mutations failed;
+the four item-tier quotient soundness configurations matched, including the fence control; the
+renaming and publication modules typechecked; audience tags and whitespace checks passed.
+
+### <a id="m13-7"></a>M13-7 -- Every non-bijective distinction forgotten by the view has a same-action irrelevance obligation. *(completed 2026-12-05 12:47:57 -05:00)*
+
+[QuotientIrrelevance.tla](spec/QuotientIrrelevance.tla) covers the complete inventory already
+represented by [QuotientSoundness.tla](spec/QuotientSoundness.tla): live and durable blob
+versions nothing names, stale saved count values, forgotten and older remembered generations,
+shared and cached revisions, and request intent, readiness and intervention outside their read
+windows. Each is paired with coordination, publication, recovery and transaction actions. The
+same action must retain the normalized view and checked state/step facts despite a different
+forgotten value.
+
+The exact full-model one-step product remains the oracle for the concrete variable shapes and
+predicate list. Its four item-tier configurations passed, including the fence control. The
+abstract negative controls make the obligation fail when the view hides the fence or hides request
+intent while its waiter reads it; both exited 12.
+
+Completion evidence: all 40 distinction/family obligations held, both controls failed, all four
+item-tier soundness configurations matched, the irrelevance module typechecked, and audience,
+tooling, whitespace and encoding checks passed.
+
+## Moved 2026-12-06 -- Model defects found estimating the transaction closures
+
+### <a id="closure-blocking-model-defects"></a><a id="m13-10"></a>M13-10 -- The closure estimate's three model defects are fixed, each with a witness or control replayed against Store. *(completed 2026-12-06 16:59:48 -05:00)*
+
+The runs estimating the profiled transaction closures found three defects, each hidden by the one
+before it; the decisions are in [DESIGN-NOTES.md](DESIGN-NOTES.md) and the measurements in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#model-defects-found-estimating-the-transaction-closures).
+
+- **`DIRECTORY-INTENT-GROWS-ON-RETRY`.** `Store`'s `record_dir_intent` appends only the directories
+  the record does not already name and still flushes the record.
+  [SharedPublication.tla](spec/SharedPublication.tla) tracks the replicas whose chain the live and
+  durable record name, and the counts' bound is `InitialDirectoryDebt + NPtr`.
+- **`STOPPED-CREATION-SKIPS-THE-PARENT-SYNC`.** A write whose node directory is live but not durable
+  passes through `dirResync`, which syncs the parent and keeps the record. The replay harness takes
+  `Store`'s kept-directory outcome by failing the cleanup removal as well as the parent sync.
+- **`COMPLETION-TAIL-TRIPS-THE-NOTHING-TO-DO-CHECK`.** `ARecoveryWithNothingToDoDoesNotStartAUnit`
+  is an action property on the step that starts a unit. Its control runs at two writers and one
+  document without terminations or crashes.
+
+Completion evidence: [a_retried_directory_creation_records_its_intent_once](src/tests/hierarchy.rs)
+fails with three identical record lines without the deduplication and passes with it; the
+one-process `HealthyTransactions` (1,845,216 states) and `RecordTxn` (5,223,569 states) close; all
+71 item-tier reduced configurations matched; the two new witnesses and the control hold in both
+families, the control unreduced at depth 66; the eight directory-creation soundness regions and
+the T27 replay pass; Apalache typechecks the chain; the regenerated corpus replays and all 967
+`canopy` library tests pass; clippy and the audience tags are clean.

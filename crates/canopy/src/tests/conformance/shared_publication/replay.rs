@@ -28,7 +28,7 @@ fn checkpoint(action: &Action, implementation: Implementation) -> Option<Class> 
         "DirectoryIntentTorn" => return Some(Class::DirectoryIntentAppend),
         "DirectoryIntentSync" => return Some(Class::DirectoryClearSync),
         "DirectoryCreate" => return Some(Class::DirectoryCreate),
-        "DirectoryRename" | "DirectorySync" | "NodeSync" => {
+        "DirectoryRename" | "DirectoryResync" | "DirectorySync" | "NodeSync" => {
             return Some(Class::DirectorySync);
         }
         "NodeRen" => return Some(Class::NodeRemove(action.replica.saturating_sub(1))),
@@ -126,6 +126,7 @@ fn phase_checkpoint(phase: &str, replica: usize, implementation: Implementation)
         "rbCollSync" => "RbCollSync",
         "rbCollRem" => "RbCollRem",
         "rbCollFsync" => "RbCollFsync",
+        "staged" => "Prepare",
         "ptrRepairRead" => "PointerRepairRead",
         "ptrRepairRen" => "PointerRepairRename",
         "ptrRepairSync" => "PointerRepairSync",
@@ -140,6 +141,7 @@ fn phase_checkpoint(phase: &str, replica: usize, implementation: Implementation)
         "dirAppendSync" => "DirectoryIntentSync",
         "dirCreate" => "DirectoryCreate",
         "dirRename" => "DirectoryRename",
+        "dirResync" => "DirectoryResync",
         "nodeRen" => "NodeRen",
         "nodeSync" => "NodeSync",
         "nodeDone" => "End",
@@ -370,6 +372,16 @@ impl<'trace> Replay<'trace> {
                 "Release" | "ProcessEnds" => break,
                 "RecoveryBegin" => return Command::BeginRecovery,
                 "RecoveryStep" => return Command::RecoveryUnit,
+                "RecoveryEnd" => {
+                    let phase = self.trace.states[offset]["runPhase"][actor - 1]
+                        .as_str()
+                        .expect("run phase is a string");
+                    return if phase == "none" {
+                        Command::BeginRecovery
+                    } else {
+                        Command::RecoveryUnit
+                    };
+                }
                 "RecStart" => return Command::Recover,
                 "Record" => {
                     version = self.trace.states[offset + 1]["mygen"][actor - 1]
@@ -439,13 +451,7 @@ impl<'trace> Replay<'trace> {
                 _ => {}
             }
         }
-        if rejected || empty && !ingested {
-            Command::Empty
-        } else if scrub_list {
-            Command::ScrubList
-        } else if let Some(document) = scrub_visit {
-            Command::ScrubVisit { document }
-        } else if repair_reported {
+        if repair_reported {
             Command::RepairReported
         } else if let Some((blob, document)) = repair {
             if blob {
@@ -453,6 +459,12 @@ impl<'trace> Replay<'trace> {
             } else {
                 Command::RepairPointer { document }
             }
+        } else if scrub_list {
+            Command::ScrubList
+        } else if let Some(document) = scrub_visit {
+            Command::ScrubVisit { document }
+        } else if rejected || empty && !ingested {
+            Command::Empty
         } else if picked || logged {
             Command::BracketedWrite {
                 swaps,
@@ -485,6 +497,9 @@ impl<'trace> Replay<'trace> {
                 break;
             }
             frontier = position + 1;
+            if action.name == "SkipIng" {
+                return Some(self.after_skipped_ingest_checkpoint(&self.trace.states[position]));
+            }
             if let Some(class) = self.failure_checkpoint(position) {
                 return Some(class);
             }
@@ -520,12 +535,41 @@ impl<'trace> Replay<'trace> {
             "recSwap1" => Some(Class::Document(Document::PtrRename(0))),
             _ => None,
         };
-        phase_checkpoint(
-            state["wph"].as_str().unwrap_or_default(),
-            replica,
-            self.implementation,
-        )
+        let work = state["wph"].as_str().unwrap_or_default();
+        if work == "skipIng" {
+            return Some(self.after_skipped_ingest_checkpoint(state));
+        }
+        let position = state["txnDoc"].as_u64().unwrap_or_default() as usize;
+        let removed = state["prep"]
+            .as_array()
+            .and_then(|swaps| swaps.get(position.saturating_sub(1)))
+            .and_then(|swap| swap.get("effect"))
+            .and_then(|effect| effect.as_str())
+            == Some("remove");
+        if work == "txRen" && removed {
+            Some(Class::Document(Document::PtrRemove(replica - 1)))
+        } else {
+            phase_checkpoint(work, replica, self.implementation)
+        }
         .or(next)
+    }
+
+    fn after_skipped_ingest_checkpoint(
+        &self,
+        state: &serde_json::Map<String, serde_json::Value>,
+    ) -> Class {
+        let next_position = state["txnDoc"].as_u64().unwrap_or_default() as usize;
+        if state["prep"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .skip(next_position)
+            .any(|swap| swap["effect"] == "write")
+        {
+            Class::Document(Document::BlobRename(0))
+        } else {
+            Class::Document(Document::LogAppend)
+        }
     }
 
     fn failure_checkpoint(&self, index: usize) -> Option<Class> {
@@ -550,6 +594,7 @@ impl<'trace> Replay<'trace> {
                 | "PrepareFails"
                 | "RollbackStart"
                 | "RollbackCollectionFails"
+                | "CollFails"
                 | "ScrubFails"
                 | "OpenFails"
                 | "CloseFails"
@@ -572,6 +617,13 @@ impl<'trace> Replay<'trace> {
                 || state["pc"][actor - 1] == "recReset" && state["log"] == "empty")
         {
             return Some(Class::Contract(Contract::Count));
+        }
+        // From `ended` the step that fails is the staging sweep; collection follows it.
+        if action.name == "FailUnresolved"
+            && let Some(actor) = action.actor
+            && state["pc"][actor - 1] == "ended"
+        {
+            return Some(Class::Document(Document::StagingSweep));
         }
         if let Some(class) = phase_checkpoint(
             state["wph"].as_str().unwrap_or_default(),
@@ -691,7 +743,26 @@ impl<'trace> Replay<'trace> {
                     process.step(Some(class), false)?;
                     self.check_before(index)?;
                 }
-                process.step(self.next_stop(index, actor), true)?;
+                let next = self.next_stop(index, actor);
+                let landed = action.name == "PrepareFails"
+                    && self.trace.states[index]["log"] != "prepared"
+                    && self.trace.states[index + 1]["log"] == "prepared";
+                // A stop between a directory's creation and its parent sync keeps the directory:
+                // the model's other outcome, the directory removed, is a stop before the creation.
+                // Store keeps it only when its removal fails as well.
+                let kept_directory = (self.trace.states[index]["wph"] == "dirRename")
+                    .then(|| self.trace.states[index]["wix"].as_u64())
+                    .flatten()
+                    .and_then(|replica| usize::try_from(replica).ok())
+                    .map(|replica| Class::NodeRemove(replica - 1));
+                if landed {
+                    process.step_failing_after(next)?;
+                } else if let Some(removal) = kept_directory {
+                    process.step(Some(removal), true)?;
+                    process.step(next, true)?;
+                } else {
+                    process.step(next, true)?;
+                }
             }
             _ => {
                 let changed = projection::model(&self.world, &self.trace.states[index])

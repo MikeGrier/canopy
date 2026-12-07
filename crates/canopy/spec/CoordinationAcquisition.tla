@@ -55,9 +55,40 @@ AcqLockHolder ==
 
 AcqUpgrades == IF UpSteps > 0 THEN upgrades ELSE 0
 
-Acq(scenario) ==
+\* @type: () => (Str -> Seq(Str));
+AcqScenarios ==
+    [name \in {"Writers2", "Writers3", "UnsafeAndReader", "SafeAndReader",
+               "SafeAndWriter", "UnsafeAndTwoReaders", "UnsafeWriterReader",
+               "ReaderAndWriter", "UnsafeAndWriter", "TwoSafe", "SafeWriterReader",
+               "SafeUnsafeWriter", "TwoSafeWriter", "SafeWriterWriter",
+               "TwoSafeAndReader", "SafeUnsafeReader"} |->
+        CASE name = "Writers2" -> <<"writer", "writer">>
+          [] name = "Writers3" -> <<"writer", "writer", "writer">>
+          [] name = "UnsafeAndReader" -> <<"unsafeUpgrader", "reader">>
+          [] name = "SafeAndReader" -> <<"safeUpgrader", "reader">>
+          [] name = "SafeAndWriter" -> <<"safeUpgrader", "writer">>
+          [] name = "UnsafeAndTwoReaders" -> <<"unsafeUpgrader", "reader", "reader">>
+          [] name = "UnsafeWriterReader" -> <<"unsafeUpgrader", "writer", "reader">>
+          [] name = "ReaderAndWriter" -> <<"reader", "writer">>
+          [] name = "UnsafeAndWriter" -> <<"unsafeUpgrader", "writer">>
+          [] name = "TwoSafe" -> <<"safeUpgrader", "safeUpgrader">>
+          [] name = "SafeWriterReader" -> <<"safeUpgrader", "writer", "reader">>
+          [] name = "SafeUnsafeWriter" ->
+                <<"safeUpgrader", "unsafeUpgrader", "writer">>
+          [] name = "TwoSafeWriter" -> <<"safeUpgrader", "safeUpgrader", "writer">>
+          [] name = "SafeWriterWriter" -> <<"safeUpgrader", "writer", "writer">>
+          [] name = "TwoSafeAndReader" ->
+                <<"safeUpgrader", "safeUpgrader", "reader">>
+          [] OTHER -> <<"safeUpgrader", "unsafeUpgrader", "reader">>]
+
+AcqScenario ==
+    CHOOSE s \in DOMAIN AcqScenarios :
+        /\ Cardinality(DOMAIN AcqRoles) = Len(AcqScenarios[s])
+        /\ \A p \in DOMAIN AcqRoles : AcqScenarios[s][p] = AcqRoles[p]
+
+Acq ==
     INSTANCE Acquisition WITH
-        Scenario <- scenario,
+        Scenario <- AcqScenario,
         MaxUpgrades <- MaxUpgrades,
         ExclusiveFirst <- FALSE,
         CountUpgrades <- UpSteps > 0,
@@ -69,19 +100,14 @@ Acq(scenario) ==
         lockHolder <- AcqLockHolder,
         upgrades <- AcqUpgrades
 
-\* The acquisition model's scenario with these roles. The table does not depend on the
-\* scenario an instance is given, so any of its names serves to read it.
-AcqScenarios == Acq("Writers2")!Scenarios
-AcqScenario == CHOOSE s \in DOMAIN AcqScenarios : AcqScenarios[s] = AcqRoles
-
 \* Audience: internal.
 \* Every behaviour of the coordination model is one of the acquisition model's under the
 \* mapping, so writer exclusion, the gate and the tiers are taken and released as that
 \* model takes and releases them, and its results about who is served hold here as long
-\* as every hold here ends. It is Acq(AcqScenario)!Spec written out, so that TLC names
+\* as every hold here ends. It is Acq!Spec written out, so that TLC names
 \* a violation by a line of this definition.
 AcquisitionRefined ==
-    /\ Acq(AcqScenario)!Init
-    /\ [][Acq(AcqScenario)!Next]_<<AcqAtt, AcqPc, AcqLockHolder, AcqUpgrades>>
+    /\ Acq!Init
+    /\ [][Acq!Next]_<<AcqAtt, AcqPc, AcqLockHolder, AcqUpgrades>>
 
 =============================================================================

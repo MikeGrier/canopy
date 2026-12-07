@@ -64,9 +64,17 @@ fn recover(store: &Store) {
             break;
         }
         if run.progress().phase() == RecoveryPhase::UpgradeBody {
-            run.step_upgrade(write_unit).unwrap().agent_stamp.unwrap();
+            run.step_upgrade(None, write_unit)
+                .unwrap()
+                .expect_progress()
+                .agent_stamp
+                .unwrap();
         } else {
-            run.step().unwrap().agent_stamp.unwrap();
+            run.step(None)
+                .unwrap()
+                .expect_progress()
+                .agent_stamp
+                .unwrap();
         }
     }
     assert!(run.progress().finished());
@@ -207,9 +215,13 @@ fn a_failure_after_transaction_prepare_is_settled_before_the_unit_is_replayed() 
     let (resumer, _) = Store::open(vfs, store.root.clone(), options(2, "resume")).unwrap();
     let mut run = resumer.recovery().unwrap();
     while run.progress().phase() != RecoveryPhase::UpgradeBody {
-        run.step().unwrap().agent_stamp.unwrap();
+        run.step(None)
+            .unwrap()
+            .expect_progress()
+            .agent_stamp
+            .unwrap();
     }
-    run.step_upgrade(|unit| {
+    run.step_upgrade(None, |unit| {
         assert!(matches!(
             unit.read_document(
                 NodePath::parse("docs").unwrap(),
@@ -220,10 +232,15 @@ fn a_failure_after_transaction_prepare_is_settled_before_the_unit_is_replayed() 
         write_unit(unit)
     })
     .unwrap()
+    .expect_progress()
     .agent_stamp
     .unwrap();
     while !run.progress().finished() {
-        run.step().unwrap().agent_stamp.unwrap();
+        run.step(None)
+            .unwrap()
+            .expect_progress()
+            .agent_stamp
+            .unwrap();
     }
     assert!(!resumer.recovery_required().unwrap());
 }
@@ -349,7 +366,11 @@ fn an_intent_that_survives_schema_publication_is_cleared_without_replaying_units
     let mut run = resumer.recovery().unwrap();
     while !run.progress().finished() {
         assert_ne!(run.progress().phase(), RecoveryPhase::UpgradeBody);
-        run.step().unwrap().agent_stamp.unwrap();
+        run.step(None)
+            .unwrap()
+            .expect_progress()
+            .agent_stamp
+            .unwrap();
     }
     assert!(Intent::read(&resumer).unwrap().is_none());
 }
@@ -418,7 +439,11 @@ fn another_recovery_reloads_the_durable_cursor_between_units() {
             if run.progress().phase() == RecoveryPhase::UpgradeBody {
                 let known = run.progress().known();
                 let pending = Intent::read(&first).unwrap().is_some();
-                run.step_upgrade(write_unit).unwrap().agent_stamp.unwrap();
+                run.step_upgrade(None, write_unit)
+                    .unwrap()
+                    .expect_progress()
+                    .agent_stamp
+                    .unwrap();
                 if pending {
                     assert!(
                         run.progress().known() <= known,
@@ -426,7 +451,11 @@ fn another_recovery_reloads_the_durable_cursor_between_units() {
                     );
                 }
             } else {
-                run.step().unwrap().agent_stamp.unwrap();
+                run.step(None)
+                    .unwrap()
+                    .expect_progress()
+                    .agent_stamp
+                    .unwrap();
             }
         }
         if left.progress().finished() && right.progress().finished() {

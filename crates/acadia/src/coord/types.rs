@@ -5,6 +5,7 @@
 
 use std::borrow::Cow;
 use std::fmt;
+use std::time::Instant;
 
 /// Which implementation coordinates a root.
 ///
@@ -143,6 +144,9 @@ pub enum Waiting {
     /// Wait until granted. The wait cannot be bounded or cancelled, and no order among waiters
     /// is promised.
     Wait,
+    /// Wait until granted or the absolute deadline is passed. A wait that runs out returns
+    /// [`CoordError::TimedOut`](super::CoordError::TimedOut), with nothing held.
+    Until(Instant),
     /// Fail at once with [`CoordError::WouldWait`](super::CoordError::WouldWait) instead of
     /// waiting, changing nothing.
     Never,

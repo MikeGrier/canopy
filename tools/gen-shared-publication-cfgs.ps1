@@ -42,16 +42,16 @@ $milestoneTier = @('SharedPublication-ThreeDocs', 'SharedPublication-ThreeReques
     'SharedPublication-UnitMultiWriterResolve', 'SharedPublication-UnitMultiWriterTransaction',
     'SharedPublication-NamespaceTransactions', 'SharedPublication-Repair',
     'SharedPublication-ReportedRepairOverflow',
-    'SharedPublication-Control-NoGuard', 'SharedPublication-Control-PreparedTransactionRolledBack',
+    'SharedPublication-Control-NoGuard',
     'SharedPublication-Control-RecoveryLeavesTheDocumentsRecord',
     'SharedPublication-Control-RecoveryLeavesTheDocumentsResolve',
     'SharedPublication-Control-RecoverySkipsADocument',
     'SharedPublication-Witness-ARecoveryAppliesTheSecondTransactionSwap',
     'SharedPublication-Witness-RecoveryRollsForwardBothKindsOfWrite')
 
-# Positive configurations whose unreduced closure waits for a frozen boundary
-# (DESIGN-NOTES "Unreduced closures wait for a frozen boundary").
-$boundaryClosure = @('SharedPublication-HealthyPublication', 'SharedPublication-HealthyTransactions',
+# Positive configurations whose unreduced closure is superseded by the quotient proof.
+# The pair gate still checks bounded outcomes and confirms reduced counterexamples.
+$proofCovered = @('SharedPublication-HealthyPublication', 'SharedPublication-HealthyTransactions',
     'SharedPublication-SharedPublication', 'SharedPublication-SharedTransactions',
     'SharedPublication-UnitMultiWriterPublication', 'SharedPublication-UnitMultiWriterTransaction',
     'SharedPublication-UnitMultiWriterResolve', 'SharedPublication-StaleRecoverySchedule',
@@ -68,12 +68,13 @@ function Write-Config([string]$name, [string[]]$header, [string]$fix, [bool]$txn
                       [int]$directoryDebt = 0, [bool]$shared = $false,
                       [string]$preconditionMode = 'unconditional', [bool]$initialNodeRemoved = $false,
                       [int]$maxDamages = 0, [int]$blobReplicas = 1,
-                      [int]$maxReads = 0, [int]$maxBacklog = 0) {
+                      [int]$maxReads = 0, [int]$maxBacklog = 0,
+                      [string]$constraint = 'WritesBounded') {
     $baseName = $name
     $name = $name -replace '^SharedPublication', $family
     $lines = @('\* Copyright (c) Michael Grier.')
     foreach ($h in $header) { $lines += '\* ' + $h }
-    if ($RawUnits -and $boundaryClosure -contains $baseName) { $lines += '\* Pair closure: boundary.' }
+    if ($RawUnits -and $proofCovered -contains $baseName) { $lines += '\* Pair closure: proof-covered.' }
     if ($RawUnits) { $lines += '\* Tier: evidence.' }
     elseif ($milestoneTier -contains $baseName) { $lines += '\* Tier: milestone.' }
     $flag = { param($b) if ($b) { 'TRUE' } else { 'FALSE' } }
@@ -115,7 +116,7 @@ function Write-Config([string]$name, [string[]]$header, [string]$fix, [bool]$txn
     $lines += "    PubControl = `"$control`""
     $lines += $(if ($RecoveryUnits -and -not $reference) { 'SPECIFICATION QuotientSpec' } elseif ($RawUnits -and $shared) { 'SPECIFICATION SpSharedSpec' } elseif ($RawUnits) { 'SPECIFICATION SpFileSpec' } else { 'SPECIFICATION SpSpec' })
     if ($unitModel) {
-        $lines += 'CONSTRAINT WritesBounded'
+        $lines += "CONSTRAINT $constraint"
         if ($RecoveryUnits -and -not $reference) { $lines += 'VIEW QuotientView' }
     }
     $lines += 'INVARIANTS'
@@ -133,7 +134,7 @@ function Write-Config([string]$name, [string[]]$header, [string]$fix, [bool]$txn
 $all = @('SpTypeOK', 'DurablePointerHasBlob', 'LivePointerHasBlob',
          'LivePointersHaveTheirNode', 'DurablePointersHaveTheirNode', 'EveryDocumentHasAMajority',
          'OutcomeIsFixedOnceRecovered', 'AHealthyHolderFindsEveryDocumentSettled')
-$props = @('OnlyAHolderChangesADocument')
+$props = @('OnlyAHolderChangesADocument', 'ARecoveryWithNothingToDoDoesNotStartAUnit')
 
 if ($unitModel) {
     if ($RecoveryUnits) { $all += @('DocumentWorkUsesCurrentGeneration', 'SavedRecoveryCountNeverLeads', 'StoredVersionsNeverLeadTheGeneration') }
@@ -240,10 +241,15 @@ if ($unitModel) {
     Write-Config 'SharedPublication-Witness-AWriteBeneathRemovedNodeIsRejected' @('TLC must report Witness_AWriteBeneathRemovedNodeIsRejected violated.') 'record' $true @('SpTypeOK') @('Witness_AWriteBeneathRemovedNodeIsRejected') 'none' 1 1 1 0 0
     Write-Config 'SharedPublication-Witness-ARemovalAtExistingDocumentIsRejected' @('TLC must report Witness_ARemovalAtExistingDocumentIsRejected violated.') 'record' $true @('SpTypeOK') @('Witness_ARemovalAtExistingDocumentIsRejected') 'none' 1 1 1 0 0
     Write-Config 'SharedPublication-Witness-ARemovalBeneathExistingDocumentIsRejected' @('TLC must report Witness_ARemovalBeneathExistingDocumentIsRejected violated.') 'record' $true @('SpTypeOK') @('Witness_ARemovalBeneathExistingDocumentIsRejected') 'none' 1 1 1 0 0
+    Write-Config 'SharedPublication-Witness-ANodeRemovalAtAnAbsentDocumentKeepsOtherDocumentsLive' @('TLC must report Witness_ANodeRemovalAtAnAbsentDocumentKeepsOtherDocumentsLive violated.') 'record' $true @('SpTypeOK', 'Witness_ANodeRemovalAtAnAbsentDocumentKeepsOtherDocumentsLive') @() 'none' 1 2 2 0 0 -constraint NodeRemovalAtAbsentDocumentFocus
     Write-Config 'SharedPublication-Witness-ATransactionRemovesANode' @('TLC must report Witness_ATransactionRemovesANode violated.') 'record' $true @('SpTypeOK', 'Witness_ATransactionRemovesANode') @() 'none' 1 1 1 0 0
+    Write-Config 'SharedPublication-Witness-ATransactionEndsWithoutRecovery' @('TLC must report Witness_ATransactionEndsWithoutRecovery violated.') 'record' $true @('SpTypeOK', 'Witness_ATransactionEndsWithoutRecovery') @() 'none' 1 1 1 0 0
+    Write-Config 'SharedPublication-Witness-ARecoveryRunEndsAfterAnotherCompletes' @('TLC must report Witness_ARecoveryRunEndsAfterAnotherCompletes violated.') 'record' $true @('SpTypeOK', 'Witness_ARecoveryRunEndsAfterAnotherCompletes') @() 'none' 2 1 2 1 1
     Write-Config 'SharedPublication-Witness-ARecoveryRemovesANode' @('TLC must report Witness_ARecoveryRemovesANode violated.') 'record' $true @('SpTypeOK', 'Witness_ARecoveryRemovesANode') @() 'none' 2 1 1 1 1
     Write-Config 'SharedPublication-Witness-ADirectoryIntentTears' @('TLC must report Witness_ADirectoryIntentTears violated.') 'record' $true @('SpTypeOK') @('Witness_ADirectoryIntentTears') 'none' 1 1 1 0 0 -initialNodeRemoved $true
     Write-Config 'SharedPublication-Witness-ADirectoryIntentIsRepaired' @('TLC must report Witness_ADirectoryIntentIsRepaired violated.') 'record' $true @('SpTypeOK') @('Witness_ADirectoryIntentIsRepaired') 'none' 1 1 1 0 0 -initialNodeRemoved $true
+    Write-Config 'SharedPublication-Witness-ARetriedDirectoryIntentIsNotRecordedAgain' @('TLC must report Witness_ARetriedDirectoryIntentIsNotRecordedAgain violated.') 'record' $true @('SpTypeOK') @('Witness_ARetriedDirectoryIntentIsNotRecordedAgain') 'none' 1 1 1 0 0 -initialNodeRemoved $true
+    Write-Config 'SharedPublication-Witness-AStoppedCreationResyncsItsParent' @('TLC must report Witness_AStoppedCreationResyncsItsParent violated.') 'record' $true @('SpTypeOK') @('Witness_AStoppedCreationResyncsItsParent') 'none' 1 1 1 0 0 -initialNodeRemoved $true
     Write-Config 'SharedPublication-Witness-ADirectoryIsCreatedAndRenamed' @('TLC must report Witness_ADirectoryIsCreatedAndRenamed violated.') 'record' $true @('SpTypeOK', 'Witness_ADirectoryIsCreatedAndRenamed') @() 'none' 1 1 1 0 0 -initialNodeRemoved $true
     Write-Config 'SharedPublication-Witness-ARecoveryCreatesADirectory' @('TLC must report Witness_ARecoveryCreatesADirectory violated.') 'record' $true @('SpTypeOK', 'Witness_ARecoveryCreatesADirectory') @() 'none' 2 1 1 1 1 -initialNodeRemoved $true
 }
@@ -268,7 +274,10 @@ Write-Config 'SharedPublication-ThreeWriters' @('The "record" guard with unlogge
 Write-Config 'SharedPublication-ResolveThreeWriters' @('The "resolve" guard with unlogged writes by three writers, one of which may die and the', 'host may crash: every invariant and property holds.') 'resolve' $false $all $props 'none' 3
 Write-Config 'SharedPublication-ThreeDocs' @('The "record" guard with unlogged writes to three documents by two writers, one of', 'which may die and the host may crash: every invariant and property holds.') 'record' $false $all $props 'none' 2 3
 
-# Negative controls: name, guard, logged, control, target, kind, description.
+# Negative controls: name, guard, logged, control, target, kind, description, and optionally the
+# coordination control, the requests, and bounds: @{ Procs; Docs; Terminations; Crashes; Why }.
+# A control needs one behaviour that fails its target, so its bounds are the smallest that reach
+# it, and Why says what they keep.
 $controls = @(
     @('NoGuard', 'none', $false, 'none', 'EveryDocumentHasAMajority', 'inv', 'With no guard, recovery does nothing for the documents, and a write that fails part-way over one that did leaves no majority.'),
     @('OpenSettles', 'record', $false, 'open-settles', 'OnlyAHolderChangesADocument', 'prop', 'A handle settles every record when it attaches.'),
@@ -279,14 +288,21 @@ $controls = @(
     @('AbandonedRecordReplacedWithoutTheFenceResolve', 'resolve', $false, 'none', 'AHealthyHolderFindsEveryDocumentSettled', 'inv', 'Under the "resolve" guard an acquirer that finds an abandoned ownership record replaces it without setting the fence, and the next acquirer after it is not told.', 'replace-without-fence', 3),
     @('RestartIgnored', 'record', $false, 'none', 'AHealthyHolderFindsEveryDocumentSettled', 'inv', 'Under the "record" guard an acquirer does not consult whether the coordination state survived a host restart.', 'ignore-restart'),
     @('RestartIgnoredResolve', 'resolve', $false, 'none', 'AHealthyHolderFindsEveryDocumentSettled', 'inv', 'Under the "resolve" guard an acquirer does not consult whether the coordination state survived a host restart.', 'ignore-restart'),
-    @('PreparedTransactionRolledBack', 'record', $true, 'none', 'AHealthyHolderFindsEveryDocumentSettled', 'inv', 'Recovery rolls a prepared transaction back instead of forward from its prepare record.', 'recovery-rolls-back-a-prepared-transaction')
+    @('PreparedTransactionRolledBack', 'record', $true, 'none', 'AHealthyHolderFindsEveryDocumentSettled', 'inv', 'Recovery rolls a prepared transaction back instead of forward from its prepare record.', 'recovery-rolls-back-a-prepared-transaction', 1,
+        @{ Procs = 1; Docs = 1; Terminations = 0; Crashes = 0; Why = 'one writer, one document, one transaction; a failure after its first swap reaches recovery.' }),
+    @('RecoveryContinuesAfterEmpty', 'record', $false, 'recovery-continues-after-empty', 'ARecoveryWithNothingToDoDoesNotStartAUnit', 'prop', 'A recoverer that acquires after another has finished starts work from an empty root.', 'none', 2,
+        @{ Procs = 2; Docs = 1; Terminations = 0; Crashes = 0; Why = 'two writers, one document; a failed publication requires the recovery both then request.' })
 )
 foreach ($c in $controls) {
     $inv = @('SpTypeOK'); $prop = @()
     if ($c[5] -eq 'inv') { $inv += $c[4] } else { $prop = @($c[4]) }
     $coord = if ($c.Count -gt 7) { $c[7] } else { 'none' }
     $requests = if ($c.Count -gt 8) { $c[8] } else { 2 }
-    Write-Config ('SharedPublication-Control-' + $c[0]) @("Negative control: $($c[6])", "TLC must report $($c[4]) violated.") $c[1] $c[2] $inv $prop $c[3] 2 2 $requests 1 1 $coord
+    $bounds = if ($c.Count -gt 9) { $c[9] } else { @{ Procs = 2; Docs = 2; Terminations = 1; Crashes = 1 } }
+    $header = @("Negative control: $($c[6])")
+    if ($bounds.Why) { $header += "Bounds: $($bounds.Why)" }
+    $header += "TLC must report $($c[4]) violated."
+    Write-Config ('SharedPublication-Control-' + $c[0]) $header $c[1] $c[2] $inv $prop $c[3] $bounds.Procs $bounds.Docs $requests $bounds.Terminations $bounds.Crashes $coord
 }
 
 # Witnesses: name, guard, logged, description.

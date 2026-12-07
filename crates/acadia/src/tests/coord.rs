@@ -32,13 +32,16 @@ mod reserve;
 mod restart;
 mod values;
 
-fn on_every_contract(tag: &str, case: &dyn Fn(&dyn CoordinationFactory, &Backend)) {
-    let factories: Vec<Box<dyn CoordinationFactory>> = vec![
+pub(super) fn coordination_factories() -> Vec<Box<dyn CoordinationFactory>> {
+    vec![
         Box::new(FileFactory::new()),
         Box::new(FileFactory::alternate()),
         Box::new(crate::coord::shared::SharedFactory::new()),
-    ];
-    for factory in factories {
+    ]
+}
+
+fn on_every_contract(tag: &str, case: &dyn Fn(&dyn CoordinationFactory, &Backend)) {
+    for factory in coordination_factories() {
         on_every_backend(tag, &|backend| case(factory.as_ref(), backend));
     }
 }

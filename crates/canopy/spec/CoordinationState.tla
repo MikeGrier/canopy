@@ -346,29 +346,50 @@
 EXTENDS Naturals, Integers, FiniteSets, Sequences, TLC
 
 CONSTANTS
+    \* @type: Set(Int);
     Procs,        \* the processes that open the root, 1..Len(RoleOf)
+    \* @type: Int;
     MaxRequests,  \* bound on exclusion requests, to keep the model finite
+    \* @type: Int;
     MaxTerminations,    \* bound on process terminations
+    \* @type: Int;
     MaxCrashes,   \* bound on host crashes
+    \* @type: Int;
     MaxReads,     \* bound on reads
+    \* @type: Int;
     MaxLeases,    \* bound on the operations one handle's clones have in flight
+    \* @type: Int;
     NSlots,       \* how many entries the registry has; 0 leaves it out
+    \* @type: Int;
     MaxListings,  \* bound on registry listings
+    \* @type: Int;
     MaxDiscoveries, \* bound on recovery discovery calls
+    \* @type: Int;
     MaxUpgrades,  \* bound on upgrade starts when the body is modelled (UpSteps > 0)
+    \* @type: Bool;
     Escapes,      \* whether a waiter may give up or be refused; FALSE makes a wait
                   \* that never ends a deadlock instead of a request that ends
+    \* @type: Bool;
     Txn,          \* whether a write is a transaction over a commit log and not
                   \* one abstract operation
+    \* @type: Bool;
     UnloggedRecovery, \* whether a told holder recovers an unlogged write
+    \* @type: Bool;
     MixedWrites,  \* whether each write chooses to be a transaction or not
+    \* @type: Bool;
     PublicationsFail, \* whether a publication of the count can fail
+    \* @type: Bool;
     CrashFences,  \* whether a host crash always leaves the fence set
+    \* @type: Int;
     UpSteps,      \* how many migration steps an upgrade's body makes; 0 leaves the
                   \* body out, and an upgrade completes in one step
+    \* @type: Bool;
     Callbacks,    \* whether the store calls back into a caller under exclusion
+    \* @type: Bool;
     Notifications, \* whether a waiter sleeps until a notification wakes it
+    \* @type: Str;
     Scenario,     \* which of the Scenarios the processes are
+    \* @type: Str;
     Control       \* the fault under test
 
 None == 0   \* a number, since TLC compares only values of one kind
@@ -382,6 +403,15 @@ NoVal == -1
 \* configuration file cannot state a sequence. The layers of a scenario start at
 \* different schemas, so that a step that confuses one layer with another changes
 \* something a property can see.
+\* @type: (a) => (Int -> a);
+One(value) == [index \in {1} |-> value]
+\* @type: (a, a) => (Int -> a);
+Two(left, right) == [index \in 1..2 |-> IF index = 1 THEN left ELSE right]
+\* @type: (a, a, a) => (Int -> a);
+Three(first, second, third) ==
+    [index \in 1..3 |-> CASE index = 1 -> first [] index = 2 -> second [] OTHER -> third]
+
+\* @type: (Int -> Str, Int -> (Int -> Int), Int -> Int, Int -> Int, Int -> Int, Int -> Int) => {roles: Int -> Str, speaks: Int -> (Int -> Int), oldest: Int -> Int, current: Int -> Int, upl: Int -> Int, upf: Int -> Int};
 ScenL(roles, speaks, o, c, upl, upf) ==
     [roles   |-> roles,
      speaks  |-> speaks,
@@ -392,67 +422,69 @@ ScenL(roles, speaks, o, c, upl, upf) ==
 
 \* One layer, whose upgrader is safe for readers when every reader schema that is
 \* admissible can read what it leaves, and unsafe when only the schema it moves to can.
+\* @type: (Int -> Str, Int -> Int, Int, Int, Int) => {roles: Int -> Str, speaks: Int -> (Int -> Int), oldest: Int -> Int, current: Int -> Int, upl: Int -> Int, upf: Int -> Int};
 Scen(roles, speaks, o, c, t) ==
-    ScenL([p \in 1..Len(roles) |->
+    ScenL([p \in 1..Cardinality(DOMAIN roles) |->
               IF roles[p] \in {"safeUpgrader", "unsafeUpgrader"} THEN "upgrader"
                                                                  ELSE roles[p]],
-          [p \in 1..Len(roles) |-> <<speaks[p]>>], <<o>>, <<c>>,
-          [p \in 1..Len(roles) |-> 1],
-          [p \in 1..Len(roles) |-> IF roles[p] = "unsafeUpgrader" THEN t ELSE o])
+          [p \in 1..Cardinality(DOMAIN roles) |-> One(speaks[p])], One(o), One(c),
+          [p \in 1..Cardinality(DOMAIN roles) |-> 1],
+          [p \in 1..Cardinality(DOMAIN roles) |-> IF roles[p] = "unsafeUpgrader" THEN t ELSE o])
 
+\* @type: () => (Str -> {roles: Int -> Str, speaks: Int -> (Int -> Int), oldest: Int -> Int, current: Int -> Int, upl: Int -> Int, upf: Int -> Int});
 Scenarios ==
-      "Plain1" :> Scen(<<"writer">>, <<1>>, 1, 1, 1)
-    @@ "Plain2" :> Scen(<<"writer", "writer">>, <<1, 1>>, 1, 1, 1)
-    @@ "Plain3" :> Scen(<<"writer", "writer", "writer">>, <<1, 1, 1>>, 1, 1, 1)
-    @@ "ReaderAndWriter" :> Scen(<<"reader", "writer">>, <<1, 2>>, 1, 2, 3)
-    @@ "ReaderAndWriterTooNew" :> Scen(<<"reader", "writer">>, <<3, 3>>, 1, 2, 3)
-    @@ "SafeAndReader" :> Scen(<<"safeUpgrader", "reader">>, <<2, 1>>, 1, 2, 3)
-    @@ "SafeAndTargetReader" :> Scen(<<"safeUpgrader", "reader">>, <<2, 3>>, 1, 2, 3)
-    @@ "UnsafeAndReader" :> Scen(<<"unsafeUpgrader", "reader">>, <<2, 1>>, 1, 2, 3)
-    @@ "SafeAndWriter" :> Scen(<<"safeUpgrader", "writer">>, <<2, 2>>, 1, 2, 3)
-    @@ "SafeAndTargetWriter" :> Scen(<<"safeUpgrader", "writer">>, <<2, 3>>, 1, 2, 3)
-    @@ "UnsafeAndWriter" :> Scen(<<"unsafeUpgrader", "writer">>, <<2, 2>>, 1, 2, 3)
-    @@ "TwoSafe" :> Scen(<<"safeUpgrader", "safeUpgrader">>, <<2, 2>>, 1, 2, 3)
+      "Plain1" :> Scen(One("writer"), One(1), 1, 1, 1)
+    @@ "Plain2" :> Scen(Two("writer", "writer"), Two(1, 1), 1, 1, 1)
+    @@ "Plain3" :> Scen(Three("writer", "writer", "writer"), Three(1, 1, 1), 1, 1, 1)
+    @@ "ReaderAndWriter" :> Scen(Two("reader", "writer"), Two(1, 2), 1, 2, 3)
+    @@ "ReaderAndWriterTooNew" :> Scen(Two("reader", "writer"), Two(3, 3), 1, 2, 3)
+    @@ "SafeAndReader" :> Scen(Two("safeUpgrader", "reader"), Two(2, 1), 1, 2, 3)
+    @@ "SafeAndTargetReader" :> Scen(Two("safeUpgrader", "reader"), Two(2, 3), 1, 2, 3)
+    @@ "UnsafeAndReader" :> Scen(Two("unsafeUpgrader", "reader"), Two(2, 1), 1, 2, 3)
+    @@ "SafeAndWriter" :> Scen(Two("safeUpgrader", "writer"), Two(2, 2), 1, 2, 3)
+    @@ "SafeAndTargetWriter" :> Scen(Two("safeUpgrader", "writer"), Two(2, 3), 1, 2, 3)
+    @@ "UnsafeAndWriter" :> Scen(Two("unsafeUpgrader", "writer"), Two(2, 2), 1, 2, 3)
+    @@ "TwoSafe" :> Scen(Two("safeUpgrader", "safeUpgrader"), Two(2, 2), 1, 2, 3)
     @@ "UnsafeAndTwoReaders" :>
-          Scen(<<"unsafeUpgrader", "reader", "reader">>, <<2, 1, 1>>, 1, 2, 3)
+          Scen(Three("unsafeUpgrader", "reader", "reader"), Three(2, 1, 1), 1, 2, 3)
     @@ "SafeWriterReader" :>
-          Scen(<<"safeUpgrader", "writer", "reader">>, <<2, 2, 1>>, 1, 2, 3)
+          Scen(Three("safeUpgrader", "writer", "reader"), Three(2, 2, 1), 1, 2, 3)
     @@ "UnsafeWriterReader" :>
-          Scen(<<"unsafeUpgrader", "writer", "reader">>, <<2, 2, 1>>, 1, 2, 3)
+          Scen(Three("unsafeUpgrader", "writer", "reader"), Three(2, 2, 1), 1, 2, 3)
     @@ "SafeUnsafeWriter" :>
-          Scen(<<"safeUpgrader", "unsafeUpgrader", "writer">>, <<2, 2, 2>>, 1, 2, 3)
+          Scen(Three("safeUpgrader", "unsafeUpgrader", "writer"), Three(2, 2, 2), 1, 2, 3)
     @@ "TwoSafeWriter" :>
-          Scen(<<"safeUpgrader", "safeUpgrader", "writer">>, <<2, 2, 2>>, 1, 2, 3)
+          Scen(Three("safeUpgrader", "safeUpgrader", "writer"), Three(2, 2, 2), 1, 2, 3)
     @@ "SafeTargetWriterReader" :>
-          Scen(<<"safeUpgrader", "writer", "reader">>, <<2, 3, 1>>, 1, 2, 3)
+          Scen(Three("safeUpgrader", "writer", "reader"), Three(2, 3, 1), 1, 2, 3)
     @@ "UnsafeTargetWriterReader" :>
-          Scen(<<"unsafeUpgrader", "writer", "reader">>, <<2, 3, 1>>, 1, 2, 3)
+          Scen(Three("unsafeUpgrader", "writer", "reader"), Three(2, 3, 1), 1, 2, 3)
     @@ "SafeTwoTargetWriters" :>
-          Scen(<<"safeUpgrader", "writer", "writer">>, <<2, 3, 3>>, 1, 2, 3)
+          Scen(Three("safeUpgrader", "writer", "writer"), Three(2, 3, 3), 1, 2, 3)
     @@ "ChainSafe" :>
-          ScenL(<<"upgrader", "upgrader", "reader">>, <<<<1>>, <<2>>, <<1>>>>,
-                <<1>>, <<1>>, <<1, 1, 1>>, <<1, 1, 1>>)
+          ScenL(Three("upgrader", "upgrader", "reader"), Three(One(1), One(2), One(1)),
+                One(1), One(1), Three(1, 1, 1), Three(1, 1, 1))
     @@ "ChainFloor" :>
-          ScenL(<<"upgrader", "upgrader", "reader">>, <<<<1>>, <<2>>, <<1>>>>,
-                <<1>>, <<1>>, <<1, 1, 1>>, <<1, 2, 1>>)
+          ScenL(Three("upgrader", "upgrader", "reader"), Three(One(1), One(2), One(1)),
+                One(1), One(1), Three(1, 1, 1), Three(1, 2, 1))
     @@ "TwoLayersSafe" :>
-          ScenL(<<"upgrader", "writer", "reader">>, <<<<1, 3>>, <<2, 3>>, <<1, 1>>>>,
-                <<1, 1>>, <<1, 3>>, <<1, 1, 1>>, <<1, 1, 1>>)
+          ScenL(Three("upgrader", "writer", "reader"), Three(Two(1, 3), Two(2, 3), Two(1, 1)),
+                Two(1, 1), Two(1, 3), Three(1, 1, 1), Three(1, 1, 1))
     @@ "TwoLayersUnsafe" :>
-          ScenL(<<"upgrader", "writer", "reader">>, <<<<1, 3>>, <<2, 3>>, <<1, 1>>>>,
-                <<1, 1>>, <<1, 3>>, <<1, 1, 1>>, <<2, 1, 1>>)
+          ScenL(Three("upgrader", "writer", "reader"), Three(Two(1, 3), Two(2, 3), Two(1, 1)),
+                Two(1, 1), Two(1, 3), Three(1, 1, 1), Three(2, 1, 1))
     @@ "TwoLayerUpgradesSafe" :>
-          ScenL(<<"upgrader", "upgrader", "reader">>,
-                <<<<1, 3>>, <<2, 3>>, <<1, 1>>>>,
-                <<1, 1>>, <<1, 3>>, <<1, 2, 1>>, <<1, 1, 1>>)
+          ScenL(Three("upgrader", "upgrader", "reader"),
+                Three(Two(1, 3), Two(2, 3), Two(1, 1)),
+                Two(1, 1), Two(1, 3), Three(1, 2, 1), Three(1, 1, 1))
     @@ "TwoLayerUpgradesUnsafe" :>
-          ScenL(<<"upgrader", "upgrader", "reader">>,
-                <<<<1, 3>>, <<2, 3>>, <<1, 1>>>>,
-                <<1, 1>>, <<1, 3>>, <<1, 2, 1>>, <<1, 4, 1>>)
+          ScenL(Three("upgrader", "upgrader", "reader"),
+                Three(Two(1, 3), Two(2, 3), Two(1, 1)),
+                Two(1, 1), Two(1, 3), Three(1, 2, 1), Three(1, 4, 1))
     @@ "TwoLayerUpgradesFloor" :>
-          ScenL(<<"upgrader", "upgrader", "reader">>,
-                <<<<1, 3>>, <<2, 3>>, <<1, 1>>>>,
-                <<1, 1>>, <<1, 3>>, <<1, 2, 1>>, <<1, 3, 1>>)
+          ScenL(Three("upgrader", "upgrader", "reader"),
+                Three(Two(1, 3), Two(2, 3), Two(1, 1)),
+                Two(1, 1), Two(1, 3), Three(1, 2, 1), Three(1, 3, 1))
 
 RoleOf == Scenarios[Scenario].roles
 SpeaksOf == Scenarios[Scenario].speaks
@@ -474,7 +506,7 @@ Room(c, m) == c < m
 Tick(c) == c + 1
 
 ASSUME Scenario \in DOMAIN Scenarios
-ASSUME Procs # {} /\ Procs = 1..Len(RoleOf)
+ASSUME Procs # {} /\ Procs = DOMAIN RoleOf
 ASSUME MaxRequests \in Nat /\ MaxTerminations \in Nat /\ MaxCrashes \in Nat
 ASSUME MaxReads \in Nat /\ MaxLeases \in Nat /\ Escapes \in BOOLEAN
 ASSUME Txn \in BOOLEAN /\ UnloggedRecovery \in BOOLEAN
@@ -486,7 +518,7 @@ ASSUME UpSteps > 0 => Control # "upgrader-holds-exclusion"
 ASSUME NSlots \in Nat /\ MaxListings \in Nat /\ MaxDiscoveries \in Nat
 ASSUME MaxUpgrades \in Nat /\ Callbacks \in BOOLEAN /\ Notifications \in BOOLEAN
 ASSUME \A p \in Procs : RoleOf[p] \in {"reader", "writer", "upgrader"}
-ASSUME \A l \in 1..Len(Oldest) : Oldest[l] <= Current[l]
+ASSUME \A l \in DOMAIN Oldest : Oldest[l] <= Current[l]
 ASSUME Control \in {"none", "replace-without-fence", "unlock-before-clear",
                     "ignore-restart", "assembled-sample", "late-invalidation",
                     "read-untrusted-as-stored", "cache-always-kept",
@@ -521,7 +553,7 @@ ASSUME Control \in {"none", "replace-without-fence", "unlock-before-clear",
                     "unsafe-upgrade-raises-every-layer",
                     "upgrade-rules-apply-to-every-layer"}
 
-Layers == 1..Len(Oldest)
+Layers == DOMAIN Oldest
 
 \* The most acquisitions of exclusion: one for each request, and one for each upgrade
 \* that takes it for its body.
@@ -537,70 +569,130 @@ MaxCount == 3 * Acquisitions + 1
 MaxShared == 6 * Acquisitions
 
 VARIABLES
+    \* @type: Int -> Str;
     pc,          \* [Procs -> process states]: each process's execution state
+    \* @type: Int -> Str;
     req,         \* [Procs -> request states]: the state of its latest request
+    \* @type: Int;
     lockHolder,  \* the process holding the OS lock, or None
+    \* @type: Int;
     owner,       \* the process the ownership record names, or None
+    \* @type: Bool;
     fence,       \* recovery is required until it is cleared; survives a death
+    \* @type: Bool;
     trusted,     \* the coordination state is known to have been maintained
+    \* @type: Int;
     count,       \* the published modification count
+    \* @type: Int;
     gen,         \* the generation, advanced on every acquisition of exclusion
-    a, b,        \* the two cells of a write; a # b is a store half applied
+    \* @type: Int;
+    a,
+    \* @type: Int;
+    b,           \* the two cells of a write; a # b is a store half applied
+    \* @type: Int;
     shared,      \* durable state a holder may cache
+    \* @type: Str;
     log,         \* the commit log's tail: "empty", or the latest transaction's
                  \* last record: "begun", "prepared" or "ended"
+    \* @type: Int;
     stage,       \* the version whose bodies are staged, or 0
+    \* @type: Int;
     ptgt,        \* the version the prepare record's swap set moves to, or 0
+    \* @type: Int -> Int;
     mygen,       \* [Procs -> gen or NoVal]: what each handle last advanced to
+    \* @type: Int -> Int;
     cache,       \* [Procs -> shared or NoVal]: each handle's knowledge of it
+    \* @type: Int -> Str;
     rphase,      \* [Procs -> reader phase]: where each reader is in its read
+    \* @type: Int -> Int;
     rbefore,     \* [Procs -> sample or NoVal]: a reader's first sample
+    \* @type: Int -> Int;
     rseenA,      \* [Procs -> a or NoVal]: what a reader observed of a
+    \* @type: Int -> Int;
     rseenB,      \* [Procs -> b or NoVal]: what a reader observed of b
+    \* @type: Int -> Int;
     rpart,       \* [Procs -> part or NoVal]: half an assembled sample
+    \* @type: Int -> Int;
     scache,      \* [Procs -> sample or NoVal]: each reader's cached sample
+    \* @type: Int -> Str;
     disc,        \* [Procs -> report]: what each handle's last discovery said
+    \* @type: Int -> Str;
     att,         \* [Procs -> attachment states]: where each is in attaching or
                  \* converting, which fixes the gate and tiers it holds
+    \* @type: Int -> Str;
     areq,        \* [Procs -> request states]: the state of its latest attach or
                  \* upgrade request
+    \* @type: Int -> Int;
     lease,       \* [Procs -> 0..MaxLeases]: operations its clones have in flight
+    \* @type: Int -> Int;
     cl,          \* [Slots -> Procs or None]: who holds each entry's claim lock
+    \* @type: Int -> Int;
     ll,          \* [Slots -> Procs or None]: who holds each entry's liveness lock
+    \* @type: Int -> Int;
     etok,        \* [Slots -> Procs or None]: the token written in each entry
+    \* @type: Int -> Bool;
     edr,         \* [Slots -> BOOLEAN]: whether the entry says its handle drains
+    \* @type: Bool;
     ovf,         \* some handle attached unregistered because no entry was free
+    \* @type: Int -> Str;
     rst,         \* [Procs -> registry state]: where each is in registering,
                  \* updating or unregistering its entry
+    \* @type: Int -> Set(Int);
     rscan,       \* [Procs -> SUBSET Slots]: the entries a registrant has not tried
+    \* @type: Int -> Int;
     rcur,        \* [Procs -> Slots or None]: the entry a registrant works on
+    \* @type: Int -> Str;
     lph,         \* [Procs -> listing phase]: where each one's listing thread is
+    \* @type: Int -> Int;
     lcur,        \* [Procs -> 1..NSlots+1]: the next entry its listing visits
+    \* @type: Int -> Int;
     ltok,        \* [Procs -> token or None]: the token its listing has read
+    \* @type: Int -> <<Int, Int, Str>>;
     lrep,        \* [Procs -> report]: the entry its listing last reported on
+    \* @type: Int -> Bool;
     lunk,        \* [Procs -> BOOLEAN]: its listing met an entry it could not claim
+    \* @type: Int -> Bool;
     lfree,       \* [Procs -> BOOLEAN]: its listing met an entry that was not live
+    \* @type: Int -> Str;
     lres,        \* [Procs -> listing result]: what its last listing said
+    \* @type: Int;
     lists,       \* how many listings have been started
+    \* @type: Int -> Int;
     oldest,      \* [Layers -> schema]: the oldest admissible reader schema
+    \* @type: Int -> Int;
     current,     \* [Layers -> schema]: the current schema
+    \* @type: Str;
     upState,     \* "ordinary", or an upgrade in progress, "safe" or "unsafe" for
                  \* readers; it survives its upgrader's death
+    \* @type: Int;
     ustep,       \* how many migration steps of the recorded upgrade are durable
+    \* @type: Int;
     ulayer,      \* 0, or the layer the recorded upgrade moves
+    \* @type: Int;
     utgt,        \* the schema the recorded upgrade moves that layer to
+    \* @type: Int;
     ufloor,      \* the oldest reader schema that can read what it leaves
+    \* @type: Int -> Int;
     dfloor,      \* [Layers -> schema]: the oldest reader schema that can read the
                  \* data of each layer as it is
+    \* @type: Int -> Bool;
     rtier,       \* [Procs -> BOOLEAN]: whether an upgrader holds the reader tier
                  \* exclusively, decided when it takes its first tier
+    \* @type: Str;
     terminatedIn,      \* ghost: where the latest holder died with the record present
+    \* @type: Int;
     requests,
+    \* @type: Int;
     terminations,
+    \* @type: Int;
     crashes,
+    \* @type: Int;
     reads,
+    \* @type: Int;
     discoveries,
+    \* @type: Int;
     upgrades,
+    \* @type: Int -> Str;
     woken        \* [Procs -> Notices]: whether each process samples what it waits
                  \* for, sleeps registered for a notification, or has lost it
 
@@ -614,6 +706,7 @@ vars == <<pc, req, lockHolder, owner, fence, trusted, count, gen,
 
 coord  == <<lockHolder, owner, fence, trusted, count, gen>>
 store  == <<a, b, shared, log, stage, ptgt>>
+\* @type: () => <<Int -> Int, Int -> Int>>;
 handle == <<mygen, cache>>
 reader == <<rphase, rbefore, rseenA, rseenB, rpart, scache, disc>>
 \* The bounded steps' counters, and each process's notice of a change, which only the
@@ -624,6 +717,7 @@ recorded == <<oldest, current, dfloor, upState, ulayer, utgt, ufloor, ustep>>
 schema == <<recorded, rtier>>
 \* The registry: the entries' locks and data, each handle's place in keeping its
 \* entry, and each listing's.
+\* @type: () => <<Int -> Int, Int -> Int>>;
 rlock  == <<cl, ll>>
 rdata  == <<etok, edr>>
 rown   == <<rst, rscan, rcur>>
@@ -734,6 +828,7 @@ ListStatuses == {"free", "terminated", "live", "unknown"}
 NoRep == <<0, 0, "none">>
 HoldsAttachment == {"registering", "attached", "unregistering", "draining"}
 
+\* @type: (Int -> a, Int, a) => (Int -> a);
 Set(f, k, v) == [f EXCEPT ![k] = v]
 Odd(n) == n % 2 = 1
 Even(n) == n % 2 = 0
@@ -859,7 +954,7 @@ Undisturbed(x, y) == x = y /\ Even(x)
 
 -----------------------------------------------------------------------------
 \* Audience: internal.
-TypeOK ==
+TypeOKCore ==
     /\ pc \in [Procs -> States]
     /\ req \in [Procs -> {"none", "pending"} \cup (Outcomes \ {"refused"})]
     /\ lockHolder \in Procs \cup {None}
@@ -867,14 +962,12 @@ TypeOK ==
     /\ fence \in BOOLEAN
     /\ trusted \in BOOLEAN
     /\ count \in 0..MaxCount
-    /\ gen \in 0..Acquisitions
     /\ a \in 0..MaxRequests
     /\ b \in 0..MaxRequests
     /\ shared \in 0..MaxShared
     /\ log \in {"empty", "begun", "prepared", "ended"}
     /\ stage \in 0..MaxRequests
     /\ ptgt \in 0..MaxRequests
-    /\ mygen \in [Procs -> NoVal..Acquisitions]
     /\ cache \in [Procs -> NoVal..MaxShared]
     /\ rphase \in [Procs -> ReaderPhases]
     /\ rbefore \in [Procs -> NoVal..MaxCount]
@@ -906,7 +999,7 @@ TypeOK ==
     /\ current \in [Layers -> Nat]
     /\ upState \in {"ordinary", "safe", "unsafe"}
     /\ ustep \in 0..UpSteps
-    /\ ulayer \in 0..Len(Oldest)
+    /\ ulayer \in 0..Cardinality(DOMAIN Oldest)
     /\ utgt \in Nat
     /\ ufloor \in Nat
     /\ dfloor \in [Layers -> Nat]
@@ -919,6 +1012,12 @@ TypeOK ==
     /\ discoveries \in 0..MaxDiscoveries
     /\ upgrades \in 0..MaxUpgrades
     /\ woken \in [Procs -> Notices]
+
+\* Audience: internal.
+TypeOK ==
+    /\ TypeOKCore
+    /\ gen \in 0..Acquisitions
+    /\ mygen \in [Procs -> NoVal..Acquisitions]
 
 Init ==
     /\ pc = [p \in Procs |-> "new"]

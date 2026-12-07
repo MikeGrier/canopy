@@ -18,13 +18,9 @@ Each item here names the event it waits on; it joins a milestone once that event
   the engineer whether the runner stays hosted or becomes self-hosted, recorded in the same
   decision. Waits on the workflow reaching `main`.
 
-- [ ] **G-3** -- Close the deferred unreduced `SharedPublication` pairs: run
-  `tools/check-shared-publication-pairs.ps1 -Tier all -Closure`, so that every positive
-  configuration in the generator's `$boundaryClosure` table is closed in the unreduced model as
-  well as through the view ([DESIGN-NOTES.md](DESIGN-NOTES.md) "Unreduced closures wait for a frozen
-  boundary"). Before starting, estimate the cost from the latest measurements and agree it with the
-  engineer. Waits on a frozen milestone or release candidate of the publication composition, and on
-  M13-7's decision whether the view's proved soundness replaces these closures.
+- [x] **G-3** -- The quotient soundness obligations supersede long positive unreduced closures;
+  bounded pairs still compare outcomes and reduced violations still require raw confirmation.
+  -> [completed 2026-12-05](COMPLETED-CHECKLIST.md#g-3-2026-12-05)
 
 ## M9+ -- Concrete Canopy schema migrations
 
@@ -87,128 +83,102 @@ is the clearest such finding, but not the only one: a defect of the model, a cos
 estimate, a tool that cannot do what an item expects of it, or a result that changes what the
 remaining items are for all qualify. A finding that is work gets an item of its own.
 
-- [ ] **M13-1** -- Fix `NODE-REMOVAL-CLEARS-EVERY-DOCUMENT` in
-  [SharedPublication.tla](spec/SharedPublication.tla). The `nodeRen` step in `TxnTargets` clears
-  `nodeLive[d][wix]` for every document `d`, whatever paths `removeNodes` plans, while the removal
-  guards (`RemovalCrossesDocument`, `NodeRemovalPreconditionsHold`) admit a removal at or below a
-  document whose pointer is absent while another document is live, and `Store`'s node removal
-  removes only the planned path. The pair gate's `RecordTxn` configuration reached it in both forms:
-  a removal at `<<1,1>>` left document 2's live pointer without its node, violating
-  `LivePointersHaveTheirNode`. The committed at- and below-document witnesses use one document,
-  whose live pointer makes the planned removal fail its preconditions, so no replayed trace reaches
-  `nodeRen` with a path other than `NamespaceRoot`. The engineer confirmed the shared-node reading,
-  which is the one the conformance projection reads: `nodeLive[d][r]` is the one node directory
-  that holds every document, on replica `r`, the same for every `d`, so only removing
-  `NamespaceRoot` itself clears it, and a removal at or below a document leaves it. Make the effect
-  follow the path, and record in
-  [DESIGN-NOTES.md](DESIGN-NOTES.md) what `nodeLive` and `nodeDur` stand for and the defect's name.
-  Add to the generator's table in
-  [gen-shared-publication-cfgs.ps1](../../tools/gen-shared-publication-cfgs.ps1) and to
-  [corpus.psd1](spec/corpus.psd1) a two-document witness of a removal at an absent document that
-  leaves the other document's node and pointer live, export it with
-  [export-trace-corpus.ps1](../../tools/export-trace-corpus.ps1) and replay it.
+- [x] **M13-0** -- Live transactions end without recovery, node removal follows its path, and the shared-publication corpus replays against Store. -> [completed 2026-12-04](COMPLETED-CHECKLIST.md#m13-0)
 
-  Verify: the new witness is reached (`-FailFast`); the shared-publication conformance replay
-  passes; a probe restoring the path-insensitive effect fails `LivePointersHaveTheirNode` on the new
-  witness. The closures of `SharedPublicationCheck-RecordTxn` and
-  `SharedPublicationCheck-HealthyTransactions`, which reported this violation, are M13-9's: M13-3's
-  rewrites and any view change M13-6 forces would invalidate a closure run before them.
+- [x] **M13-1** -- Publication actions are named for TLC coverage, and M13-0's state growth is attributed. -> [completed 2026-12-04](COMPLETED-CHECKLIST.md#m13-1)
 
-- [ ] **M13-2** -- Pin Apalache v0.63.0 beside TLC: a download kept outside the repository at
-  `%USERPROFILE%\.apalache\0.63.0\` with its SHA-256 recorded, run on the pinned JDK 25, and a
-  `tools/run-apalache.ps1` that, like [run-tlc.ps1](../../tools/run-tlc.ps1), writes its output under
-  `.scratch/apalache/` and exits non-zero unless the check holds. Document it in the TLA+ section of
-  [copilot-instructions.md](../../.github/copilot-instructions.md), where changing the pinned version
-  is a deliberate change.
+- [x] **M13-2** -- Recovery runs end at the first acquisition that finds nothing left, with bounded step waits. -> [completed 2026-12-04](COMPLETED-CHECKLIST.md#m13-2)
 
-  Verify: the tool typechecks a two-line spec, and reports a false invariant as a failure.
+- [x] **M13-3** -- Apalache v0.63.0 is pinned beside TLC with a checked runner on JDK 25. -> [completed 2026-12-04](COMPLETED-CHECKLIST.md#m13-3)
 
-- [ ] **M13-3** -- Bring [SharedPublicationCheck.tla](spec/SharedPublicationCheck.tla),
-  [SharedPublication.tla](spec/SharedPublication.tla) and the `Coordination` chain they extend through
-  Apalache's type checker: `@type:` annotations wherever Apalache cannot infer a type, and a rewrite
-  of each construct it does not support. Inventory those constructs first (`CHOOSE`, recursive
-  operators, TLC-module operators, mixed-type sets and sentinels). A rewrite that would change a
-  checked TLC outcome is a blocker raised with the engineer before continuing.
+- [x] **M13-4** -- The publication chain typechecks through Apalache without changing TLC outcomes. -> [completed 2026-12-04](COMPLETED-CHECKLIST.md#m13-4)
 
-  Verify: Apalache typechecks `SharedPublicationCheck.tla`; `run-tlc-all.ps1 -Tier item -Changed
-  -FailFast` for each spec a rewrite touched. The milestone-tier closures a rewrite reaches are run
-  in M13-9.
+- [x] <a id="second-process-commutation-before-view-proof"></a>**M13-4A** -- A waiting process's
+  local work is ordered before holder work when no observable fault remains. -> [completed 2026-12-05](COMPLETED-CHECKLIST.md#m13-4a)
 
-- [ ] **M13-4** -- An inductive invariant for the obligations to assume. The obligations below start
-  from an arbitrary state, not a reached one, so the facts the view's argument rests on -- no stored
-  version leads the generation, a saved recovery count never leads the count, document work uses the
-  current generation, `QuotientTypeOK`, and whatever else the obligations need -- must be admitted by
-  `SpInit` and preserved by every `QuotientNext` step. Write `QuotientInductive` and check initiation
-  and consecution with Apalache at the largest process, document and replica counts the
-  configurations use.
+- [x] **M13-5** -- The quotient's induction facts are initiation- and consecution-checked at the
+  model's maximum dimensions. -> [completed 2026-12-05](COMPLETED-CHECKLIST.md#m13-5)
 
-  Verify: both checks hold; removing a conjunct an obligation needs makes consecution or that
-  obligation fail.
+- [x] **M13-6** -- Every quotient action family commutes with version, count and transaction-cell
+  renaming. -> [completed 2026-12-05](COMPLETED-CHECKLIST.md#m13-6)
 
-- [ ] **M13-5** -- Renaming equivariance. For each action family of `QuotientNext`, check with
-  Apalache that a step commutes with every renaming that preserves the relations the view keeps: an
-  order-preserving bijection of versions, applied to the generation and every version-valued
-  variable together, and one even shift of the count, every saved count and sample, with the
-  transaction cells shifted together. The obligation has an explicit witness and no existential --
-  `QuotientInductive(s) /\ A(s, s') => A(R(s), R(s'))` -- and every checked state and step predicate
-  takes the same value on both. Because every count-valued variable shifts together, no saved count
-  moves between the current and stale classes.
+- [x] **M13-7** -- Every non-bijective distinction forgotten by the view has a same-action
+  irrelevance obligation. -> [completed 2026-12-05](COMPLETED-CHECKLIST.md#m13-7)
 
-  Verify: one obligation per action family holds; a probe making an action compare a version or the
-  count with a literal fails that action's obligation.
+- [x] **M13-8** -- The over-approximation theorem and the proof-backed pair gate. -> [completed 2026-12-05](COMPLETED-CHECKLIST.md#m13-8)
 
-- [ ] **M13-6** -- Irrelevance. For each value the view forgets without a bijection -- versions
-  nothing names, a stale saved count's value, request intent, readiness and intervention outside
-  the window a step reads them, the cached revision -- check with Apalache, per action family, that
-  replacing the value with any other the view identifies lets the same action step to a view-equal
-  successor, with every checked predicate agreeing. These are the distinctions
-  [QuotientSoundness.tla](spec/QuotientSoundness.tla) perturbs; each perturbation there has an
-  obligation here, and a distinction the view stops keeping in future gets both.
+- [x] **M13-9** -- TLC profile mode records action coverage and sampled quotient views without
+  changing the checked outcome. -> [completed 2026-12-05](COMPLETED-CHECKLIST.md#m13-9)
 
-  Verify: the obligations hold; a view that also forgets the fence, and a view that hides request
-  intent while its holder waits, each fail one.
+- [x] <a id="closure-blocking-model-defects"></a>**M13-10** -- The closure estimate's three model
+  defects are fixed, each with a witness or control replayed against Store. ->
+  [completed 2026-12-06](COMPLETED-CHECKLIST.md#m13-10)
 
-- [ ] **M13-7** -- The over-approximation, the theorem, and the gate. Check per step that every
-  unreduced step the pairs run, with recovery requests' contribution to the request budget erased,
-  is a `QuotientNext` step. Write out in [DESIGN-NOTES.md](DESIGN-NOTES.md) how M13-4 to M13-7 compose:
-  a safety property's outcome through the view is the unreduced model's at the same bounds; liveness
-  is not covered; a violation found through the view needs an unreduced behaviour, because the
-  over-approximation can add one. With the engineer, decide the pair gate's role -- superseding
-  "Unreduced closures wait for a frozen boundary" so the obligations replace G-3's positive closures
-  -- and how a violation through the view is confirmed in the unreduced model (its control runs as
-  now, or an unreduced search constrained to follow the reduced counterexample). Update
-  [check-shared-publication-pairs.ps1](../../tools/check-shared-publication-pairs.ps1), the generator
-  and G-3 to match.
+- [ ] <a id="request-budget-guard"></a>**M13-11** -- The ordinary request and write budget is a
+  guard on the step rather than only a constraint on the state. No behaviour within the bound
+  changes. Proposed as removing 28.6 percent of the two-process `HealthyTransactions` states; that
+  figure was a sampling artifact -- TLC evaluates the sampling invariant on successors the
+  constraint then discards, and never stores them. Measured 2026-12-07 with the guard in place
+  (`OperationCounts` in [SharedPublication.tla](spec/SharedPublication.tla)): the one-process
+  `HealthyTransactions` closure is unchanged at 1,845,216 distinct states and generates 4 percent
+  fewer successors (3,215,751 against 3,357,277). Kept because it is cheap and neutral; remaining
+  work is the verification below.
 
-  Verify: one command runs every obligation; the mutants of M13-5 and M13-6 still fail it.
+  Verify: the one-process `HealthyTransactions` (done: 1,845,216, unchanged) and `RecordTxn` pass;
+  every item-tier configuration keeps its outcome.
 
-- [ ] **M13-8** -- Profile a closure without changing its outcome. Add a `-Profile` mode to
-  [run-tlc.ps1](../../tools/run-tlc.ps1) and [run-tlc-all.ps1](../../tools/run-tlc-all.ps1) that
-  runs a configuration unchanged apart from two instruments, so a long closure also records where its
-  states come from ([DESIGN-NOTES.md](DESIGN-NOTES.md) "A long closure records where its states come
-  from"):
-  - TLC's `-coverage` at an interval, which reports each action's distinct and generated states;
-  - an always-true sampling invariant, added through a wrapper module and configuration written
-    under `.scratch/` and never committed, that prints every K-th newly found state's view value
-    with its level (`TLCGet("stats").distinct` and `TLCGet("level")`). K is a parameter, chosen per
-    run from its cost estimate so the samples stay within a size agreed with the engineer.
+- [ ] <a id="stateless-recovery-steps"></a>**M13-12** -- A recovery step chooses its unit from
+  durable state alone. Each acquisition of writer exclusion in a recovery run finds the first
+  phase with durable work -- the directory record, a pending publication, a prepared or begun
+  transaction, an ended one to collect, the claims, an upgrade body, and last the completion --
+  does that one unit, and releases. Nothing a process remembers between steps decides what it
+  does next, so a run cannot be stale and a second recoverer's run is the same run. `Store`'s
+  `Recovery` keeps only what it reports (`done`, `known`); the model drops `runPhase`,
+  `runCount`, `unitReady`, `unitIntervened` and `runDirectories`, and the stale-run machinery,
+  view components, controls and witnesses that rest on them go or are restated. The directory
+  phase is one unit, because per-directory progress is not durable. Profiled
+  ([DESIGN-SESSION-2026-12-07-what-the-transaction-profiles-show.md](design-sessions/DESIGN-SESSION-2026-12-07-what-the-transaction-profiles-show.md)):
+  92 percent of the two-process `HealthyTransactions` states hold a saved recovery run.
 
-  Add `tools/tlc-profile-summary.ps1`, which reads a run's output, including that of a run stopped
-  before it ends, and writes a summary: the distinct states and queue at each level from the
-  progress lines, each action's latest coverage counts, and the samples extracted to a file of
-  their own. Measure each instrument's cost on a milestone-tier configuration that runs for minutes,
-  as distinct states per minute at matching depths with and without it; an instrument that costs
-  more than a tenth of throughput is reported to the engineer before M13-9 uses it.
+  Verify: `Store`'s recovery tests and the shared-publication replay pass; the corpus is
+  regenerated; the one-process closures pass with fewer states; every item-tier configuration
+  keeps its outcome or is restated with its reason recorded; Apalache typechecks the chain; the
+  quotient obligations still hold.
 
-  Verify: on an item-tier configuration the profiled run reports the same outcome and distinct-state
-  count as the plain run; the summary is written from a completed run and from one stopped early;
-  each instrument's measured cost is recorded in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md)
-  "Profiling long closures".
+- [ ] <a id="recovery-error-ends-the-instance"></a>**M13-13** -- An I/O error inside a recovery
+  unit ends the instance cleanly: it releases exclusion and refuses every later write and recovery
+  step, and a new instance recovers. This takes the signed-off simplification "A fault while
+  handling a fault may end in a clean terminal state" for recovery (engineer, 2026-12-07); the
+  model's stop inside a unit becomes that end, and a stop between units stays an ordinary release.
 
-- [ ] **M13-9** -- Close `SharedPublicationCheck-RecordTxn` and
-  `SharedPublicationCheck-HealthyTransactions` through the view, profiled. Before starting, estimate
-  the cost from the 2026-11-30 partial runs and the obligations' effect on the model, choose K, and
-  agree both with the engineer, as a multi-day run requires. Run them with `-Profile` on one machine,
+  Verify: a `Store` test shows a failed unit leaves the instance refusing writes and recovery while
+  a new instance recovers; the replay passes; the one-process closures pass; every item-tier
+  configuration keeps its outcome or is restated with its reason recorded.
+
+- [ ] <a id="profiled-transaction-closures"></a>**M13-14** -- Close
+  `SharedPublicationCheck-RecordTxn` and `SharedPublicationCheck-HealthyTransactions` through the
+  view, profiled. Re-planned 2026-12-07: the first closures measured the model before M13-11 to
+  M13-13 -- `HealthyTransactions` passed at 190,489,786 states, and `RecordTxn` is stopped when
+  those items need the machine -- and their summaries are kept as M13+-1's input; this item closes
+  the simplified model, re-estimating its cost first. At the 2026-12-07 handoff to another machine
+  the `RecordTxn` closure was still running on the first one, past 160 million states at depth 110
+  without a violation; its interim summary is committed and is replaced if that run is summarized
+  again. Before the rerun, the profile wrapper samples only states the configuration's constraint
+  admits and the summary keeps one sample per distinct count: the sampling invariant also runs on
+  successors the constraint discards, and repeats while the distinct count stays at a multiple of
+  K. Before starting, estimate the cost from runs
+  of the model as M13-13 leaves it -- its one-process closures are the baseline -- not the
+  2026-11-30 partial runs or the unbounded model the first estimate met. On
+  2026-12-03 the reduced prepared-transaction control at its former bounds reached its violation at
+  the same depth as before M13-0 but through four times the distinct states, the two searches
+  matching level by level to depth 40 and diverging from depth 41. Transactions that end without
+  recovery and go on to further work would explain that; M13-1 attributes it. Also weigh the
+  obligations' effect on the model, choose K, and
+  agree both with the engineer, as a multi-day run requires. Agreed 2026-12-06: K is 100,000 and
+  250,000, the heap 34 GB, and the closures run with `-ProfileInstruments sampling`, because
+  coverage costs them 37 percent at 16 workers; the attribution to actions comes from coverage runs
+  of the one-process closures and of the two-process `HealthyTransactions` to depth 100, whose
+  summaries are committed with the closures'. Run them with `-Profile` on one machine,
   one at a time with `-Workers 16` and a `-HeapGB` of all the memory free when the run starts, less
   headroom for the operating system and the JVM's memory outside its heap, so the run never pages.
   The shorter runs first: `HealthyTransactions` and then `RecordTxn`. That order rests on the
@@ -225,7 +195,7 @@ remaining items are for all qualify. A finding that is work gets an item of its 
 
 ## M13+ -- Attribute and reduce the publication composition's states
 
-- [ ] **M13+-1** -- Attribute the reduced model's size from M13-9's profiles, and record the
+- [ ] **M13+-1** -- Attribute the reduced model's size from M13-14's profiles, and record the
   findings in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md):
   - **Interleaving:** the actions whose distinct states dominate, and the process program-counter
     combinations the samples hold.
@@ -238,18 +208,20 @@ remaining items are for all qualify. A finding that is work gets an item of its 
   - **Counters:** whether any count-valued component the view keeps still grows with depth.
 
   Each finding worth pursuing becomes a checklist item in the same change; a stronger view also
-  needs M13-6's obligations for what it forgets. Graduates when M13 is done.
+  needs M13-7's obligations for what it forgets. Graduates when M13 is done.
 
   Verify: the findings are recorded, and each candidate pursued has its item.
 
-- [ ] **M13+-2** -- Reduce the interleavings the publication composition explores, with each
-  reduction proved. From M13+-1's attribution, find the action pairs whose orderings multiply
-  the states -- one process's local steps against the holder's per-replica loop is the first
-  candidate -- and order or fuse them in a reduced composition kept beside the current one ("A
-  reduction keeps the original it answers to"). Each commutation and fusion is an Apalache
-  obligation of M13's kind: two steps that commute reach the same state in either order, and a
-  sequence is fused only where every crash, termination or damage between its steps leaves a state
-  one of its ends reaches. Graduates when M13 is done.
+- [ ] **M13+-2** -- Reduce the remaining interleavings M13+-1 attributes, with each reduction
+  proved. The [second-process reduction](CHECKLIST.md#second-process-commutation-before-view-proof)
+  moved ahead of the view proof after the 25.6-times multiplier was measured. The collection
+  no-op fusion preserved the violation but increased the pre-violation frontier by 8.4 percent;
+  it remains a secondary hypothesis, not a claimed reduction, until a proved composition improves
+  a matching-depth comparison. Order or fuse each selected M13+-1 candidate in a reduced
+  composition kept beside the current one ("A reduction keeps the original it answers to"). Each commutation and fusion is an Apalache obligation of
+  M13's kind: two steps that commute reach the same state in either order, and a sequence is fused
+  only where every crash, termination or damage between its steps leaves a state one of its ends
+  reaches. Graduates when M13 is done.
 
   Verify: the reduced composition's outcomes match the current one's on every configuration; a probe
   fusing across a crash point that matters fails its obligation.

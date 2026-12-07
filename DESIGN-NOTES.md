@@ -27,7 +27,7 @@ message records the change and its motive, and the checklist archive records the
 that narrates a change makes the future reader rebuild a past state they never saw before they
 can understand the present one, and it goes stale the moment the code moves again. The
 actionable rules, including the check to run on every comment, are in
-[.github/copilot-instructions.md](.github/copilot-instructions.md) under "Comments describe the
+[code.instructions.md](.github/instructions/code.instructions.md) under "Comments describe the
 code as it is, never how it got there".
 
 ## Windows thread-pool interactions go through the windows-threadpool-sys crates, 2026-11-12
@@ -57,7 +57,7 @@ drive-relative paths fail explicitly rather than guessing a mount.
 Linux artifacts live separately from Windows artifacts, while the populated Windows registry
 cache can be reused offline. Test selection stays inside Cargo using `test_name`: host-side
 enumeration or bisection cannot execute Linux test binaries on Windows. The invocation steps and
-bridge unit-test entry point are in [.github/copilot-instructions.md](.github/copilot-instructions.md)
+bridge unit-test entry point are in [rust.instructions.md](.github/instructions/rust.instructions.md)
 "Running tests on Linux via WSL". This tooling supports the process-level kernel checks[^m9-2].
 
 [^m9-2]: `M9-2` in [COMPLETED-CHECKLIST.md](crates/canopy/COMPLETED-CHECKLIST.md#m9-2) [completed 2026-11-14; `bb46904`]

@@ -22,6 +22,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use crate::{LockMode, LockSpan, Vfs, VfsErrorKind, VfsLock, VfsResult};
 
+use super::error::coord_lock_error;
 use super::{
     CoordError, CoordResult, Coordination, CoordinationFactory, ImplementationId, Waiting,
 };
@@ -282,15 +283,14 @@ impl FileCoordination {
         self.alive()?;
         let lock = match waiting {
             Waiting::Wait => self.vfs.lock(path, mode, span)?,
-            Waiting::Never => {
-                self.vfs
-                    .try_lock(path, mode, span)
-                    .map_err(|error| match error.kind() {
-                        VfsErrorKind::Locked => CoordError::WouldWait,
-                        VfsErrorKind::ProcessEnded => CoordError::Abandoned,
-                        _ => CoordError::Vfs(error),
-                    })?
-            }
+            Waiting::Until(deadline) => self
+                .vfs
+                .lock_until(path, mode, span, deadline)
+                .map_err(coord_lock_error)?,
+            Waiting::Never => self
+                .vfs
+                .try_lock(path, mode, span)
+                .map_err(coord_lock_error)?,
         };
         let mut table = self.holds.table()?;
         if self.holds.is_abandoned() {

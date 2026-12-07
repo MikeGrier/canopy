@@ -7,7 +7,10 @@ use crate::coord::{
 };
 use std::time::Instant;
 
-fn opened(factory: &dyn CoordinationFactory, backend: &Backend) -> Box<dyn Coordination> {
+pub(super) fn opened(
+    factory: &dyn CoordinationFactory,
+    backend: &Backend,
+) -> Box<dyn Coordination> {
     factory
         .open(backend.process(), &backend.root())
         .expect("open participant")

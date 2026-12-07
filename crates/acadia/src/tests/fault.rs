@@ -5,6 +5,7 @@
 //! schedule, and the D107 surface (matchers, gates, observation).
 
 use super::*;
+use crate::{LockMode, LockSpan};
 
 // ---------------------------------------------------------------------------
 // Fault injection -- every mode surfaces as the expected typed error, over the
@@ -888,6 +889,27 @@ fn an_unacquirable_lock_is_injectable() {
     assert_eq!(refused.op(), "lock_exclusive");
 }
 
+#[test]
+fn an_unacquirable_bounded_lock_is_injectable() {
+    let fs = faulty(FaultPolicy::new().inject(
+        FaultOp::LockUntil,
+        "/data/.lock",
+        Fault::Fail(VfsErrorKind::TimedOut),
+        When::Always,
+    ));
+
+    let refused = fs
+        .lock_until(
+            Path::new("/data/.lock"),
+            LockMode::Exclusive,
+            LockSpan::File,
+            std::time::Instant::now(),
+        )
+        .expect_err("the injected fault ends the bounded wait");
+    assert_eq!(refused.kind(), VfsErrorKind::TimedOut);
+    assert_eq!(refused.op(), "lock_until");
+}
+
 /// The decorator forwards to the backend instead of inheriting the trait's
 /// `Unsupported` default -- a wrapper that silently downgraded a capable backend
 /// would make every wrapped store unlockable.
@@ -903,6 +925,16 @@ fn the_decorator_forwards_locking_to_its_backend() {
         .expect_err("and the backend's exclusion is visible through the wrapper");
     assert_eq!(refused.kind(), VfsErrorKind::Locked);
     drop(held);
+
+    let bounded = fs
+        .lock_until(
+            Path::new("/data/.lock"),
+            LockMode::Exclusive,
+            LockSpan::File,
+            std::time::Instant::now() + std::time::Duration::from_secs(1),
+        )
+        .expect("the wrapped MemFs implements bounded waits");
+    drop(bounded);
 }
 
 /// A rule for one path does not refuse another, so a test can fail exactly the

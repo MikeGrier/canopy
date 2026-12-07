@@ -16,5 +16,20 @@
     /\ record' = record
 '@
         }
+        @{
+            Name     = 'node-removal-clears-every-document'
+            Base     = 'SharedPublication-Witness-ANodeRemovalAtAnAbsentDocumentKeepsOtherDocumentsLive'
+            Kind     = 'INVARIANTS'
+            Property = 'LivePointersHaveTheirNode'
+            Def      = 'TxnTargets'
+            Old = @'
+                                  IF r = wix /\ removeNodes[txnDoc] = NamespaceRoot
+                                  THEN FALSE
+                                  ELSE nodeLive[d][r]
+'@
+            New = @'
+                                  IF r = wix THEN FALSE ELSE nodeLive[d][r]
+'@
+        }
     )
 }

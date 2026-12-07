@@ -274,6 +274,20 @@ pub(super) fn infer(
     if previous == "open" && next == "wrote" {
         return result("EndEmpty");
     }
+    if matches!(previous.as_str(), "held" | "told")
+        && next == "told"
+        && work == "none"
+        && next_work == "none"
+        && before
+            .get("requestRecovery")
+            .and_then(Value::as_array)
+            .and_then(|recovery| recovery.get(actor - 1))
+            .and_then(Value::as_bool)
+            == Some(true)
+        && phase_of(after, "runPhase")? == "none"
+    {
+        return result("RecoveryEnd");
+    }
     if next == "told" && previous != "told" && previous != "locked" {
         return result(if previous.starts_with("rec") {
             if before.get("runPhase") != after.get("runPhase") || completed_unit {
@@ -325,6 +339,12 @@ pub(super) fn infer(
         "ptrSync" => Some("PtrSync"),
         "recClr" => Some("RecClr"),
         "recClrSync" => Some("RecClrSync"),
+        // A collection that ends keeps no document; one that fails stops where it stood.
+        "collRead" | "collSync" | "collRem" | "collFsync"
+            if next_work == "done" && before.get("wdoc") == after.get("wdoc") =>
+        {
+            Some("CollFails")
+        }
         "collRead" => Some("CollRead"),
         "collSync" => Some("CollSync"),
         "collRem" => Some("CollRem"),
@@ -372,6 +392,7 @@ pub(super) fn infer(
         "dirAppendSync" => Some("DirectoryIntentSync"),
         "dirCreate" => Some("DirectoryCreate"),
         "dirRename" => Some("DirectoryRename"),
+        "dirResync" => Some("DirectoryResync"),
         "nodeRen" => Some("NodeRen"),
         "nodeSync" => Some("NodeSync"),
         "nodeDone" => Some("NodeDone"),
@@ -392,6 +413,8 @@ pub(super) fn infer(
         "directoryLive",
         "directoryDurable",
         "directoryTorn",
+        "directoryNamed",
+        "directoryNamedDurable",
         "wkeep",
         "wdoc",
         "wix",
@@ -449,7 +472,7 @@ pub(super) fn infer(
             _ if work == "none"
                 && matches!(
                     next_work,
-                    "txRen" | "dirAppend" | "dirAppendRepair" | "nodeRen"
+                    "txRen" | "dirAppend" | "dirAppendRepair" | "dirResync" | "nodeRen"
                 ) =>
             {
                 "TxBegin"

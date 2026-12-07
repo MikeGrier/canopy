@@ -165,9 +165,19 @@ fn an_upgrader_killed_after_intent_is_refused_to_source_writers_and_resumed_by_t
     let mut recovery = resumer.recovery().unwrap();
     while !recovery.progress().finished() {
         if recovery.progress().phase() == RecoveryPhase::UpgradeBody {
-            recovery.step_upgrade(unit).unwrap().agent_stamp.unwrap();
+            recovery
+                .step_upgrade(None, unit)
+                .unwrap()
+                .expect_progress()
+                .agent_stamp
+                .unwrap();
         } else {
-            recovery.step().unwrap().agent_stamp.unwrap();
+            recovery
+                .step(None)
+                .unwrap()
+                .expect_progress()
+                .agent_stamp
+                .unwrap();
         }
     }
     assert_eq!(resumer.properties().unwrap().agent_schema.current, 2);

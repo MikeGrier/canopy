@@ -13,6 +13,8 @@
 use super::coordinated::Coordinated;
 use super::surface::CLAIMS_DIR;
 use super::*;
+use acadia::coord::{CoordError, Waiting};
+use std::time::{Duration, Instant};
 
 /// What recovery does, in the order it does it.
 ///
@@ -68,6 +70,42 @@ pub struct RecoveryProgress {
     known: u64,
     total_grew: bool,
     finished: bool,
+}
+
+/// The result of one bounded recovery acquisition.
+#[derive(Debug)]
+#[must_use = "a timed-out step may be retried; a progressed step carries an independent stamp result"]
+pub enum RecoveryStep {
+    /// Exclusion was acquired and the step either did one unit or declared the run finished.
+    Progress(WriteOutcome<RecoveryProgress>),
+    /// The deadline passed before exclusion was acquired; the run did not change.
+    TimedOut,
+}
+
+impl RecoveryStep {
+    /// Returns the progressed outcome, or `None` when the step timed out.
+    pub fn into_progress(self) -> Option<WriteOutcome<RecoveryProgress>> {
+        match self {
+            RecoveryStep::Progress(outcome) => Some(outcome),
+            RecoveryStep::TimedOut => None,
+        }
+    }
+
+    /// Returns whether the acquisition reached its deadline without changing the run.
+    #[must_use]
+    pub const fn timed_out(&self) -> bool {
+        matches!(self, RecoveryStep::TimedOut)
+    }
+
+    /// Returns the progressed outcome when the caller supplied no timeout.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a bounded acquisition timed out.
+    pub fn expect_progress(self) -> WriteOutcome<RecoveryProgress> {
+        self.into_progress()
+            .expect("an unbounded recovery step timed out")
+    }
 }
 
 impl RecoveryProgress {
@@ -242,14 +280,19 @@ impl Recovery {
             observed_count: 0,
         };
         let _writer = store.enter_exclusion()?;
-        if store.has_unresolved_work()? && !store.writer.is_unresolved() {
+        let unresolved_work = store.has_unresolved_work()?;
+        if !store.writer.is_unresolved() && !unresolved_work {
+            run.finish_without_work();
+        } else if unresolved_work && !store.writer.is_unresolved() {
             let _recovering = RecoveringScope::enter(&store.coordination);
             store.coordination.begin(&store.root)?;
             store.coordination.fence_modification()?;
             store.writer.mark_unresolved();
         }
         run.observed_count = store.modifications()?;
-        run.settle_position()?;
+        if !run.finished {
+            run.settle_position()?;
+        }
         Ok(run)
     }
 
@@ -265,37 +308,68 @@ impl Recovery {
         }
     }
 
-    /// Does one unit of work, reporting progress and an independent stamp result in [`WriteOutcome`].
+    /// Does one unit of work, or declares the run finished when its next acquisition finds neither
+    /// recovery required nor unresolved work.
     ///
+    /// `timeout` bounds the wait for writer exclusion. `None` waits without bound, and
+    /// `Some(Duration::ZERO)` acquires only when exclusion is immediately available. A timed-out
+    /// acquisition returns [`RecoveryStep::TimedOut`] and changes neither this run nor the store.
     /// A step that fails leaves its unit to be done again by the next, and a step on a finished run
-    /// does nothing.
+    /// does nothing. A progressed step carries an independent stamp result in [`WriteOutcome`].
     ///
     /// # Errors
     ///
     /// The failure of the step's own work, which a later step retries.
-    pub fn step(&mut self) -> Result<WriteOutcome<RecoveryProgress>, StoreError> {
-        self.step_with_unit(None)
+    pub fn step(&mut self, timeout: Option<Duration>) -> Result<RecoveryStep, StoreError> {
+        self.step_with_unit(timeout, None)
     }
 
-    /// Supplies the idempotent unit required when recovery reaches an interrupted upgrade body.
+    /// Supplies the idempotent unit required when recovery reaches an interrupted upgrade body,
+    /// with the same bounded acquisition and outcome semantics as [`Recovery::step`].
     pub fn step_upgrade(
         &mut self,
+        timeout: Option<Duration>,
         mut unit: impl FnMut(&super::MigrationUnit<'_>) -> Result<(), StoreError>,
-    ) -> Result<WriteOutcome<RecoveryProgress>, StoreError> {
+    ) -> Result<RecoveryStep, StoreError> {
         self.store.refuse_unit_control()?;
-        self.step_with_unit(Some(&mut unit))
+        self.step_with_unit(timeout, Some(&mut unit))
     }
 
     fn step_with_unit(
         &mut self,
+        timeout: Option<Duration>,
         mut unit: Option<&mut RecoveryUnit<'_>>,
-    ) -> Result<WriteOutcome<RecoveryProgress>, StoreError> {
+    ) -> Result<RecoveryStep, StoreError> {
         let store = self.store.clone();
         let _lease = store.operation_lease()?;
         if self.finished {
-            return Ok(WriteOutcome::new(self.progress(), Ok(())));
+            return Ok(RecoveryStep::Progress(WriteOutcome::new(
+                self.progress(),
+                Ok(()),
+            )));
         }
-        let _writer = store.enter_exclusion()?;
+        let waiting = match timeout {
+            Some(duration) => {
+                let Some(deadline) = Instant::now().checked_add(duration) else {
+                    return Ok(RecoveryStep::TimedOut);
+                };
+                Waiting::Until(deadline)
+            }
+            None => Waiting::Wait,
+        };
+        let _writer = match store.enter_exclusion_waiting(waiting) {
+            Ok(writer) => writer,
+            Err(StoreError::Coordination(CoordError::TimedOut)) => {
+                return Ok(RecoveryStep::TimedOut);
+            }
+            Err(error) => return Err(error),
+        };
+        if !store.writer.is_unresolved() && !store.has_unresolved_work()? {
+            self.finish_without_work();
+            return Ok(RecoveryStep::Progress(
+                store.stamped(self.progress(), false),
+            ));
+        }
         let mut changed = false;
         let known_before = self.known;
         self.grew = false;
@@ -322,14 +396,16 @@ impl Recovery {
                 self.known -= units.saturating_sub(self.done_in_phase);
             }
             self.done_in_phase = 0;
-            if matches!(
-                self.phase,
-                RecoveryPhase::UpgradeBody | RecoveryPhase::Completion
-            ) && store.claims_left()?
-            {
-                self.phase = RecoveryPhase::Claims;
-                self.known += 1;
-            }
+        }
+        if matches!(
+            self.phase,
+            RecoveryPhase::UpgradeBody | RecoveryPhase::Completion
+        ) && store.claims_left()?
+        {
+            self.phase = RecoveryPhase::Claims;
+            self.units = None;
+            self.done_in_phase = 0;
+            self.known = self.done + FIXED_UNITS - 1;
         }
         self.settle_position()?;
         if !self.finished {
@@ -346,7 +422,10 @@ impl Recovery {
                 self.settle_position()?;
                 self.grew = self.known > known_before;
                 self.observed_count = store.modifications()?;
-                return Ok(WriteOutcome::new(self.progress(), outcome.agent_stamp));
+                return Ok(RecoveryStep::Progress(WriteOutcome::new(
+                    self.progress(),
+                    outcome.agent_stamp,
+                )));
             }
             changed = self.run_unit(&store)?;
             self.done += 1;
@@ -356,7 +435,18 @@ impl Recovery {
         self.grew = self.known > known_before;
         settled?;
         self.observed_count = store.modifications()?;
-        Ok(store.stamped(self.progress(), changed))
+        Ok(RecoveryStep::Progress(
+            store.stamped(self.progress(), changed),
+        ))
+    }
+
+    fn finish_without_work(&mut self) {
+        self.phase = RecoveryPhase::Completion;
+        self.units = Some(0);
+        self.done_in_phase = 0;
+        self.known = self.done;
+        self.grew = false;
+        self.finished = true;
     }
 
     /// Enters the next phase while the current one has no unit left, measuring each as it is
@@ -607,7 +697,9 @@ impl Store {
 
     /// Begins a recovery of this store, to be run a step at a time with [`Recovery::step`].
     ///
-    /// Each unit acquires and releases exclusion; no hold remains across caller calls.
+    /// The begin acquisition declares the run finished when it finds neither recovery required nor
+    /// unresolved work. Each later unit acquires and releases exclusion; no hold remains across
+    /// caller calls.
     ///
     /// # Errors
     ///
@@ -621,9 +713,8 @@ impl Store {
 
     /// Recovers the store, running every step to the end.
     ///
-    /// A store that needs none is left as it was found, apart from the work a clean store may
-    /// still owe: directories whose names were not made durable, and a document publication a
-    /// failed write left pending.
+    /// A store that needs none is left as it was found. A store with only unresolved data work
+    /// recovers that work without requiring an untrusted coordination state.
     ///
     /// # Errors
     ///
@@ -633,7 +724,7 @@ impl Store {
         let mut stamp = Ok(());
         let mut run = self.recovery()?;
         while !run.progress().finished() {
-            let outcome = run.step()?;
+            let outcome = run.step(None)?.expect_progress();
             if stamp.is_ok() {
                 stamp = outcome.agent_stamp;
             }

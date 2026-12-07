@@ -99,10 +99,10 @@ pub use store::{
     GENESIS_FORMAT_VERSION, GenesisConfig, LOCK_NAME, MARKER_NAME, MAX_REPLICA_COUNT,
     MAX_SHARD_WIDTH, MIGRATABLE_FORMAT_VERSION, MIGRATION_RECORD_NAME, Migration, MigrationUnit,
     PUBLICATION_RECORD_NAME, PointerRead, QUARANTINE_LIMIT, REPAIR_BACKLOG_LIMIT, Recovery,
-    RecoveryNeed, RecoveryPhase, RecoveryProgress, RejectedPrecondition, RepairOutcome,
-    SchemaUpgrade, SchemaVersions, Store, StoreError, StoreId, StoreOptions, StoreProperties,
-    StoreView, TransactionOutcome, UPGRADE_INTENT_NAME, UpgradeDrain, UpgradeProgress,
-    UpgradeRequest, WriteOutcome,
+    RecoveryNeed, RecoveryPhase, RecoveryProgress, RecoveryStep, RejectedPrecondition,
+    RepairOutcome, SchemaUpgrade, SchemaVersions, Store, StoreError, StoreId, StoreOptions,
+    StoreProperties, StoreView, TransactionOutcome, UPGRADE_INTENT_NAME, UpgradeDrain,
+    UpgradeProgress, UpgradeRequest, WriteOutcome,
 };
 pub use transaction::{
     Effect, MAX_APPEND_BYTES, MAX_APPEND_RESULT_BYTES, Precondition, Swap, SwapSet, SwapSetError,

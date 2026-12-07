@@ -256,7 +256,7 @@ DirectoryCreationFocused ==
       [] SoundnessFocus = "directory-creation-append-repair" -> wph = "dirAppendRepair"
       [] SoundnessFocus = "directory-creation-append-sync" -> wph = "dirAppendSync"
       [] SoundnessFocus = "directory-creation-create" ->
-            wph \in {"dirCreate", "dirRename"}
+            wph \in {"dirCreate", "dirRename", "dirResync"}
       [] SoundnessFocus = "directory-creation-sync" ->
             wph \in {"dirSync", "dirClear", "dirClearSync"}
       [] SoundnessFocus = "directory-creation-complete" -> wph = "dirDone"
@@ -264,7 +264,8 @@ DirectoryCreationFocused ==
             wph = "none" /\ \E holder \in Procs : runPhase[holder] = "directories"
       [] OTHER ->
             (wph \in {"txBegin", "dirAppend", "dirAppendRepair", "dirAppendSync",
-                      "dirCreate", "dirRename", "dirSync", "dirClear", "dirClearSync",
+                      "dirCreate", "dirRename", "dirResync", "dirSync", "dirClear",
+                      "dirClearSync",
                       "dirDone"}
              \/ (wph = "none" /\ \E holder \in Procs : runPhase[holder] = "directories"))
 

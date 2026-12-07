@@ -399,15 +399,19 @@ fn a_finished_recovery_step_is_still_an_operation_on_its_attachment() {
     let (_, store) = fixture();
     let mut run = store.recovery().unwrap();
     while !run.progress().finished() {
-        run.step().unwrap().agent_stamp.unwrap();
+        run.step(None)
+            .unwrap()
+            .expect_progress()
+            .agent_stamp
+            .unwrap();
     }
     let drain = store.drain_upgrade().unwrap();
     assert!(matches!(
-        run.step(),
+        run.step(None),
         Err(StoreError::AttachmentDraining { .. })
     ));
     drop(drain);
-    assert!(run.step().unwrap().finished());
+    assert!(run.step(None).unwrap().expect_progress().finished());
 }
 
 #[test]

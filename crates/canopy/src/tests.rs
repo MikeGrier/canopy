@@ -197,7 +197,8 @@ fn reopen_settled(vfs: &Arc<dyn Vfs>, store: Store) -> Store {
     let reopened = Store::open_unsourced(Arc::clone(vfs), root).unwrap();
     let mut run = reopened.recovery().unwrap();
     while run.progress().phase() != crate::RecoveryPhase::Collection {
-        run.step()
+        run.step(None)
+            .map(|step| step.expect_progress())
             .unwrap()
             .agent_stamp
             .expect("agent version stamp");

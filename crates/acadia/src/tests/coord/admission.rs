@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use test_timers::mpsc::recv_timeout;
 use test_timers::thread::sleep;
 
-use super::{LONG, on_every_implementation, participant};
+use super::{Backend, LONG, coordination_factories, on_every_implementation, participant};
 use crate::coord::file::FileCoordination;
 use crate::coord::{
     Access, Admission, Attachment, CoordError, Coordination, HeldTiers, ReaderSafety, TierHold,
@@ -23,6 +23,65 @@ const SETTLE: Duration = Duration::from_millis(50);
 
 fn attach(participant: &FileCoordination, access: Access) -> Box<dyn Attachment> {
     participant.attach(access, Waiting::Never).expect("attach")
+}
+
+#[test]
+fn a_timeout_at_the_second_lock_releases_everything() {
+    for factory in coordination_factories() {
+        let mem = Backend::mem();
+        let root = std::path::PathBuf::from(Backend::MEM_ROOT);
+        let policy = crate::FaultPolicy::new().inject_matching(
+            crate::FaultOp::LockUntil,
+            crate::PathMatcher::predicate(|_| true),
+            crate::Fault::Fail(crate::VfsErrorKind::TimedOut),
+            crate::When::OnCall(2),
+        );
+        let backend = std::sync::Arc::new(crate::FaultyFs::new(mem.another_process(), policy));
+        let participant = factory.open(backend, &root).expect("open participant");
+        assert!(matches!(
+            participant.attach(
+                Access::Write,
+                Waiting::Until(Instant::now() + Duration::from_secs(1)),
+            ),
+            Err(CoordError::TimedOut)
+        ));
+        drop(
+            participant
+                .attach(Access::Write, Waiting::Never)
+                .expect("the failed acquisition retained nothing"),
+        );
+    }
+}
+
+#[test]
+fn a_bounded_upgrade_timeout_leaves_the_participant_detached() {
+    for factory in coordination_factories() {
+        let mem = Backend::mem();
+        let root = std::path::PathBuf::from(Backend::MEM_ROOT);
+        let policy = crate::FaultPolicy::new().inject_matching(
+            crate::FaultOp::LockUntil,
+            crate::PathMatcher::predicate(|_| true),
+            crate::Fault::Fail(crate::VfsErrorKind::TimedOut),
+            crate::When::Once,
+        );
+        let backend = std::sync::Arc::new(crate::FaultyFs::new(mem.another_process(), policy));
+        let participant = factory.open(backend, &root).expect("open participant");
+        let attachment = participant
+            .attach(Access::Write, Waiting::Never)
+            .expect("attach");
+        assert!(matches!(
+            attachment.upgrade(
+                ReaderSafety::Safe,
+                Waiting::Until(Instant::now() + Duration::from_secs(1)),
+            ),
+            Err(CoordError::TimedOut)
+        ));
+        drop(
+            participant
+                .attach(Access::Write, Waiting::Never)
+                .expect("the upgrade left the participant detached"),
+        );
+    }
 }
 
 #[test]

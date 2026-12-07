@@ -27,7 +27,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use acadia::coord::CoordError;
+use acadia::coord::{CoordError, Waiting};
 use acadia::{FileType, Vfs, VfsError, VfsErrorKind, VfsLock};
 use serde::{Deserialize, Serialize};
 
@@ -71,7 +71,7 @@ pub use genesis::Migration;
 pub use management::{DiagnosticView, StoreProperties};
 pub use publication::PUBLICATION_RECORD_NAME;
 use publication::PublicationDurability;
-pub use recovery::{Recovery, RecoveryNeed, RecoveryPhase, RecoveryProgress};
+pub use recovery::{Recovery, RecoveryNeed, RecoveryPhase, RecoveryProgress, RecoveryStep};
 use repair::RepairBacklog;
 pub use repair::{BlobVerification, QUARANTINE_LIMIT, REPAIR_BACKLOG_LIMIT, RepairOutcome};
 pub use scrub::BacklogRepairReport;
@@ -777,35 +777,50 @@ impl Store {
     }
 
     /// Durably records that `dirs` are about to be created, before any of them is.
+    ///
+    /// A chain the record already names is not appended again: a creation retried after a
+    /// failure past its append would otherwise grow the record by a copy of the chain on every
+    /// retry, without bound under a persistent fault. The record is still flushed, because the
+    /// earlier append may not have been.
     fn record_dir_intent(&self, debt: &mut DirSyncDebt, dirs: &[&Path]) -> Result<(), StoreError> {
-        let mut text = String::new();
-        for dir in dirs {
-            if let Some(relative) = dir.strip_prefix(&self.root).ok().and_then(Path::to_str) {
-                text.push_str(relative);
-                text.push('\n');
-            }
-        }
+        let relatives: Vec<&str> = dirs
+            .iter()
+            .filter_map(|dir| dir.strip_prefix(&self.root).ok().and_then(Path::to_str))
+            .collect();
         let path = self.root.join(DIR_SYNC_DEBT_NAME);
+        let bytes = match self.vfs.read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == VfsErrorKind::NotFound => Vec::new(),
+            Err(error) => return Err(StoreError::Vfs(error)),
+        };
+        let complete = bytes
+            .iter()
+            .rposition(|&b| b == b'\n')
+            .map_or(0, |at| at + 1);
         if debt.torn {
-            // Cut back to the last complete record. The append's fsync below makes the
-            // shortened length durable along with the new records.
-            let bytes = match self.vfs.read(&path) {
-                Ok(bytes) => bytes,
-                Err(error) if error.kind() == VfsErrorKind::NotFound => Vec::new(),
-                Err(error) => return Err(StoreError::Vfs(error)),
-            };
-            let complete = bytes
-                .iter()
-                .rposition(|&b| b == b'\n')
-                .map_or(0, |at| at + 1);
+            // Cut back to the last complete record. The fsync below makes the shortened length
+            // durable along with any new records.
             if complete < bytes.len() {
                 self.vfs.truncate(&path, complete as u64)?;
             }
             debt.torn = false;
         }
-        if let Err(error) = self.vfs.append(&path, text.as_bytes()) {
-            debt.torn = true;
-            return Err(StoreError::Vfs(error));
+        let recorded = String::from_utf8_lossy(&bytes[..complete]);
+        let named: std::collections::HashSet<&str> = recorded.split('\n').collect();
+        let missing: Vec<&str> = relatives
+            .into_iter()
+            .filter(|relative| !named.contains(relative))
+            .collect();
+        if !missing.is_empty() {
+            let mut text = String::new();
+            for relative in missing {
+                text.push_str(relative);
+                text.push('\n');
+            }
+            if let Err(error) = self.vfs.append(&path, text.as_bytes()) {
+                debt.torn = true;
+                return Err(StoreError::Vfs(error));
+            }
         }
         self.vfs.fsync(&path)?;
         if !debt.name_synced {
@@ -898,47 +913,37 @@ impl Store {
     }
 
     pub(crate) fn try_enter_exclusion(&self) -> Result<Option<WriterGuard>, StoreError> {
-        let lease = self.operation_lease()?;
-        self.refuse_if_read_only()?;
-        let Some(mut guard) = self.writer.try_enter() else {
-            return Ok(None);
-        };
-        guard.lease = Some(lease);
-        if self.writer.held_depth() == 1 {
-            let acquired = self.coordination.try_acquire();
-            let (acquired, changed) = match acquired {
-                Ok(acquired) => acquired,
-                Err(StoreError::Coordination(CoordError::WouldWait)) => return Ok(None),
-                Err(error) => return Err(error),
-            };
-            guard.other_holder = changed;
-            if acquired.recovery_required() {
-                self.writer.mark_unresolved();
-            } else {
-                self.writer.clear_unresolved();
-            }
-            if changed {
-                self.log_durability.invalidate();
-                self.publication.invalidate();
-                *self
-                    .unsynced_dirs
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner) = DirSyncDebt::default();
-            }
-            self.refresh_stamp_generation(acquired, changed);
+        match self.enter_exclusion_waiting(Waiting::Never) {
+            Ok(guard) => Ok(Some(guard)),
+            Err(StoreError::Coordination(CoordError::WouldWait)) => Ok(None),
+            Err(error) => Err(error),
         }
-        guard.coordination = Some(Arc::clone(&self.coordination));
-        guard.store = Some(self.clone());
-        Ok(Some(guard))
     }
 
     pub(crate) fn enter_exclusion(&self) -> Result<WriterGuard, StoreError> {
+        self.enter_exclusion_waiting(Waiting::Wait)
+    }
+
+    pub(crate) fn enter_exclusion_waiting(
+        &self,
+        waiting: Waiting,
+    ) -> Result<WriterGuard, StoreError> {
         let lease = self.operation_lease()?;
         self.refuse_if_read_only()?;
-        let mut guard = self.writer.enter();
+        let mut guard = match waiting {
+            Waiting::Wait => self.writer.enter(),
+            Waiting::Until(deadline) => self
+                .writer
+                .enter_until(deadline)
+                .ok_or(StoreError::Coordination(CoordError::TimedOut))?,
+            Waiting::Never => self
+                .writer
+                .try_enter()
+                .ok_or(StoreError::Coordination(CoordError::WouldWait))?,
+        };
         guard.lease = Some(lease);
         if self.writer.held_depth() == 1 {
-            let (acquired, changed) = self.coordination.acquire()?;
+            let (acquired, changed) = self.coordination.acquire_waiting(waiting)?;
             guard.other_holder = changed;
             if acquired.recovery_required() {
                 self.writer.mark_unresolved();

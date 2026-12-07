@@ -19,6 +19,8 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(windows)]
+use std::time::Instant;
 
 use crate::{
     DirEntry, FileType, LockMode, LockSpan, Metadata, Vfs, VfsError, VfsErrorKind, VfsLock,
@@ -30,6 +32,40 @@ compile_error!("acadia's OsFs supports Unix and Windows targets only");
 
 #[cfg(test)]
 mod tests;
+#[cfg(unix)]
+mod unix_wait;
+
+#[cfg(all(unix, test))]
+pub(crate) use unix_wait::Observation as UnixWaitObservation;
+
+#[cfg(all(unix, test))]
+pub(crate) fn observe_bounded_wait(
+    path: &Path,
+    mode: LockMode,
+    span: LockSpan,
+) -> Option<UnixWaitObservation> {
+    unix_wait::observe(path, mode, span)
+}
+
+#[cfg(all(unix, test))]
+pub(crate) fn before_next_bounded_claim(
+    path: &Path,
+    mode: LockMode,
+    span: LockSpan,
+    hook: impl Fn() + Send + Sync + 'static,
+) {
+    unix_wait::before_next_claim(path, mode, span, hook);
+}
+
+#[cfg(all(unix, test))]
+pub(crate) fn before_next_kernel_lock_wait(
+    path: &Path,
+    mode: LockMode,
+    span: LockSpan,
+    hook: impl Fn() + Send + Sync + 'static,
+) {
+    unix_wait::before_next_kernel_wait(path, mode, span, hook);
+}
 
 /// The real filesystem: a [`Vfs`] implemented as a thin passthrough over
 /// `std::fs`.
@@ -181,7 +217,12 @@ fn release_unix_lock(file: &fs::File) {
 
 /// Opens or creates `path` without following a final symlink or reparse point, and refuses
 /// anything except a regular file. `exclusive_share` requests Windows handle exclusion.
-fn open_lock_file(path: &Path, exclusive_share: bool, create: bool) -> io::Result<fs::File> {
+fn open_lock_file(
+    path: &Path,
+    exclusive_share: bool,
+    create: bool,
+    overlapped: bool,
+) -> io::Result<fs::File> {
     let mut options = OpenOptions::new();
     options
         .read(true)
@@ -197,13 +238,21 @@ fn open_lock_file(path: &Path, exclusive_share: bool, create: bool) -> io::Resul
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
-        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_OVERLAPPED,
+        };
 
-        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+        let mut flags = FILE_FLAG_OPEN_REPARSE_POINT;
+        if overlapped {
+            flags |= FILE_FLAG_OVERLAPPED;
+        }
+        options.custom_flags(flags);
         if exclusive_share {
             options.share_mode(0);
         }
     }
+    #[cfg(not(windows))]
+    let _ = overlapped;
     let file = options.open(path)?;
     if !file.metadata()?.is_file() {
         return Err(io::Error::new(
@@ -222,7 +271,7 @@ fn open_lock_file(path: &Path, exclusive_share: bool, create: bool) -> io::Resul
 /// operation and cannot race.
 #[cfg(windows)]
 fn open_exclusive(path: &Path) -> io::Result<fs::File> {
-    open_lock_file(path, true, true)
+    open_lock_file(path, true, true, false)
 }
 
 /// Opens `path` and takes a non-blocking exclusive `flock` on the handle.
@@ -234,7 +283,7 @@ fn open_exclusive(path: &Path) -> io::Result<fs::File> {
 fn open_exclusive(path: &Path) -> io::Result<fs::File> {
     use std::os::unix::io::AsRawFd;
 
-    let handle = open_lock_file(path, false, true)?;
+    let handle = open_lock_file(path, false, true, false)?;
     // SAFETY: `handle` owns a valid open descriptor for the duration of the call.
     if unsafe { libc::flock(handle.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         return Err(io::Error::last_os_error());
@@ -250,6 +299,8 @@ struct OsRangeLock {
     start: u64,
     #[cfg(windows)]
     len: u64,
+    #[cfg(windows)]
+    overlapped: bool,
 }
 
 impl VfsLock for OsRangeLock {}
@@ -259,7 +310,7 @@ impl Drop for OsRangeLock {
         // Windows releases a closed handle's locks only when the system gets to it, so a
         // successor taking the lock straight after the drop could still be refused.
         #[cfg(windows)]
-        let _ = unlock_range(&self.file, self.start, self.len);
+        let _ = unlock_range(&self.file, self.start, self.len, self.overlapped);
         #[cfg(unix)]
         release_unix_lock(&self.file);
     }
@@ -314,28 +365,149 @@ fn lock_range(file: &fs::File, mode: LockMode, start: u64, len: u64, wait: bool)
     }
 }
 
-/// Releases the lock [`lock_range`] took on `file`.
+/// Waits for `event`, without waking early, until it is signalled or `deadline` has passed.
 #[cfg(windows)]
-fn unlock_range(file: &fs::File, start: u64, len: u64) -> io::Result<()> {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::UnlockFileEx;
+fn wait_for_lock_event(event: &win_sync_sys::Event, deadline: Instant) -> io::Result<bool> {
+    use std::os::windows::io::AsHandle;
+    use std::time::Duration;
+    use win_sync_sys::{WaitOutcome, wait_for_single_object};
 
-    let mut overlapped = overlapped_at(start);
-    // SAFETY: as for `LockFileEx` in `lock_range`.
-    let unlocked = unsafe {
-        UnlockFileEx(
+    const LONGEST_WAIT: Duration = Duration::from_millis(u32::MAX as u64 - 1);
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Ok(false);
+        }
+        match wait_for_single_object(event.as_handle(), Some(remaining.min(LONGEST_WAIT)))? {
+            WaitOutcome::Signalled => return Ok(true),
+            WaitOutcome::TimedOut => {}
+            other => {
+                return Err(io::Error::other(format!(
+                    "a wait on a lock event ended as {other:?}"
+                )));
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn finish_overlapped_lock(
+    file: &fs::File,
+    overlapped: &mut windows_sys::Win32::System::IO::OVERLAPPED,
+) -> io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::IO::GetOverlappedResult;
+
+    let mut transferred = 0;
+    // SAFETY: the handle is live and the overlapped operation has been submitted; the call owns
+    // the same stack storage until the kernel reports the terminal result.
+    if unsafe {
+        GetOverlappedResult(
             file.as_raw_handle(),
+            overlapped,
+            &mut transferred,
+            true.into(),
+        )
+    } != 0
+    {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// Locks a range on an overlapped handle, returning false only when the deadline's cancel won.
+#[cfg(windows)]
+fn lock_range_until_before_cancel(
+    file: &fs::File,
+    mode: LockMode,
+    start: u64,
+    len: u64,
+    deadline: Instant,
+    before_cancel: impl FnOnce(&win_sync_sys::Event),
+) -> io::Result<bool> {
+    use std::os::windows::io::{AsHandle, AsRawHandle};
+    use win_sync_sys::ResetMode;
+    use windows_sys::Win32::Foundation::{
+        ERROR_IO_PENDING, ERROR_NOT_FOUND, ERROR_OPERATION_ABORTED,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{LOCKFILE_EXCLUSIVE_LOCK, LockFileEx};
+    use windows_sys::Win32::System::IO::CancelIoEx;
+
+    let event = win_sync_sys::Event::new(ResetMode::Manual, false)?;
+    let mut overlapped = overlapped_at(start);
+    overlapped.hEvent = event.as_handle().as_raw_handle();
+    let flags = if mode == LockMode::Exclusive {
+        LOCKFILE_EXCLUSIVE_LOCK
+    } else {
+        0
+    };
+    // SAFETY: the handle and OVERLAPPED, including its event, stay live until the submitted
+    // operation completes or is cancelled and completion has been observed.
+    let started = unsafe {
+        LockFileEx(
+            file.as_raw_handle(),
+            flags,
             0,
             len as u32,
             (len >> 32) as u32,
             &mut overlapped,
         )
     };
-    if unlocked == 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
+    if started != 0 {
+        return Ok(true);
     }
+    let submitted = io::Error::last_os_error();
+    if submitted.raw_os_error() != Some(ERROR_IO_PENDING as i32) {
+        return Err(submitted);
+    }
+    if wait_for_lock_event(&event, deadline)? {
+        finish_overlapped_lock(file, &mut overlapped)?;
+        return Ok(true);
+    }
+    before_cancel(&event);
+
+    // SAFETY: CancelIoEx targets exactly this outstanding request on this live handle.
+    let cancelled = unsafe { CancelIoEx(file.as_raw_handle(), &overlapped) };
+    let cancellation_error = if cancelled == 0 {
+        let error = io::Error::last_os_error();
+        (error.raw_os_error() != Some(ERROR_NOT_FOUND as i32)).then_some(error)
+    } else {
+        None
+    };
+    match finish_overlapped_lock(file, &mut overlapped) {
+        Ok(()) => Ok(true),
+        Err(error) if error.raw_os_error() == Some(ERROR_OPERATION_ABORTED as i32) => Ok(false),
+        Err(error) => Err(cancellation_error.unwrap_or(error)),
+    }
+}
+
+/// Releases the lock `file` holds.
+#[cfg(windows)]
+fn unlock_range(file: &fs::File, start: u64, len: u64, overlapped: bool) -> io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::ERROR_IO_PENDING;
+    use windows_sys::Win32::Storage::FileSystem::UnlockFileEx;
+
+    let mut operation = overlapped_at(start);
+    // SAFETY: the handle and operation stay live until this function observes completion.
+    let unlocked = unsafe {
+        UnlockFileEx(
+            file.as_raw_handle(),
+            0,
+            len as u32,
+            (len >> 32) as u32,
+            &mut operation,
+        )
+    };
+    if unlocked != 0 {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    if !overlapped || error.raw_os_error() != Some(ERROR_IO_PENDING as i32) {
+        return Err(error);
+    }
+    finish_overlapped_lock(file, &mut operation)
 }
 
 /// Takes an open-file-description lock on `len` bytes of `file` from `start`, waiting for a
@@ -470,7 +642,7 @@ fn take_span_lock(
         )
         .with_path(path));
     };
-    let file = open_lock_file(path, false, create).map_err(|e| err(op, path, &e))?;
+    let file = open_lock_file(path, false, create, false).map_err(|e| err(op, path, &e))?;
     match lock_span(&file, mode, span, wait) {
         Ok(()) => {
             #[cfg(not(windows))]
@@ -481,12 +653,69 @@ fn take_span_lock(
                 start,
                 #[cfg(windows)]
                 len: end - start,
+                #[cfg(windows)]
+                overlapped: false,
             }))
         }
         Err(e) if is_lock_contention(&e) => {
             Err(VfsError::new(VfsErrorKind::Locked, op, e.to_string()).with_path(path))
         }
         Err(e) => Err(err(op, path, &e)),
+    }
+}
+
+#[cfg(windows)]
+fn take_span_lock_until(
+    path: &Path,
+    mode: LockMode,
+    span: LockSpan,
+    deadline: Instant,
+) -> VfsResult<Box<dyn VfsLock>> {
+    take_span_lock_until_before_cancel(path, mode, span, deadline, |_| {})
+}
+
+#[cfg(all(windows, test))]
+pub(crate) fn lock_until_before_cancel(
+    path: &Path,
+    mode: LockMode,
+    span: LockSpan,
+    deadline: Instant,
+    before_cancel: impl FnOnce(&win_sync_sys::Event),
+) -> VfsResult<Box<dyn VfsLock>> {
+    take_span_lock_until_before_cancel(path, mode, span, deadline, before_cancel)
+}
+
+#[cfg(windows)]
+fn take_span_lock_until_before_cancel(
+    path: &Path,
+    mode: LockMode,
+    span: LockSpan,
+    deadline: Instant,
+    before_cancel: impl FnOnce(&win_sync_sys::Event),
+) -> VfsResult<Box<dyn VfsLock>> {
+    let Some((start, end)) = span.bounds() else {
+        return Err(VfsError::new(
+            VfsErrorKind::InvalidInput,
+            "lock_until",
+            "a range must be non-empty and end at or before LockSpan::MAX_END",
+        )
+        .with_path(path));
+    };
+    let file = open_lock_file(path, false, true, true).map_err(|e| err("lock_until", path, &e))?;
+    match lock_range_until_before_cancel(&file, mode, start, end - start, deadline, before_cancel) {
+        Ok(true) => Ok(Box::new(OsRangeLock {
+            file,
+            start,
+            len: end - start,
+            overlapped: true,
+        })),
+        Ok(false) => Err(VfsError::new(
+            VfsErrorKind::TimedOut,
+            "lock_until",
+            "the lock wait's deadline passed",
+        )
+        .with_path(path)),
+        Err(e) => Err(err("lock_until", path, &e)),
     }
 }
 
@@ -863,6 +1092,30 @@ impl Vfs for OsFs {
     fn lock(&self, path: &Path, mode: LockMode, span: LockSpan) -> VfsResult<Box<dyn VfsLock>> {
         validate_path_components(path, "lock")?;
         take_span_lock(path, "lock", mode, span, true, true)
+    }
+
+    #[cfg(windows)]
+    fn lock_until(
+        &self,
+        path: &Path,
+        mode: LockMode,
+        span: LockSpan,
+        deadline: Instant,
+    ) -> VfsResult<Box<dyn VfsLock>> {
+        validate_path_components(path, "lock_until")?;
+        take_span_lock_until(path, mode, span, deadline)
+    }
+
+    #[cfg(unix)]
+    fn lock_until(
+        &self,
+        path: &Path,
+        mode: LockMode,
+        span: LockSpan,
+        deadline: std::time::Instant,
+    ) -> VfsResult<Box<dyn VfsLock>> {
+        validate_path_components(path, "lock_until")?;
+        unix_wait::lock_until(path, mode, span, deadline)
     }
 
     fn lock_existing(

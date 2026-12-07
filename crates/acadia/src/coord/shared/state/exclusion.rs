@@ -1,6 +1,7 @@
 // Copyright (c) Michael Grier.
 
 use super::*;
+use crate::coord::error::coord_lock_error;
 use crate::coord::{
     Acquired, ExclusionHold, Generation, ModificationEnd, Purpose, RecoveryDiscovery, RecoveryNeed,
     RestartRecognition, Waiting, WriterExclusion,
@@ -65,15 +66,10 @@ impl SharedState {
         self.alive()?;
         let lock = match waiting {
             Waiting::Wait => self.vfs.lock(path, mode, LockSpan::File),
+            Waiting::Until(deadline) => self.vfs.lock_until(path, mode, LockSpan::File, deadline),
             Waiting::Never => self.vfs.try_lock(path, mode, LockSpan::File),
         }
-        .map_err(|error| {
-            if error.kind() == VfsErrorKind::Locked {
-                CoordError::WouldWait
-            } else {
-                error.into()
-            }
-        })?;
+        .map_err(coord_lock_error)?;
         self.alive()?;
         let mut held = self.holds_guard()?;
         self.not_abandoned()?;

@@ -41,11 +41,11 @@ if (-not (Test-Path -LiteralPath $baseControl)) {
     exit 2
 }
 if (-not (Test-Path -LiteralPath $Jar)) {
-    Write-Error "tla2tools.jar not found at $Jar; see .github/copilot-instructions.md" -ErrorAction Continue
+    Write-Error "tla2tools.jar not found at $Jar; see .github/instructions/tla.instructions.md" -ErrorAction Continue
     exit 2
 }
 if (-not (Get-Command java -ErrorAction SilentlyContinue)) {
-    Write-Error 'java not found on PATH; see .github/copilot-instructions.md' -ErrorAction Continue
+    Write-Error 'java not found on PATH; see .github/instructions/tla.instructions.md' -ErrorAction Continue
     exit 2
 }
 
@@ -142,9 +142,10 @@ $probeTool = Join-Path $PSScriptRoot 'run-probes.ps1'
     '---- MODULE Toy ----', 'EXTENDS Naturals', 'VARIABLES x, y', 'vars == <<x, y>>',
     'Init == x = 0 /\ y = 0', 'Step == x < 3 /\ x'' = x + 1 /\ UNCHANGED y', 'Flip == y'' = 1 - y /\ UNCHANGED x',
     'Next == Step \/ Flip', 'Spec == Init /\ [][Next]_vars', 'TypeOK == x \in 0..3 /\ y \in 0..1',
+    'Focus == y <= 1', 'ToyView == <<x, y>>',
     '\* x reaches 3.', 'Witness_XReaches3 == x # 3', 'Witness_YFlips == y # 1', '====') -join "`n") + "`n"), $utf8)
 function New-ToyCfg([string]$name, [string]$header, [string]$check) {
-    [IO.File]::WriteAllText((Join-Path $toyDir "$name.cfg"), "\* $header`nSPECIFICATION Spec`nINVARIANT $check`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $toyDir "$name.cfg"), "\* $header`nSPECIFICATION Spec`nCONSTRAINT Focus`nVIEW ToyView`nINVARIANT $check`n", $utf8)
 }
 New-ToyCfg 'Toy' 'every invariant and property holds.' 'TypeOK'
 New-ToyCfg 'Toy-Witness-XReaches3' 'TLC must report Witness_XReaches3 violated.' 'Witness_XReaches3'
@@ -190,6 +191,8 @@ Check 'an edit to a .cfg selects that configuration only' ($cfg.Text -match '(?m
 $probe = @('-Spec', $toy, '-Record', $probeRecord)
 $caught = Run-Probes $probe
 Check 'the toy probe is caught' ($caught.Exit -eq 0 -and $caught.Text -match '(?m)^CAUGHT\s+step-past-the-bound') "exit $($caught.Exit)"
+$probeCfg = Get-Content -LiteralPath (Join-Path $repoRoot '.scratch/probes/step-past-the-bound/probe-step-past-the-bound.cfg') -Raw
+Check 'a property-restricted probe keeps its base constraint and view' ($probeCfg -match '(?m)^CONSTRAINT Focus$' -and $probeCfg -match '(?m)^VIEW ToyView$')
 $noProbe = Run-Probes ($probe + @('-Changed', '-List'))
 Check 'nothing changed: no probe is selected' ($noProbe.Text -match '(?m)^selected: 0 of 1$')
 Edit-Toy $toy 'Flip == y'' = 1 - y' 'Flip == y'' = (1 - y) % 2'
