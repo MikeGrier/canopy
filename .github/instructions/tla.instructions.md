@@ -34,9 +34,12 @@ below name it unchanged.
   ```
 
   The SHA-256 must be
-  `df7cef5d37bcca879817424c001696e07fd094d68a72690449af3045fd972469` (GitHub's published
-  digest for the current release asset). Changing the pinned version is a deliberate change to this
-  section, not a silent upgrade.
+  `28db9aefb82351b746c3d87cfab58a9c82ae704ebcc9ee7544b79e68462d6f1b` (GitHub's published
+  digest for the asset uploaded 2026-12-06, which reports
+  `TLC2 Version 2026.12.06.053005 (rev: ee917f6)`). `v1.8.0` is a rolling pre-release: upstream
+  replaces its jar with each new build, so a digest mismatch on a fresh download means the asset
+  moved, not that the download is corrupt. Re-pinning to a newer build is a deliberate change to
+  this section and to [tla-sweep.yml](../workflows/tla-sweep.yml), not a silent upgrade.
 
 - Apalache **v0.63.0**, kept outside the repository at
   `%USERPROFILE%\.apalache\0.63.0\apalache-0.63.0\`:

@@ -46,7 +46,7 @@ jobs:
           $jar = Join-Path $dir 'tla2tools.jar'
           Invoke-WebRequest -Uri 'https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar' -OutFile $jar -UseBasicParsing
           $hash = (Get-FileHash -LiteralPath $jar -Algorithm SHA256).Hash
-          if ($hash -ne 'DF7CEF5D37BCCA879817424C001696E07FD094D68A72690449AF3045FD972469') {
+          if ($hash -ne '28DB9AEFB82351B746C3D87CFAB58A9C82AE704EBCC9EE7544B79E68462D6F1B') {
             throw "tla2tools.jar has digest $hash, not the pinned one from https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar"
           }
 
