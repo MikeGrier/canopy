@@ -183,7 +183,7 @@ fn interrupted_shared_schema_upgrade_resumes_with_target_units() {
     );
     survivor.expect("opening");
     survivor.expect("opened");
-    survivor.expect("recovered");
+    survivor.expect_recovered();
     let diagnostic = DiagnosticView::open_with_coordination(
         vfs(),
         root.path(),

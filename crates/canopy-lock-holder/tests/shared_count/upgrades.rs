@@ -2,8 +2,8 @@
 
 use super::*;
 use canopy::{
-    Agent, DiagnosticView, MigrationUnit, RecoveryPhase, SchemaLayer, Swap, SwapSet,
-    UPGRADE_INTENT_NAME, UpgradeRequest,
+    Agent, DiagnosticView, MigrationUnit, SchemaLayer, Swap, SwapSet, UPGRADE_INTENT_NAME,
+    UpgradeRequest,
 };
 
 const UNITS: u64 = 3;
@@ -95,7 +95,7 @@ fn assert_migrated(root: &Path, target: u32) {
 
 fn resume_process(root: &Path, target: u32) {
     let mut survivor = opened(root, "resume-upgrade", target);
-    survivor.expect("recovered");
+    survivor.expect_recovered();
     assert_migrated(root, target);
     survivor.command("write");
     survivor.expect("wrote:0");
@@ -164,21 +164,12 @@ fn an_upgrader_killed_after_intent_is_refused_to_source_writers_and_resumed_by_t
     assert!(found.required());
     let mut recovery = resumer.recovery().unwrap();
     while !recovery.progress().finished() {
-        if recovery.progress().phase() == RecoveryPhase::UpgradeBody {
-            recovery
-                .step_upgrade(None, unit)
-                .unwrap()
-                .expect_progress()
-                .agent_stamp
-                .unwrap();
-        } else {
-            recovery
-                .step(None)
-                .unwrap()
-                .expect_progress()
-                .agent_stamp
-                .unwrap();
-        }
+        recovery
+            .step_upgrade(None, unit)
+            .unwrap()
+            .expect_progress()
+            .agent_stamp
+            .unwrap();
     }
     assert_eq!(resumer.properties().unwrap().agent_schema.current, 2);
     assert!(

@@ -120,16 +120,8 @@ remaining items are for all qualify. A finding that is work gets an item of its 
 - [x] <a id="stateless-recovery-steps"></a>**M13-12** -- A recovery step chooses its unit from
   durable state alone. -> [completed 2026-12-08](COMPLETED-CHECKLIST.md#m13-12)
 
-- [ ] <a id="recovery-error-ends-the-instance"></a>**M13-13** -- An I/O error inside a recovery
-  unit ends the instance cleanly: it releases exclusion and refuses every later write and recovery
-  step, and a new instance recovers. This takes the signed-off simplification "A fault while
-  handling a fault may end in a clean terminal state" for recovery (engineer, 2026-12-07); the
-  model gains an I/O-failure action inside a unit that becomes that end, while a release between
-  completed units remains ordinary.
-
-  Verify: a `Store` test shows a failed unit leaves the instance refusing writes and recovery while
-  a new instance recovers; the replay passes; the one-process closures pass; every item-tier
-  configuration keeps its outcome or is restated with its reason recorded.
+- [x] <a id="recovery-error-ends-the-instance"></a>**M13-13** -- An I/O error inside a recovery
+  unit ends the instance cleanly. -> [completed 2026-12-09](COMPLETED-CHECKLIST.md#m13-13)
 
 - [ ] <a id="depth-bounded-model-checking"></a>**M13-14** -- `run-tlc.ps1 -Depth N` bounds a
   model-checking run. It passes TLC's `-depth`, which only simulation reads: a breadth-first run

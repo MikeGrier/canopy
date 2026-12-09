@@ -89,15 +89,17 @@ pub(super) fn resume(
     text: &str,
 ) -> Result<(), String> {
     let mut recovery = store.recovery().map_err(|error| error.to_string())?;
+    // A step chooses its unit from durable state, so the migration unit is offered to every step
+    // and used only by one that reaches an interrupted upgrade body. Each step is reported so a
+    // watcher can bound every unit rather than the whole resumption.
     while !recovery.progress().finished() {
-        if recovery.progress().phase() == canopy::RecoveryPhase::UpgradeBody {
-            checked(
-                recovery
-                    .step_upgrade(None, |context| unit(context, node, document, text))
-                    .map(|step| step.expect_progress()),
-            )?;
-        } else {
-            checked(recovery.step(None).map(|step| step.expect_progress()))?;
+        let progress = checked(
+            recovery
+                .step_upgrade(None, |context| unit(context, node, document, text))
+                .map(|step| step.expect_progress()),
+        )?;
+        if let Some(phase) = progress.unit_phase() {
+            say(&format!("recovery-step:{phase:?}"));
         }
     }
     Ok(())

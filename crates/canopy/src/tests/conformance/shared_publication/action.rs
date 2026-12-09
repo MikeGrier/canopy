@@ -278,6 +278,9 @@ pub(super) fn infer(
     if previous.starts_with("rec") && next == "closed" {
         return result("RecoveryUnitEnd");
     }
+    if previous.starts_with("rec") && next == "detached" {
+        return result("RecoveryUnitFails");
+    }
     if next == "told" && previous != "told" && previous != "locked" {
         return result(if previous.starts_with("rec") {
             if completed_unit {

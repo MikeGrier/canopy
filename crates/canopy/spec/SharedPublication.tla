@@ -7,10 +7,13 @@
 (*                                                                         *)
 (* It extends Coordination.tla with documents and caller-driven recovery.  *)
 (* Each recovery acquisition chooses its unit from durable state. Another  *)
-(* holder can intervene between units, and the next acquisition chooses   *)
-(* again from what is durable then. The configurations name a scenario of *)
-(* writers with no registry, no upgrade, no clones, no reads and no        *)
-(* discovery, and the contract's actions for those are left out.           *)
+(* holder can intervene between units, and the next acquisition chooses    *)
+(* again from what is durable then. An I/O error inside a unit ends the    *)
+(* instance that met it: the fence stays set, exclusion is released, and   *)
+(* the process is detached and may attach again as a new instance. The     *)
+(* configurations name a scenario of writers with no registry, no upgrade, *)
+(* no clones, no reads and no discovery, and the contract's actions for    *)
+(* those are left out.                                                     *)
 (*                                                                         *)
 (* A document is PointerPublication.tla's: pointer replicas, each with a   *)
 (* live and a durable value, blob replicas holding sets of versions, and a *)
@@ -432,6 +435,25 @@ RunUnitEnd(holder) ==
     /\ log' = IF wph = "txDone" /\ log # "empty" THEN "empty" ELSE log
     /\ UNCHANGED <<adm, req, fence, trusted, count, gen, a, b, shared, stage, ptgt,
                    handle, reader, terminatedIn, counts, docs>>
+
+\* An I/O error inside a recovery unit ends the instance that met it (DESIGN-NOTES "An I/O
+\* error inside a recovery unit ends the instance"), the engineer's signed-off clean stop for a
+\* fault while handling a fault. It may meet the unit at any of its steps, the read that chooses
+\* it and the reads after its work included. The fence stays set, exclusion and the ownership
+\* record are released, and the handle refuses everything from then on: the process is detached,
+\* its handle's state forgotten, and may attach again as a new instance, which may recover. What
+\* the unit made durable stays. A release between completed units remains RunUnitEnd's.
+RecoveryUnitFails(holder) ==
+    /\ W(holder) /\ pc[holder] \in RecStates
+    /\ rst[holder] = "out"
+    /\ pc' = Set(pc, holder, "detached")
+    /\ att' = Set(att, holder, "off")
+    /\ lockHolder' = None /\ owner' = None
+    /\ fence' = TRUE
+    /\ Forget(holder)
+    /\ wph' = "none" /\ wdoc' = 0 /\ wix' = 1 /\ wkeep' = {} /\ txnDoc' = 0
+    /\ UNCHANGED <<areq, lease, reg, schema, req, trusted, count, gen, store,
+                   terminatedIn, counts, docs>>
 
 DirectorySync(holder) ==
     /\ W(holder) /\ wph = "dirSync"
@@ -1367,7 +1389,8 @@ RequestIntent ==
             /\ pc[holder] = "idle" /\ pc'[holder] = "waiting"
             /\ requestRecovery' = Set(requestRecovery, holder, recovering)
     ELSE requestRecovery' = [holder \in Procs |->
-            IF RunUnitFinished(holder) /\ pc'[holder] = "told"
+            IF \/ RunUnitFinished(holder) /\ pc'[holder] = "told"
+               \/ pc[holder] \in RecStates /\ pc'[holder] = "detached"
             THEN FALSE ELSE requestRecovery[holder]]
 
 Kinds ==
@@ -1431,7 +1454,8 @@ SpNextCore ==
               \/ Quiet(ReadAfter(p)) \/ Quiet(ReadAfter1(p)) \/ Quiet(ReadAfter2(p))
           \/ \E d \in Docs : ReportedReadAfter(p, d)
           \/ Quiet(Sweep(p)) \/ (Quiet(Quiesce(p)) /\ ~requestRecovery[p])
-            \/ SRunStart(p) \/ SRunEnd(p) \/ RunUnitEnd(p) \/ Quiet(RecWhole(p)) \/ SRecSwap1(p)
+            \/ SRunStart(p) \/ SRunEnd(p) \/ RunUnitEnd(p) \/ RecoveryUnitFails(p)
+            \/ Quiet(RecWhole(p)) \/ SRecSwap1(p)
               \/ DirectorySync(p) \/ DirectoryClear(p) \/ DirectoryClearSync(p)
             \/ Quiet(RecSwap2(p)) \/ SRecEnd(p) \/ SRunComplete(p)
             \/ SRecSweep(p)
@@ -1524,6 +1548,7 @@ BacklogLost ==
     \/ crashes' # crashes
     \/ \E p \in Procs : pc[p] # "exited" /\ pc'[p] = "exited"
     \/ \E p \in Procs : pc[p] # "terminated" /\ pc'[p] = "terminated"
+    \/ \E p \in Procs : pc[p] \in RecStates /\ pc'[p] = "detached"
 
 BacklogEntryFromRead ==
     BacklogEntry(wdoc', CHOOSE version \in wkeep' : TRUE)
@@ -1558,11 +1583,14 @@ SpFileNext == SpNext /\ (crashes' # crashes /\ ~fence => ~fence')
 
 SpFileSpec == SpInit /\ [][SpFileNext]_spvars
 
+\* Under shared coordination the completion unit's count publication is an atomic step that
+\* cannot fail, so neither a stop nor a failed unit is taken there; a stop also needs an I/O step.
 SpSharedNext ==
     /\ SpNext
     /\ ~\E holder \in Procs :
-            pc[holder] \in RecStates /\ pc'[holder] = "told"
-                /\ (wph' = wph \/ DurableRecoveryPhase = "completion")
+            /\ pc[holder] \in RecStates
+            /\ \/ pc'[holder] = "told" /\ (wph' = wph \/ DurableRecoveryPhase = "completion")
+               \/ pc'[holder] = "detached" /\ DurableRecoveryPhase = "completion"
 
 SpSharedSpec == SpInit /\ [][SpSharedNext]_spvars
 
@@ -1826,6 +1854,16 @@ Witness_ARecoveryRunEndsAfterAnotherCompletes ==
         /\ pc[holder] = "told"
         /\ StoreRootSettled /\ ~Reported
         /\ Cardinality({other \in Procs : requestRecovery[other]}) >= 2)
+
+ARecoveryUnitFails ==
+    \E holder \in Procs : pc[holder] \in RecStates /\ pc'[holder] = "detached"
+
+Witness_ARecoveryUnitFails == [][~ARecoveryUnitFails]_spvars
+
+\* Nothing but a failed recovery unit detaches a process here, so a detached process is a
+\* stopped instance; another instance has then completed recovery.
+Witness_AnotherInstanceRecoversAfterAUnitFails ==
+    ~(\E holder \in Procs : pc[holder] = "detached" /\ ~fence /\ trusted)
 
 Witness_ADirectoryDebtUnitRuns == ~(wph = "dirSync")
 

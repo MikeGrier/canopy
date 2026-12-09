@@ -291,15 +291,49 @@ fn beginning_recovery_on_a_settled_store_changes_nothing_until_a_step_acquires()
     let (_vfs, store) = fresh_store();
     let mut run = store.recovery().unwrap();
     assert_eq!(run.progress().phase(), RecoveryPhase::Completion);
+    assert_eq!(run.progress().unit_phase(), None);
     assert_eq!(run.progress().done(), 0);
     assert_eq!(run.progress().known(), 0);
     assert!(!run.progress().finished());
-    run.step(None)
-        .unwrap()
-        .expect_progress()
-        .agent_stamp
-        .unwrap();
+    let step = run.step(None).unwrap().expect_progress();
+    step.agent_stamp.unwrap();
+    assert_eq!(
+        step.value.unit_phase(),
+        None,
+        "a settled store has no unit to run"
+    );
     assert!(run.progress().finished());
+}
+
+#[test]
+fn each_step_reports_the_phase_of_the_unit_it_ran() {
+    let (_vfs, store) = store_with_an_unresolved_transaction("unit-phase");
+    let mut run = store.recovery().unwrap();
+    let mut ran = Vec::new();
+    while !run.progress().finished() {
+        let expected = (run.progress().done() > 0).then(|| run.progress().phase());
+        let step = run.step(None).unwrap().expect_progress();
+        step.agent_stamp.unwrap();
+        let unit_phase = step
+            .value
+            .unit_phase()
+            .expect("every step of this run ran a unit");
+        if let Some(expected) = expected {
+            assert_eq!(
+                unit_phase, expected,
+                "the step ran the phase announced as next"
+            );
+        }
+        ran.push(unit_phase);
+    }
+    assert_eq!(ran.first(), Some(&RecoveryPhase::Transactions));
+    assert_eq!(ran.last(), Some(&RecoveryPhase::Completion));
+    let finished = run.step(None).unwrap().expect_progress();
+    assert_eq!(
+        finished.value.unit_phase(),
+        None,
+        "a finished run's step runs nothing"
+    );
 }
 
 #[test]
@@ -307,14 +341,19 @@ fn a_paused_recovery_cannot_clear_a_later_transactions_log() {
     let (vfs, first) = store_with_an_unresolved_transaction("stale-recovery");
     let second = open_writer(&vfs, first.root()).unwrap();
     let mut paused = first.recovery().unwrap();
-    while paused.progress().phase() != RecoveryPhase::Completion {
+    // A run reads nothing until its first step, so its next phase is known only after one.
+    loop {
         paused
             .step(None)
             .unwrap()
             .expect_progress()
             .agent_stamp
             .unwrap();
+        if paused.progress().phase() == RecoveryPhase::Completion {
+            break;
+        }
     }
+    assert!(!paused.progress().finished());
     second.recover().unwrap().agent_stamp.unwrap();
     logged(&second, "later", "later", b"new committed", true);
     {
@@ -767,14 +806,19 @@ fn a_run_stopped_before_it_completes_leaves_the_fence_and_the_next_open_is_told(
     let (vfs, store) = store_with_an_unresolved_transaction("stopped-fenced");
     let root = store.root().to_path_buf();
     let mut run = store.recovery().unwrap();
-    // Everything up to the last step, which is the one that clears the fence.
-    while run.progress().phase() != RecoveryPhase::Completion {
+    // Everything up to the last step, which is the one that clears the fence. A run reads nothing
+    // until its first step, so its next phase is known only after one.
+    loop {
         run.step(None)
             .unwrap()
             .expect_progress()
             .agent_stamp
             .expect("agent version stamp");
+        if run.progress().phase() == RecoveryPhase::Completion {
+            break;
+        }
     }
+    assert!(!run.progress().finished());
     drop(run);
     drop(store);
 
@@ -792,7 +836,7 @@ fn a_run_stopped_before_it_completes_leaves_the_fence_and_the_next_open_is_told(
 }
 
 #[test]
-fn a_step_that_fails_is_retried_by_the_next() {
+fn a_failed_unit_ends_the_instance_and_a_new_instance_recovers() {
     let gate = FaultGate::closed();
     let vfs: Arc<dyn Vfs> = Arc::new(FaultyFs::new(
         MemFs::new(),
@@ -804,26 +848,78 @@ fn a_step_that_fails_is_retried_by_the_next() {
             gate.clone(),
         ),
     ));
-    let root = PathBuf::from(crate::tests::MEM_ROOT).join("retry");
+    let root = PathBuf::from(crate::tests::MEM_ROOT).join("stopped");
     vfs.create_dir_all(&root).unwrap();
-    let store = Store::init_unsourced(Arc::clone(&vfs), root, test_config()).unwrap();
+    let store = Store::init_unsourced(Arc::clone(&vfs), root.clone(), test_config()).unwrap();
     logged(&store, "t1", "one", b"first", true);
     logged(&store, "t2", "two", b"second", true);
     logged(&store, "t3", "three", b"third", false);
 
     gate.open();
     let mut run = store.recovery().unwrap();
-    let mut failures = 0;
-    while !run.progress().finished() {
+    let failure = loop {
         match run.step(None) {
-            Ok(_) => {}
-            Err(_) => failures += 1,
+            Ok(step) => assert!(
+                !step.expect_progress().value.finished(),
+                "the injected failure is met before the run finishes"
+            ),
+            Err(error) => break error,
         }
-        assert!(failures <= 1, "one injected failure, one retry");
-    }
+    };
     gate.close();
-    assert_eq!(failures, 1);
-    assert_recovered(&store, &vfs);
+    assert!(
+        !matches!(failure, StoreError::InstanceStopped { .. }),
+        "the unit's own failure is reported first: {failure}"
+    );
+
+    // Every later recovery step and write through any handle of the instance is refused, though
+    // the fault is gone.
+    let clone = store.clone();
+    assert!(matches!(
+        run.step(None),
+        Err(StoreError::InstanceStopped { .. })
+    ));
+    assert!(matches!(
+        clone.recovery(),
+        Err(StoreError::InstanceStopped { .. })
+    ));
+    assert!(matches!(
+        store.recover(),
+        Err(StoreError::InstanceStopped { .. })
+    ));
+    assert!(matches!(
+        clone.resolve(),
+        Err(StoreError::InstanceStopped { .. })
+    ));
+    assert!(matches!(
+        store.write_document_replicated_as(name("alpha"), &doc("one"), &body(b"no"), &nonce("w0")),
+        Err(StoreError::InstanceStopped { .. })
+    ));
+    assert!(matches!(
+        clone.scrub_content(),
+        Err(StoreError::InstanceStopped { .. })
+    ));
+    assert!(
+        store.recovery_required().unwrap(),
+        "the fence outlives the failed unit"
+    );
+
+    // The failed unit released exclusion: a new instance, opened beside the stopped one,
+    // recovers from what that unit left durable and is writable.
+    let fresh = open_writer(&vfs, &root).unwrap();
+    fresh
+        .recover()
+        .unwrap()
+        .agent_stamp
+        .expect("agent version stamp");
+    assert_recovered(&fresh, &vfs);
+    fresh
+        .write_document_replicated_as(name("alpha"), &doc("one"), &body(b"yes"), &nonce("w1"))
+        .unwrap();
+    assert!(matches!(
+        store.write_document_replicated_as(name("alpha"), &doc("one"), &body(b"no"), &nonce("w2")),
+        Err(StoreError::InstanceStopped { .. })
+    ));
 }
 
 #[test]

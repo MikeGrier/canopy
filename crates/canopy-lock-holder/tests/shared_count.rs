@@ -227,6 +227,18 @@ impl Writer {
         test_timers::mpsc::recv_timeout(&self.lines, STEP_DEADLINE).expect("fixture progress")
     }
 
+    /// Waits for a resuming writer to report `recovered`, bounding each recovery step it reports
+    /// on the way rather than the whole resumption, whose length grows with its units.
+    fn expect_recovered(&self) {
+        loop {
+            match test_timers::mpsc::recv_timeout(&self.lines, STEP_DEADLINE) {
+                Ok(line) if line == "recovered" => return,
+                Ok(line) if line.starts_with("recovery-step:") => {}
+                other => panic!("the writer did not report \"recovered\": {other:?}"),
+            }
+        }
+    }
+
     fn command(&mut self, command: &str) {
         let stdin = self.stdin.as_mut().expect("stdin is open");
         writeln!(stdin, "{command}").expect("send command");
@@ -587,7 +599,10 @@ fn a_writer_killed_mid_write_is_reported_here_and_recovered_by_a_writer_that_ope
     assert!(attached.recovery_required().unwrap());
     assert!(!attached.recovery_need().unwrap().fenced());
     let mut run = attached.recovery().expect("begin");
-    assert!(attached.recovery_need().unwrap().fenced());
+    assert!(
+        !attached.recovery_need().unwrap().fenced(),
+        "beginning a run changes nothing durable"
+    );
     let mut steps = 0;
     while !run.progress().finished() {
         run.step(None)
@@ -596,6 +611,9 @@ fn a_writer_killed_mid_write_is_reported_here_and_recovered_by_a_writer_that_ope
             .agent_stamp
             .expect("agent version stamp");
         steps += 1;
+        if !run.progress().finished() {
+            assert!(attached.recovery_need().unwrap().fenced());
+        }
     }
     assert!(steps >= 1);
 

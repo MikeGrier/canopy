@@ -3132,3 +3132,43 @@ shared-publication corpus replays; all 64 SharedPublication item-tier and 41 Poi
 item-tier configurations retain their outcomes. The regenerated corpus replays. The one-process
 `HealthyTransactions` closure passes at 662,762 distinct states and `RecordTxn` at 1,364,952;
 Apalache typechecks the chain, quotient obligations pass, and clippy is clean.
+
+## Moved 2026-12-09 -- A recovery error ends the instance
+
+### <a id="recovery-error-ends-the-instance"></a><a id="m13-13"></a>M13-13 -- An I/O error inside a recovery unit ends the instance cleanly. *(completed 2026-12-09 10:05:20 -05:00)*
+
+A recovery step whose unit fails -- an I/O error or a panic while it holds writer exclusion -- ends
+its `Store` instance: a guard declared after the writer guard marks the instance's writer gate
+stopped before exclusion is released, the fence stays set, and every handle of the instance
+refuses writes, repairs, `resolve` and recovery with `StoreError::InstanceStopped` at the point an
+operation enters exclusion. Reads stay served. Being asked for an upgrade unit the caller did not
+supply is a refusal of the call and stops nothing; so is a timed-out acquisition. A newly opened
+instance recovers. The decision is "An I/O error inside a recovery unit ends the instance" in
+[DESIGN-NOTES.md](DESIGN-NOTES.md#an-io-error-inside-a-recovery-unit-ends-the-instance).
+
+[SharedPublication.tla](spec/SharedPublication.tla) gains `RecoveryUnitFails`, taking a holder in
+any recovery state to `detached` with the fence set and its handle state forgotten; re-attaching is
+a new instance, so neither the quotient view nor the pair generator changed. Under shared
+coordination the completion unit's count publication is atomic and infallible, so `SpSharedNext`
+takes no failure there. Two witnesses, `Witness_ARecoveryUnitFails` and
+`Witness_AnotherInstanceRecoversAfterAUnitFails`, are generated and in the corpus; 25 corpus traces
+now contain a failed unit and all replay. The replay bridge fails the paused Store call, checks
+the stopped instance's refusal of a recovery step and of exclusion, and drops it; any pointer or
+blob repair step after the Store repair call has returned now skips the before/after checks, which
+M13-12 did for `PointerRepairSync` alone.
+
+Verifying across processes found that M13-12's side-effect-free construction had left
+`RecoveryProgress::phase` a completion placeholder before the first step, so callers that read it
+before stepping mislabelled the first unit or withheld an upgrade unit, and two in-crate tests
+stepped zero times. `RecoveryProgress::unit_phase` now reports the phase of the unit a step ran
+(engineer's choice; DESIGN-NOTES.md "A recovery step reports the unit it ran"), the fixtures offer
+an upgrade unit to every step, and the tests step at least once. The resuming fixture reports each
+step so the process tests bound each unit rather than the whole resumption, which resolves
+canopy-lock-holder's 2026-11-18 timeout; a single upgrader unit can still exceed its deadline
+under full-suite load and is recorded in canopy-lock-holder's UNRESOLVED-TEST-FAILURES.md.
+
+Completion evidence: the workspace tests pass, including all 964 `canopy` library tests and the 36
+`shared_count` process tests; all 66 SharedPublicationCheck item-tier configurations keep their
+outcomes and T27 replays. The one-process closures pass, `HealthyTransactions` at 1,273,077
+distinct states and `RecordTxn` at 2,490,626, up from 662,762 and 1,364,952 because the failure is
+unbudgeted. Apalache typechecks the chain, quotient obligations pass, and clippy is clean.

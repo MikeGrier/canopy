@@ -868,6 +868,9 @@ corpus_cases! {
     recovery_creates_directory_witness => "witness-recovery-creates-directory.json",
     recovery_run_ends_after_another_completes_witness =>
         "witness-recovery-run-ends-after-another-completes.json",
+    recovery_unit_fails_witness => "witness-recovery-unit-fails.json",
+    another_instance_recovers_witness =>
+        "witness-another-instance-recovers-after-a-unit-fails.json",
     committed_collection_witness => "witness-recovery-collects-committed.json",
     rollback_collection_witness => "witness-rollback-collects.json",
     pointer_replica_lost_witness => "witness-pointer-replica-lost.json",
@@ -959,6 +962,7 @@ fn the_unit_corpus_exercises_publication_transaction_collection_and_recovery() {
         "DirectoryRename",
         "RecoveryStep",
         "RecoveryEnd",
+        "RecoveryUnitFails",
         "PointerDamage",
         "PointerRepairRename",
         "BlobDamage",

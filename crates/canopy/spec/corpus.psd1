@@ -80,6 +80,8 @@
         @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Witness-ADirectoryIsCreatedAndRenamed'; Name = 'directory-created-renamed' }
         @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Witness-ARecoveryCreatesADirectory'; Name = 'recovery-creates-directory' }
         @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Witness-ARecoveryRunEndsAfterAnotherCompletes'; Name = 'recovery-run-ends-after-another-completes' }
+        @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Witness-ARecoveryUnitFails'; Name = 'recovery-unit-fails' }
+        @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Witness-AnotherInstanceRecoversAfterAUnitFails'; Name = 'another-instance-recovers-after-a-unit-fails' }
         @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Witness-APointerReplicaIsLost'; Name = 'pointer-replica-lost' }
         @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Witness-APointerRepairSyncs'; Name = 'pointer-repair-syncs' }
         @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Witness-ABlobReplicaIsLost'; Name = 'blob-replica-lost' }

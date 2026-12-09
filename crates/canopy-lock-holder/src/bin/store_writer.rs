@@ -144,9 +144,12 @@ fn session(store: &Store, node: &NodePath, document: &str, text: &str) -> ExitCo
                     }
                 }
                 let run = recovery.as_mut().unwrap();
-                let phase = run.progress().phase();
-                checked(run.step(None).map(|step| step.expect_progress()))
-                    .map(|progress| say(&format!("phase:{phase:?}:{}", progress.finished())))
+                checked(run.step(None).map(|step| step.expect_progress())).map(|progress| {
+                    let phase = progress
+                        .unit_phase()
+                        .map_or_else(|| "None".to_owned(), |phase| format!("{phase:?}"));
+                    say(&format!("phase:{phase}:{}", progress.finished()));
+                })
             }
             "status" => store
                 .properties()
@@ -407,12 +410,15 @@ fn main() -> ExitCode {
             Err(error) => return fail(&format!("recovery failed: {error}")),
         };
         while !run.progress().finished() {
-            let phase = run.progress().phase();
-            if let Err(error) = checked(run.step(None).map(|step| step.expect_progress())) {
-                return fail(&format!("step failed: {error}"));
+            let progress = match checked(run.step(None).map(|step| step.expect_progress())) {
+                Ok(progress) => progress,
+                Err(error) => return fail(&format!("step failed: {error}")),
+            };
+            // A step that ran no unit found the work already done and finished the run.
+            if let Some(phase) = progress.unit_phase() {
+                say(&format!("phase:{phase:?}"));
+                wait_for_go();
             }
-            say(&format!("phase:{phase:?}"));
-            wait_for_go();
         }
         say("recovered");
     } else if mode == "scrub-paused" {

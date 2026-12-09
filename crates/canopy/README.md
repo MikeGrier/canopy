@@ -71,6 +71,10 @@ be an error with uncertain durable effect and can require recovery. Recovery may
 same operation, but an application must not rewrite the request's earlier uncertainty by reading
 the store afterward.
 
+A recovery step whose unit fails ends its `Store` instance. Every handle of that instance then
+refuses writes and recovery with `StoreError::InstanceStopped`, which no retry on it clears; open a
+new instance, whose recovery resumes from what the failed unit left durable.
+
 A read establishes only the state it observed. For an arbitrary operation, another writer may
 have changed that state before or after the read, so read-back is not a universal proof of whether
 the uncertain request took effect. A caller that needs this distinction carries an application
@@ -107,7 +111,9 @@ work settles. `complete` refuses unfinished bodies. A failure, cancellation or p
 and a fence; recovery reaches `RecoveryPhase::UpgradeBody` after ordinary journal work and uses
 `Recovery::step_upgrade` with an optional wait timeout for the remaining units. A plain recovery
 call reports
-`UpgradeBodyRequired` rather than guessing or discarding units.
+`UpgradeBodyRequired` rather than guessing or discarding units. Each step chooses its unit from
+durable state, so a caller that may meet an upgrade body offers its unit to every step;
+`RecoveryProgress::unit_phase` reports which phase a step ran.
 
 Canopy-owned migration units require a concrete schema-change specification; undefined requests
 are rejected. That agreed dependency is tracked in [CHECKLIST.md](CHECKLIST.md).

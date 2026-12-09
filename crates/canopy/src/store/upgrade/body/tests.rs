@@ -357,12 +357,9 @@ fn an_intent_that_survives_schema_publication_is_cleared_without_replaying_units
     let (resumer, _) = Store::open(vfs, store.root.clone(), options(2, "resume")).unwrap();
     let mut run = resumer.recovery().unwrap();
     while !run.progress().finished() {
-        assert_ne!(run.progress().phase(), RecoveryPhase::UpgradeBody);
-        run.step(None)
-            .unwrap()
-            .expect_progress()
-            .agent_stamp
-            .unwrap();
+        let step = run.step(None).unwrap().expect_progress();
+        step.agent_stamp.unwrap();
+        assert_ne!(step.value.unit_phase(), Some(RecoveryPhase::UpgradeBody));
     }
     assert!(Intent::read(&resumer).unwrap().is_none());
 }

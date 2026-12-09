@@ -382,13 +382,24 @@ fn a_settle_that_fails_fails_its_operation_and_leaves_the_record_pending() {
     assert_eq!(store.read_body(&node, &d).unwrap(), Some(body(b"v2")));
     assert!(record_text(&vfs, &store).contains(nonce("w2").as_str()));
     assert!(store.recovery_required().unwrap());
+    // The settle failed inside a recovery unit, which ended this instance.
+    assert!(matches!(
+        store.recover(),
+        Err(StoreError::InstanceStopped { .. })
+    ));
 
-    store
+    let (recovering, _) = Store::open(
+        Arc::clone(&vfs),
+        store.root().to_path_buf(),
+        StoreOptions::without_nonce_source(test_agent()),
+    )
+    .unwrap();
+    recovering
         .recover()
         .unwrap()
         .agent_stamp
         .expect("agent version stamp");
-    assert_settled_on(&store, &node, &d, b"v2");
+    assert_settled_on(&recovering, &node, &d, b"v2");
 }
 
 // -- What a settle reads ------------------------------------------------------------------------

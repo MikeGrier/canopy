@@ -43,9 +43,21 @@ pub(crate) struct WriterGate {
     /// found the coordination state requiring recovery. Every handle then refuses writes and
     /// leaves the journal alone until recovery completes.
     unresolved: AtomicBool,
+    /// Set once an I/O error inside a recovery unit ended this store instance (DESIGN-NOTES
+    /// "An I/O error inside a recovery unit ends the instance"). Every handle of the instance
+    /// then refuses writes and recovery steps; a newly opened instance may recover.
+    stopped: AtomicBool,
 }
 
 impl WriterGate {
+    pub(crate) fn mark_stopped(&self) {
+        self.stopped.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn is_stopped(&self) -> bool {
+        self.stopped.load(Ordering::Acquire)
+    }
+
     pub(crate) fn mark_unresolved(&self) {
         self.unresolved.store(true, Ordering::Release);
     }

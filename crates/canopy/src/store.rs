@@ -930,6 +930,7 @@ impl Store {
     ) -> Result<WriterGuard, StoreError> {
         let lease = self.operation_lease()?;
         self.refuse_if_read_only()?;
+        self.refuse_if_stopped()?;
         let mut guard = match waiting {
             Waiting::Wait => self.writer.enter(),
             Waiting::Until(deadline) => self
@@ -997,6 +998,16 @@ impl Store {
     pub(crate) fn refuse_if_read_only(&self) -> Result<(), StoreError> {
         if !self.coordination.may_write() {
             return Err(StoreError::ReadOnly {
+                root: self.root.clone(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Refuses once an I/O error inside a recovery unit has ended this instance.
+    pub(crate) fn refuse_if_stopped(&self) -> Result<(), StoreError> {
+        if self.writer.is_stopped() {
+            return Err(StoreError::InstanceStopped {
                 root: self.root.clone(),
             });
         }

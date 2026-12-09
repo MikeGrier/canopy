@@ -52,6 +52,7 @@ pub enum RecoveryPhase {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RecoveryProgress {
     phase: RecoveryPhase,
+    unit_phase: Option<RecoveryPhase>,
     done: u64,
     known: u64,
     total_grew: bool,
@@ -96,9 +97,20 @@ impl RecoveryStep {
 
 impl RecoveryProgress {
     /// The phase the next step belongs to, or completion once the run has finished.
+    ///
+    /// A run reads nothing until its first step, so before then this is completion although the
+    /// run has not finished. It is chosen from durable state when the last step ended; the next
+    /// step chooses again, so another recoverer's work in between can change it.
     #[must_use]
     pub const fn phase(&self) -> RecoveryPhase {
         self.phase
+    }
+
+    /// The phase of the unit the step that reported this ran, or `None` when that step ran no
+    /// unit: before the first step, and for a step that found no work left.
+    #[must_use]
+    pub const fn unit_phase(&self) -> Option<RecoveryPhase> {
+        self.unit_phase
     }
 
     /// Units of work done so far.
@@ -201,13 +213,15 @@ type RecoveryUnit<'callback> =
 /// Every step chooses bounded, idempotent work from what is durable, so a run that is dropped
 /// part-way leaves no progress a later step depends on. A later run -- from this process or, after
 /// a death, another -- chooses the same next unit from the same durable state. Dropping a run
-/// changes no state of the handle: it still needs recovery until one reaches its last step.
+/// changes no state of the handle: it still needs recovery until one reaches its last step. A
+/// step whose unit fails ends the store instance instead: see [`Recovery::step`].
 pub struct Recovery {
     store: Store,
     done: u64,
     known: u64,
     grew: bool,
     phase: RecoveryPhase,
+    unit_phase: Option<RecoveryPhase>,
     finished: bool,
 }
 
@@ -243,6 +257,35 @@ impl Drop for RecoveringScope<'_> {
     }
 }
 
+/// Ends the store instance when a recovery unit fails or panics while it holds exclusion, the
+/// signed-off clean stop (DESIGN-NOTES "An I/O error inside a recovery unit ends the
+/// instance"): disarmed when the unit's step returns normally.
+struct EndsInstanceOnFailure<'a> {
+    store: &'a Store,
+    armed: bool,
+}
+
+impl<'a> EndsInstanceOnFailure<'a> {
+    fn armed(store: &'a Store) -> Self {
+        EndsInstanceOnFailure { store, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for EndsInstanceOnFailure<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            tracing::warn!(target: "canopy::recovery", event = "instance_stopped",
+                root = ?self.store.root,
+                "a recovery unit failed; this store instance refuses writes and recovery from now on");
+            self.store.writer.mark_stopped();
+        }
+    }
+}
+
 impl Recovery {
     fn begin(store: &Store) -> Result<Recovery, StoreError> {
         store.refuse_if_read_only()?;
@@ -252,6 +295,7 @@ impl Recovery {
             known: 0,
             grew: false,
             phase: RecoveryPhase::Completion,
+            unit_phase: None,
             finished: false,
         })
     }
@@ -261,6 +305,7 @@ impl Recovery {
     pub fn progress(&self) -> RecoveryProgress {
         RecoveryProgress {
             phase: self.phase,
+            unit_phase: self.unit_phase,
             done: self.done,
             known: self.known,
             total_grew: self.grew,
@@ -274,12 +319,20 @@ impl Recovery {
     /// `timeout` bounds the wait for writer exclusion. `None` waits without bound, and
     /// `Some(Duration::ZERO)` acquires only when exclusion is immediately available. A timed-out
     /// acquisition returns [`RecoveryStep::TimedOut`] and changes neither this run nor the store.
-    /// A step that fails leaves its unit to be done again by the next, and a step on a finished run
-    /// does nothing. A progressed step carries an independent stamp result in [`WriteOutcome`].
+    /// A step on a finished run does nothing. A progressed step carries an independent stamp
+    /// result in [`WriteOutcome`].
+    ///
+    /// A step whose unit fails -- an I/O error, or a panic, while it holds exclusion -- ends this
+    /// store instance: exclusion is released with the fence still set, and every handle of the
+    /// instance refuses writes and recovery steps from then on with
+    /// [`StoreError::InstanceStopped`]. What the unit made durable stays; a newly opened instance
+    /// recovers from it.
     ///
     /// # Errors
     ///
-    /// The failure of the step's own work, which a later step retries.
+    /// The failure of the step's own work, after which the instance has stopped;
+    /// [`StoreError::InstanceStopped`] once it has; and [`StoreError::UpgradeBodyRequired`] when
+    /// the next unit is an upgrade body and no unit was supplied, which leaves the instance usable.
     pub fn step(&mut self, timeout: Option<Duration>) -> Result<RecoveryStep, StoreError> {
         self.step_with_unit(timeout, None)
     }
@@ -298,11 +351,12 @@ impl Recovery {
     fn step_with_unit(
         &mut self,
         timeout: Option<Duration>,
-        mut unit: Option<&mut RecoveryUnit<'_>>,
+        unit: Option<&mut RecoveryUnit<'_>>,
     ) -> Result<RecoveryStep, StoreError> {
         let store = self.store.clone();
         let _lease = store.operation_lease()?;
         if self.finished {
+            self.unit_phase = None;
             return Ok(RecoveryStep::Progress(WriteOutcome::new(
                 self.progress(),
                 Ok(()),
@@ -324,8 +378,26 @@ impl Recovery {
             }
             Err(error) => return Err(error),
         };
+        // Declared after the writer guard so that, dropped first, it ends the instance before
+        // exclusion is released and no other thread of this instance can enter in between.
+        let mut ending = EndsInstanceOnFailure::armed(&store);
+        let result = self.unit_under_exclusion(&store, unit);
+        // Being asked for an upgrade unit the caller did not supply is a refusal of the call,
+        // not a failure of the unit's work, and leaves the instance usable.
+        if matches!(result, Ok(_) | Err(StoreError::UpgradeBodyRequired { .. })) {
+            ending.disarm();
+        }
+        result
+    }
+
+    fn unit_under_exclusion(
+        &mut self,
+        store: &Store,
+        mut unit: Option<&mut RecoveryUnit<'_>>,
+    ) -> Result<RecoveryStep, StoreError> {
         let unresolved_work = store.has_unresolved_work()?;
         let coordination_untrusted = !store.coordination.state_was_vouched();
+        self.unit_phase = None;
         if !store.writer.is_unresolved() && (unresolved_work || coordination_untrusted) {
             let _recovering = RecoveringScope::enter(&store.coordination);
             store.coordination.begin(&store.root)?;
@@ -361,6 +433,7 @@ impl Recovery {
                     })?;
                 let outcome = store.run_upgrade_unit(|context| callback(context), true)?;
                 self.done += 1;
+                self.unit_phase = Some(RecoveryPhase::UpgradeBody);
                 let next = self.plan()?;
                 self.phase = next.phase;
                 self.known = self.known.max(self.done + next.remaining);
@@ -371,8 +444,10 @@ impl Recovery {
                     outcome.agent_stamp,
                 )));
             }
-            changed = self.run_unit(&store, plan)?;
+            let unit_phase = plan.phase;
+            changed = self.run_unit(store, plan)?;
             self.done += 1;
+            self.unit_phase = Some(unit_phase);
         }
         let next = self.plan()?;
         self.phase = next.phase;
@@ -649,10 +724,12 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// [`StoreError::ReadOnly`] for a handle opened only to read.
+    /// [`StoreError::ReadOnly`] for a handle opened only to read, and
+    /// [`StoreError::InstanceStopped`] once a failed recovery unit has ended this instance.
     pub fn recovery(&self) -> Result<Recovery, StoreError> {
         self.refuse_unit_control()?;
         let _lease = self.operation_lease()?;
+        self.refuse_if_stopped()?;
         Recovery::begin(self)
     }
 
@@ -663,7 +740,8 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// The failure of a step, after which a later call resumes the same recovery.
+    /// The failure of a step, which ends this instance as [`Recovery::step`] describes: a newly
+    /// opened instance resumes the recovery from what the failed step left durable.
     pub fn recover(&self) -> Result<WriteOutcome<()>, StoreError> {
         let _lease = self.operation_lease()?;
         let mut stamp = Ok(());

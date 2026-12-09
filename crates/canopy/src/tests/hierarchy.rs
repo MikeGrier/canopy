@@ -592,21 +592,40 @@ fn a_retried_directory_creation_records_its_intent_once() {
     store
         .write_document_replicated_as(name("tickets"), &doc("first"), &body(b"a"), &nonce("t1"))
         .expect_err("the node's parent sync fails");
-    // One run, stepped until its unit fails and then retried: a run resumes the unit it stopped
-    // in rather than starting again from the directory record.
-    let mut recovery = store.recovery().unwrap();
+    // Each recovery attempt meets the failing sync in its unit, which ends its instance, so each
+    // retry is a newly opened instance's.
+    let open = || {
+        Store::open(
+            Arc::clone(&vfs),
+            root.clone(),
+            crate::StoreOptions::without_nonce_source(crate::tests::test_agent()),
+        )
+        .map(|(store, _)| store)
+    };
     let mut failures = 0;
-    for _ in 0..20 {
-        match recovery.step(None) {
-            Ok(crate::RecoveryStep::Progress(_)) => {}
-            Ok(other) => panic!("an unbounded step does not time out: {other:?}"),
-            Err(_) => {
-                failures += 1;
-                if failures == 3 {
+    for _ in 0..3 {
+        let instance = open().unwrap();
+        let mut recovery = instance.recovery().unwrap();
+        loop {
+            match recovery.step(None) {
+                Ok(crate::RecoveryStep::Progress(progress)) => {
+                    assert!(
+                        !progress.value.finished(),
+                        "the sync fails before recovery ends"
+                    );
+                }
+                Ok(other) => panic!("an unbounded step does not time out: {other:?}"),
+                Err(error) => {
+                    assert!(!matches!(error, StoreError::InstanceStopped { .. }));
+                    failures += 1;
                     break;
                 }
             }
         }
+        assert!(matches!(
+            recovery.step(None),
+            Err(StoreError::InstanceStopped { .. })
+        ));
     }
     assert_eq!(
         failures, 3,
@@ -629,11 +648,11 @@ fn a_retried_directory_creation_records_its_intent_once() {
         distinct.len(),
         "each directory is named once: {record:?}"
     );
-    drop(recovery);
-    let _ = store
+    let recovered = open().unwrap();
+    let _ = recovered
         .recover()
         .expect("recovery succeeds once the sync does");
-    store
+    recovered
         .write_document_replicated_as(name("tickets"), &doc("first"), &body(b"a"), &nonce("t9"))
         .expect("the store is writable again");
 }

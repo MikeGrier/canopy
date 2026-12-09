@@ -290,6 +290,14 @@ pub enum StoreError {
         /// The store root.
         root: PathBuf,
     },
+    /// An I/O error inside a recovery unit ended this store instance: every handle of it refuses
+    /// writes and recovery steps from then on, and nothing it does can resume that recovery.
+    /// What the unit made durable stays, and the store still needs recovery; a newly opened
+    /// instance may run it, and once that completes the store is writable again.
+    InstanceStopped {
+        /// The store root.
+        root: PathBuf,
+    },
     /// A write was asked of a store opened only to read. Nothing is changed.
     ReadOnly {
         /// The store root.
@@ -540,6 +548,12 @@ impl fmt::Display for StoreError {
             StoreError::RecoveryRequired { root } => write!(
                 f,
                 "store at {} needs recovery before it can be written",
+                root.display()
+            ),
+            StoreError::InstanceStopped { root } => write!(
+                f,
+                "this instance of the store at {} stopped when a recovery unit failed; open a new \
+                 instance to recover",
                 root.display()
             ),
             StoreError::ReadOnly { root } => write!(

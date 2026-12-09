@@ -4350,6 +4350,11 @@ handle in any process samples the count a writer in any process raises[^m7-3].
 
 ## Recovery is a run the caller drives, 2026-11-14
 
+> **SUPERSEDED in part, 2026-12-08, by "An I/O error inside a recovery unit ends the instance".**
+> A step that fails no longer leaves its unit for the next step of the same instance: it ends the
+> instance, and a newly opened instance resumes from what is durable. Units stay idempotent, which
+> is what lets that new instance do so.
+
 > **SUPERSEDED in part, 2026-11-14, by "Writer exclusion belongs to an operation".**
 > Opening observes without acquiring writer exclusion. Recovery units acquire it separately,
 > and every work-list observation uses a free-exclusion probe, including read-only and diagnostic views.
@@ -6192,3 +6197,67 @@ and T27 ends at it rather than reaching a completion that stale saved progress u
 The old unit-control no-guard negative control is obsolete: stateless selection has no
 process-local unit-control state to disable. The writer-refusal witness remains, restated on the
 recoverer's `told` state between units rather than the old `idle` state after a remembered run.
+
+## <a id="an-io-error-inside-a-recovery-unit-ends-the-instance"></a>An I/O error inside a recovery unit ends the instance, 2026-12-08
+
+This is a signed-off use of "A fault while handling a fault may end in a clean terminal state"
+(engineer, 2026-12-07), proposed in
+[DESIGN-SESSION-2026-12-07-what-the-transaction-profiles-show.md](design-sessions/DESIGN-SESSION-2026-12-07-what-the-transaction-profiles-show.md)
+as its third candidate. What it limits: a recovery unit that meets an I/O error is not retried by
+the store instance that met it.
+
+A recovery step that fails -- an I/O error, or a panic, while it holds writer exclusion, from the
+read that chooses its unit to the reads after the unit's work -- ends its `Store` instance. The
+fence stays set, exclusion and the ownership record are released as the step's guard drops, and
+every handle of the instance refuses writes, repairs, `resolve` and recovery steps with
+`StoreError::InstanceStopped`; reads are still served. What the unit made durable stays, and since
+every unit chooses its work from durable state ("A recovery step chooses from durable state"), a
+newly opened instance recovers from it and the store is writable again once that completes. The
+stop is a flag on the instance's writer gate, which its clones share, and the refusal is made where
+an operation enters exclusion, so no write path can miss it. Being asked for an upgrade unit the
+caller did not supply is a refusal of the call, not a failed unit, and leaves the instance usable.
+A release between completed units remains ordinary: dropping a run, or not stepping it again,
+stops nothing.
+
+`Store` enforces it, and [SharedPublication.tla](spec/SharedPublication.tla) checks it:
+`RecoveryUnitFails` may take a holder in any recovery state, sets the fence, releases exclusion and
+the record, and leaves the process detached with its handle's state forgotten, so it may attach
+again only as a new instance. The model folds the stopped handle's drop into the failure: a stopped
+`Store` instance still holds its attachment tiers until its caller drops it, which only delays an
+upgrade the model would let start sooner. The failure is not budgeted, like the model's other
+failures inside an operation; recovery requests spend no budget in the checked relation, so a
+fail-and-reattach cycle revisits states rather than growing them. Under shared coordination the
+completion unit's count publication is an atomic step that cannot fail, so `SpSharedSpec` takes no
+failure there. The replay fails the Store's recovery call at the model's failing step, checks that
+the stopped instance refuses a recovery step and writer exclusion, and drops it; a later attach is
+a new instance.
+
+Two things are deliberately left as they were. `Store::resolve`, which settles the work list in one
+call rather than as recovery units, keeps its documented retry by a later call; the sign-off was for
+recovery. [Coordination.tla](spec/Coordination.tla)'s `RecStop`, the contract's stop of a recoverer
+between steps, still lets that recoverer resume: the contract permits it, and `Store`'s narrower
+behaviour is within it. Neither schedules work.
+
+The one-process `SharedPublicationCheck` closures grow, from 662,762 to 1,273,077 distinct states
+for `HealthyTransactions` and from 1,364,952 to 2,490,626 for `RecordTxn`, still below what they
+were before stateless recovery steps; profiled-transaction-closures[^profiled-transaction-closures]
+estimates its cost from these.
+
+## <a id="a-recovery-step-reports-the-unit-it-ran"></a>A recovery step reports the unit it ran, 2026-12-09
+
+`RecoveryProgress::unit_phase` is the phase of the unit the reporting step ran, or `None` when it
+ran none: before the first step, and for a step that found nothing left. `RecoveryProgress::phase`
+keeps its meaning, the phase the next step belongs to as chosen when the last step ended, and is
+documented as advisory: a run reads nothing until its first step ("A recovery step chooses from
+durable state"), so until then it is completion although the run has not finished, and the next
+step chooses again, so another recoverer can change it. A caller that needs to know what a step did
+reads `unit_phase` from that step's result; a caller that may meet an upgrade body offers its unit
+to every step rather than predicting the next phase.
+
+Alternatives rejected (engineer's choice, 2026-12-09): making `phase` an `Option` that is `None`
+before the first step, which changes every caller and still cannot say what a step did; and
+restating the process test that kills a recoverer after each phase as killing it before each phase,
+which loses its first-phase case. Found while verifying "An I/O error inside a recovery unit ends
+the instance": callers that read `phase` before stepping mislabelled the first unit and refused to
+supply an upgrade unit, and two in-crate tests that stepped "until the next phase is completion"
+stopped before their first step.

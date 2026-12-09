@@ -603,6 +603,7 @@ impl<'trace> Replay<'trace> {
         } else if !matches!(
             action.name,
             "RecStop"
+                | "RecoveryUnitFails"
                 | "FailUnresolved"
                 | "DirectoryIntentTorn"
                 | "PrepareFails"
@@ -625,7 +626,7 @@ impl<'trace> Replay<'trace> {
         if action.name == "ScrubFails" {
             return self.checkpoint(index);
         }
-        if action.name == "RecStop"
+        if matches!(action.name, "RecStop" | "RecoveryUnitFails")
             && let Some(actor) = action.actor
             && (state["pc"][actor - 1] == "recCount"
                 || state["pc"][actor - 1] == "recReset" && state["log"] == "empty")
@@ -703,11 +704,19 @@ impl<'trace> Replay<'trace> {
             && self
                 .process(actor)
                 .is_ok_and(|process| matches!(process.returned(), Some(Reply::Done)));
+        // A repair the model's request continues into a write is its own Store call, which has
+        // returned and released exclusion by the repair's last step, whichever step that is.
+        let repair_continuation = (action.name.starts_with("PointerRepair")
+            || action.name.starts_with("BlobRepair"))
+            && self
+                .process(actor)
+                .is_ok_and(|process| matches!(process.returned(), Some(Reply::Done)));
         let atomic_continuation = action.name == "RecReset"
             || action.name.starts_with("RvColl") && recovery_returned
             || action.name == "RecoveryUnitEnd"
             || action.name == "RvRecSync"
-            || pick_continuation;
+            || pick_continuation
+            || repair_continuation;
         if !atomic_continuation {
             self.check_before(index)?;
         }
@@ -763,7 +772,49 @@ impl<'trace> Replay<'trace> {
                     self.process(actor)?.returned(),
                     Some(Reply::Recovery { .. })
                 ) => {}
+            // A detached process's handle was dropped when its recovery unit failed.
+            "Exit" if self.trace.states[index]["pc"][actor - 1] == "detached" => {}
             "Exit" => self.process(actor)?.command(Command::Close, None)?,
+            "RecoveryUnitFails" => {
+                let class = self
+                    .failure_checkpoint(index)
+                    .expect("a failed recovery unit has a failure checkpoint");
+                let process = self.process(actor)?;
+                if process.paused().is_none() {
+                    return Err(format!(
+                        "no recovery call is in progress to fail at {class:?}; it returned {:?}",
+                        process.returned()
+                    ));
+                }
+                if process.paused() != Some(class) {
+                    process.step(Some(class), false)?;
+                    self.check_before(index)?;
+                }
+                process.step(None, true)?;
+                if !matches!(process.returned(), Some(Reply::Failed(_))) {
+                    return Err(format!(
+                        "the failed unit's call returned {:?}",
+                        process.returned()
+                    ));
+                }
+                // The stopped instance refuses a recovery step and writer exclusion; the model's
+                // detached process holds nothing, which dropping the handle makes so.
+                let stopped = crate::StoreError::InstanceStopped {
+                    root: self.world.root.clone(),
+                }
+                .to_string();
+                for command in [Command::RecoveryUnit, Command::Acquire] {
+                    process.command(command.clone(), None)?;
+                    if process.returned() != Some(Reply::Failed(stopped.clone())) {
+                        return Err(format!(
+                            "the stopped instance answered {command:?} with {:?}",
+                            process.returned()
+                        ));
+                    }
+                }
+                process.command(Command::Close, None)?;
+                self.processes[actor - 1] = None;
+            }
             "ProcessEnds" => {
                 if let Some(process) = &mut self.processes[actor - 1] {
                     process.end();
@@ -905,10 +956,12 @@ impl<'trace> Replay<'trace> {
             self.seen = contract::observe(&self.mem, self.implementation, self.observer.as_ref());
             return Ok(());
         }
-        if action.name == "PointerRepairSync"
+        let repair_returned = (action.name.starts_with("PointerRepair")
+            || action.name.starts_with("BlobRepair"))
             && self
                 .process(actor)
-                .is_ok_and(|process| matches!(process.returned(), Some(Reply::Done)))
+                .is_ok_and(|process| matches!(process.returned(), Some(Reply::Done)));
+        if repair_returned
             || action.name.starts_with("RvColl") && recovery_returned
             || action.name == "RecReset"
         {
