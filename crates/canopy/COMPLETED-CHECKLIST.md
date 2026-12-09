@@ -3172,3 +3172,47 @@ Completion evidence: the workspace tests pass, including all 964 `canopy` librar
 outcomes and T27 replays. The one-process closures pass, `HealthyTransactions` at 1,273,077
 distinct states and `RecordTxn` at 2,490,626, up from 662,762 and 1,364,952 because the failure is
 unbudgeted. Apalache typechecks the chain, quotient obligations pass, and clippy is clean.
+
+## Moved 2026-12-09 -- A depth-bounded TLC run
+
+### <a id="depth-bounded-model-checking"></a><a id="m13-14"></a>M13-14 -- `run-tlc.ps1 -Depth N` bounds a model-checking run, and the results that rested on it are rechecked. *(completed 2026-12-09 14:13:01 -05:00)*
+
+`-Depth N` passed TLC's `-depth`, which only simulation reads, so every breadth-first run given a
+depth closed the whole space. [run-tlc.ps1](../../tools/run-tlc.ps1) now writes a module under
+`.scratch/tlc/depth/` that extends the specification with `TLCGet("level") <= N` and adds it to a
+copy of the configuration as a second `CONSTRAINT`, which TLC conjoins with the configuration's
+own; the specification is found through `TLA-Library`. The run stops at TLC's depth N and its
+distinct count is that of every state within N. Three behaviours of TLC were found and are pinned
+by [check-run-tlc-depth.ps1](../../tools/check-run-tlc-depth.ps1) on a toy grid whose counts are
+known in closed form: states at the bound are not deadlocks; TLC checks invariants and action
+properties on every successor it generates, those the bound discards included, so a violation one
+step past N is reported; and a liveness property on the truncated graph passes when it should
+fail, so a bounded run of a configuration that checks one is refused. The same check runs a
+`-Profile` configuration at a bound and confirms the stamp records it.
+
+Investigated first, on the one-process `HealthyTransactions` as M13-13 left it: its closure's depth
+is set by `MaxWrites` and the step granularity, not by `MaxRequests` -- `MaxWrites` 1, 2 and 3
+close at depths 103, 154 and 192, while `MaxRequests` 6 to 27 gives the identical closure, because
+recovery requests do not consume it and `WritesBounded` caps ordinary ones at `MaxWrites`. The
+deepest path is two transactions over two documents, the second stopped before it applies, then
+four recovery acquisitions, three ending the instance on an I/O error and re-attaching. Depth 100
+already holds 95 percent of that closure's states.
+
+Both results that rested on `-Depth` were rechecked on the model they were measured on, commit
+`87991e8`, and both were whole closures. The second-process reduction's "depth 20" figures, 2,864
+and 1,724 distinct states, were the stale-recovery control's closures at depth 201; at depth 20
+that model falls from 381 to 323. The M13-9 profiling measurement's "depth 55" was
+`HealthyPublication`'s closure, 1,068,127 states at depth 167; its three runs explored the same
+closure, so the costs compared stand. Corrections are at the head of
+[DESIGN-NOTES.md](DESIGN-NOTES.md) "Waiting process local input before holder work" and at the end
+of [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#profiling-long-closures).
+
+Rechecking the reduction on the current model found that
+[check-second-process-reduction.ps1](../../tools/check-second-process-reduction.ps1) had measured
+it, since stateless recovery steps replaced its configuration, on `UnitMultiWriterPublication`,
+whose termination and crash budgets keep the reduction off (`ObservableExternalWorkRemains`): the
+two relations were identical at depth 20 and in closure, so the measurement threw. It now measures
+on `HealthyPublication`, which has no fault budget, checks that both relations come out the same,
+and with `-MeasurementDepth 0` compares closures: 392,655 to 176,324 states, both passing at depth
+92. A shallow bound overstates a reordering reduction, because the reordering moves states deeper;
+at depth 20 `HealthyTransactions` fell 95.8 percent and at depth 40 69 percent.

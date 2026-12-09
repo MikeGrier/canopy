@@ -5906,16 +5906,24 @@ to" requires, and [QuotientSoundness.tla](spec/QuotientSoundness.tla) remains th
 same distinctions. "Unreduced closures wait for a frozen boundary" stays in force until the
 obligations hold; the gate's role after that, and how a violation through the view is confirmed in
 the unreduced model, are decided with the engineer then[^m13-8]. Reducing the interleavings the
-composition explores is separate, later work[^m13+-2]. Rationale is in
+composition explores is separate, later work[^publication-interleaving-reduction]. Rationale is in
 [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#view-soundness-proof).
 
 [^m13-5]: `M13-5` in [CHECKLIST.md](CHECKLIST.md)
 [^m13-6]: `M13-6` in [CHECKLIST.md](CHECKLIST.md)
 [^m13-7]: `M13-7` in [CHECKLIST.md](CHECKLIST.md)
 [^m13-8]: `M13-8` in [CHECKLIST.md](CHECKLIST.md)
-[^m13+-2]: `M13+-2` in [CHECKLIST.md](CHECKLIST.md)
+[^publication-interleaving-reduction]: [publication-interleaving-reduction](CHECKLIST.md#publication-interleaving-reduction)
 
 ## Waiting process local input before holder work, 2026-12-05
+
+> **CORRECTED in part, 2026-12-09.** The measurement below was not taken at depth 20: the runner
+> ignored its depth bound, so 2,864 and 1,724 are the stale-recovery control's whole closures, at
+> depth 201 -- a 39.8 percent reduction of the closure. At depth 20 that model falls from 381 to 323
+> states, 15.2 percent. On the model as it stands the reduction is measured on
+> `SharedPublicationCheck-HealthyPublication`, whose closure falls from 392,655 to 176,324 states,
+> 55.1 percent, with the same outcome and depth; a configuration with a termination or crash budget
+> shows none, because the reduction waits until no such budget remains. The decision is unchanged.
 
 The reduced publication relation keeps the original relation as its oracle. When a process holds
 writer exclusion and is changing document or per-replica work, a different process's attachment
@@ -6102,12 +6110,12 @@ used only when its measured cost is small, and K is chosen per run from its cost
 summary is committed under `tlc-results/profiles/`, stamped like the pair results; its samples are
 kept outside the repository. The first profiled closures, and the analysis that attributes the
 reduced model's size to interleaving, composition, fault residue or counters, are scheduled
-work[^profiled-transaction-closures][^m13+-1]. Rationale is in
+work[^profiled-transaction-closures][^publication-state-attribution]. Rationale is in
 [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#profiling-long-closures).
 
 [^m13-9]: `M13-9` in [CHECKLIST.md](CHECKLIST.md)
 [^profiled-transaction-closures]: [profiled-transaction-closures](CHECKLIST.md#profiled-transaction-closures)
-[^m13+-1]: `M13+-1` in [CHECKLIST.md](CHECKLIST.md)
+[^publication-state-attribution]: [publication-state-attribution](CHECKLIST.md#publication-state-attribution)
 
 ## A collection failure after a transaction's end is reported without fencing, 2026-12-03
 
@@ -6200,6 +6208,11 @@ recoverer's `told` state between units rather than the old `idle` state after a 
 
 ## <a id="an-io-error-inside-a-recovery-unit-ends-the-instance"></a>An I/O error inside a recovery unit ends the instance, 2026-12-08
 
+> **SUPERSEDED in part, 2026-12-09, by "Storage faults are budgeted, and clients are checked
+> without them first".** The sentence below that the failure "is not budgeted, like the model's
+> other failures inside an operation" no longer holds: `RecoveryUnitFails` and the other failures
+> inside an operation are counted against `MaxStorageFaults`. The rest of this decision stands.
+
 This is a signed-off use of "A fault while handling a fault may end in a clean terminal state"
 (engineer, 2026-12-07), proposed in
 [DESIGN-SESSION-2026-12-07-what-the-transaction-profiles-show.md](design-sessions/DESIGN-SESSION-2026-12-07-what-the-transaction-profiles-show.md)
@@ -6261,3 +6274,36 @@ which loses its first-phase case. Found while verifying "An I/O error inside a r
 the instance": callers that read `phase` before stepping mislabelled the first unit and refused to
 supply an upgrade unit, and two in-crate tests that stepped "until the next phase is completion"
 stopped before their first step.
+
+## <a id="storage-faults-are-budgeted"></a>Storage faults are budgeted, and clients are checked without them first, 2026-12-09
+
+The publication composition's storage faults -- an I/O failure inside an operation -- are counted
+against a budget, `MaxStorageFaults`: 0 checks the composition with none, 1 with a single fault and
+2 with a double fault. The budget covers every failure the composition takes inside an operation:
+a write left unresolved (`SFailUnresolved`), a torn directory intent (`DirectoryIntentTorn`), a
+failed prepare (`SPrepareFails`), a failed collection (`CollFails`), a failed rollback collection
+(`RbCollFails`), a failed recovery unit (`RecoveryUnitFails`), a failed scrub (`ScrubFails`) and a
+failed reported repair (`ReportedRepairFails`). The budget is the publication composition's, in
+[SharedPublication.tla](spec/SharedPublication.tla); [Coordination.tla](spec/Coordination.tla)'s
+own failures and its configurations are unchanged, and the composition reaches the coordination
+failures only through its wrappers. A configuration that does not budget storage faults keeps
+today's behaviour and state count.
+
+Three neighbouring things stay outside this budget, each with its own switch. A failure of the
+count's opening or closing publication stays under `PublicationsFail` (engineer's choice). A client
+that disappears is a termination, bounded by `MaxTerminations`, and a host crash is bounded by
+`MaxCrashes`. A live rollback that no failure started is a client abandoning its transaction: it is
+ordinary behaviour, checked with no faults at all.
+
+The checking is ordered by how likely each regime is and what it costs. First several clients
+without any fault, which is the normal case and checks durability and exclusion under concurrent
+access; then clients that misbehave -- one that terminates, releasing its exclusions at any point
+of its execution, and one that stalls indefinitely; then storage faults, single and then double,
+whose closures may take days. Storage faults are rare on current hardware, and software failure of
+a client is far likelier. The fault-free composition is also two orders of magnitude smaller, so its
+profile is cheap enough to show where the states come from before the fault regime is paid for.
+The work is
+[fault-free-n-client](CHECKLIST.md#fault-free-n-client),
+[client-misbehaviour](CHECKLIST.md#client-misbehaviour) and
+[storage-faults](CHECKLIST.md#storage-faults), in that order. Rationale and the measurements are in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#fault-free-checking-first).

@@ -98,9 +98,13 @@ if (-not $MeasurementOnly) {
     if ($failures -ne 0) { exit 1 }
 }
 
-if ($MeasurementDepth -lt 1) { throw "-MeasurementDepth must be positive: $MeasurementDepth" }
-$measurement = Join-Path $specDir 'SharedPublicationCheck-UnitMultiWriterPublication.cfg'
-$reduced = Join-Path $outDir 'Reduced-SharedPublicationCheck-UnitMultiWriterPublication.cfg'
+if ($MeasurementDepth -lt 0) { throw "-MeasurementDepth must be non-negative: $MeasurementDepth" }
+# The reduction applies only once no termination, crash or damage budget remains
+# (ObservableExternalWorkRemains), so it is measured on two writers with none. A reordering moves
+# states deeper as well as removing them, so a shallow bound overstates it; -MeasurementDepth 0
+# compares the closures, which is the reduction's real size.
+$measurement = Join-Path $specDir 'SharedPublicationCheck-HealthyPublication.cfg'
+$reduced = Join-Path $outDir 'Reduced-SharedPublicationCheck-HealthyPublication.cfg'
 Write-ReducedConfig $measurement $reduced
 $baseName = [IO.Path]::GetFileNameWithoutExtension($measurement)
 $reducedName = [IO.Path]::GetFileNameWithoutExtension($reduced)
@@ -111,12 +115,18 @@ $reducedName = [IO.Path]::GetFileNameWithoutExtension($reduced)
     -Workers $Workers -Depth $MeasurementDepth *> $null
 $originalOutput = Join-Path $repoRoot ".scratch\tlc\$baseName.out"
 $reducedOutput = Join-Path $repoRoot ".scratch\tlc\$reducedName.out"
+$scope = if ($MeasurementDepth -gt 0) { "depth $MeasurementDepth" } else { 'closure' }
+$originalOutcome = Get-Outcome $originalOutput
+$reducedOutcome = Get-Outcome $reducedOutput
+if ($originalOutcome -ne $reducedOutcome) {
+    throw "The measurement's outcomes differ ($scope): original $originalOutcome, reduced $reducedOutcome"
+}
 $originalStates = Get-DistinctStates $originalOutput
 $reducedStates = Get-DistinctStates $reducedOutput
 if (-not $originalStates -or -not $reducedStates) {
-    throw 'The fixed-depth measurement did not report distinct-state counts'
+    throw 'The measurement did not report distinct-state counts'
 }
 if ($reducedStates -ge $originalStates) {
-    throw "The reduction did not lower the depth-$MeasurementDepth frontier: original $originalStates, reduced $reducedStates"
+    throw "The reduction did not lower the states ($scope): original $originalStates, reduced $reducedStates"
 }
-"measurement: depth $MeasurementDepth, original $originalStates, reduced $reducedStates, reduction $([math]::Round(($originalStates - $reducedStates) * 100.0 / $originalStates, 1)) percent"
+"measurement: $scope, $originalOutcome, original $originalStates, reduced $reducedStates, reduction $([math]::Round(($originalStates - $reducedStates) * 100.0 / $originalStates, 1)) percent"

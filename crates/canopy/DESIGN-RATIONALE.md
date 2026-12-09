@@ -995,6 +995,13 @@ explores anyway.
   The estimate was 150 to 600 million states, 5 to 18 hours, for `HealthyTransactions` and about
   2.8 times that for `RecordTxn`, 12 to 50 hours, before the sampling's cost. K is 100,000 and
   250,000 respectively, a few thousand samples each.
+- **Correction, 2026-12-09: the M13-9 measurement was a closure.** `run-tlc.ps1 -Depth` did not
+  bound a breadth-first run until depth-bounded-model-checking[^depth-bounded-model-checking]. Rerun
+  on the model of commit `87991e8`, `HealthyPublication` closes at 1,068,127 distinct states at depth
+  167, and depth 55 holds 230,026. The three runs above explored the same closure, so the costs
+  measured against each other stand; only "at depth 55" is wrong.
+
+[^depth-bounded-model-checking]: [depth-bounded-model-checking](COMPLETED-CHECKLIST.md#depth-bounded-model-checking)
 
 ## Model simplifications with sign-off
 
@@ -1123,3 +1130,44 @@ violation.
   `HealthyTransactions` at one process closes at 1,845,216 distinct states, depth 217, in about two
   minutes, and `RecordTxn` at one process at 5,223,569 distinct states, depth 252, in 11 minutes,
   16 workers. They are the baseline from which M13-11's two-process cost is re-estimated.
+
+## Fault-free checking first
+
+The decision is [DESIGN-NOTES.md](DESIGN-NOTES.md) "Storage faults are budgeted, and clients are
+checked without them first". It came out of the engineer's review on 2026-12-09 of why the
+two-process `SharedPublicationCheck-HealthyTransactions` closure reached depth 304. The engineer
+separated two concerns: the store's behaviour under faults and its recovery, which is where most of
+the model's complexity lies, and its durability and correctness when several clients share it
+without faults. The second matters more in the short term, and client software failure is far
+likelier than storage failure.
+
+Measured on 2026-12-09 in a scratch copy of the specification whose storage failures were turned
+off, with `PublicationsFail` off as well, at the configuration's other bounds (two documents, three
+pointer replicas, transactions, two writes); every invariant and property held:
+
+- One client: 58,101 distinct states, depth 118, against 1,273,077 states, depth 154, with storage
+  faults.
+- Two clients: 1,450,130 states, depth 129, in about three minutes at four workers, against
+  190,489,786 states, depth 304, in about ten hours at sixteen.
+- Two clients and three writes: 8,271,853 states, depth 163, in about twenty minutes at eight
+  workers.
+- Three clients and two writes was stopped at 7,292,624 states at depth 57 with its queue growing
+  again, a closure of hours. With two writes shared by three clients the third never writes, so a
+  check of n writers needs at least n writes.
+
+Turning off `PublicationsFail` alone removed about one percent of the one-client states: almost
+all of the fault regime's cost is the failures inside operations, which no switch covered. The
+closure's depth is set by the write budget and the step granularity; `MaxRequests` does not bind,
+because recovery requests do not consume it and ordinary requests are capped by `MaxWrites`.
+
+- **Rejected: an on/off switch.** It answers the fault-free question but not the single-fault and
+  double-fault ones the engineer wants to distinguish; a budget answers all three, as the other
+  fault budgets do ([DESIGN-NOTES.md](DESIGN-NOTES.md) "Views normalize counters; budgets bound
+  faults").
+- **Not chosen: counting the count's publication failures in the same budget.** The engineer kept
+  `PublicationsFail` as its own switch.
+- **Rejected: treating a live rollback as a fault.** The model lets a holder start a rollback from
+  `begun` or `ingested` with no failure before it; the engineer identified that as a client
+  abandoning its transaction, which a fault-free check must include. A client that disappears is a
+  termination and belongs with the misbehaving clients. Gating the rollback as well removed only
+  about five percent more of the fault-free states.

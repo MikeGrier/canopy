@@ -70,11 +70,21 @@ and its state files under `.scratch/tlc/states`, suppresses TLC's generated trac
 spec so nothing is written beside the spec, and exits with TLC's code: `0` when every
 invariant and property holds, non-zero otherwise (`12` for a safety violation). A spec check
 is therefore a gate like `cargo test`.
-`-Depth N` is meant to bound each path to N steps for a fixed-depth comparison; it does not replace
-a full closure. **It does not bound a model-checking run yet:** it passes TLC's `-depth`, which only
-simulation reads, so a breadth-first run closes the whole space. Until
-[depth-bounded-model-checking](../../crates/canopy/CHECKLIST.md#depth-bounded-model-checking) is
-done, read a fixed-depth figure from the progress line at that depth instead.
+`-Depth N` stops the breadth-first search at TLC's depth N -- behaviours of at most N states, the
+initial state counting as depth 1 -- and reports the distinct states within it. TLC's own `-depth`
+bounds only simulation, so the bound is a state constraint on `TLCGet("level")`, conjoined with the
+configuration's own in a module generated under `.scratch/tlc/depth/`; the specification and its
+configuration are untouched, and the states at the bound are not deadlocks. TLC checks invariants
+and action properties on every successor it generates, including those the bound discards, so a
+violation one step past N is reported too. A bounded pass says it is not a closure, and a
+configuration that checks a liveness property is refused (exit 2): a truncated graph decides
+nothing about one, and TLC passes it. [tools/check-run-tlc-depth.ps1](../../tools/check-run-tlc-depth.ps1)
+checks all of this on a toy spec whose counts are known in closed form, and is run when `run-tlc.ps1`
+changes.
+
+A fixed-depth comparison is weak where the bound admits nearly the whole closure, and biased for a
+reduction that reorders or fuses steps, which moves states deeper as well as removing them; compare
+closures where they are affordable.
 
 `-Profile` runs a publication configuration through the generated action-split relation. It adds
 TLC coverage and an always-true sampled-view invariant; `-ProfileInstruments coverage|sampling|all`
@@ -106,7 +116,8 @@ The second-process publication reduction has two checked drivers:
 runs the decomposed Apalache obligation and its external-order mutation, and
 [tools/check-second-process-reduction.ps1](../../tools/check-second-process-reduction.ps1)
 runs the reduced TLC relation against every selected `SharedPublicationCheck` configuration and
-reports the fixed-depth state comparison.
+measures the reduction on `HealthyPublication`, which has no fault budget for it to wait out: at
+`-MeasurementDepth` (20 by default), or as closures with `-MeasurementDepth 0`.
 
 The complete quotient theorem gate is
 [tools/check-quotient-obligations.ps1](../../tools/check-quotient-obligations.ps1). It checks

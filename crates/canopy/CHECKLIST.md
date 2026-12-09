@@ -74,10 +74,11 @@ Each item here names the event it waits on; it joins a milestone once that event
 
 Decision: [DESIGN-NOTES.md](DESIGN-NOTES.md) "The recovery view's soundness is proved per action".
 
-M13 and M13+ are the intended plan, a stake in the ground that is revised as it meets reality. Any
-finding that bears on what a later item assumes stops the work at that point, and every item after
-it in this checklist, G-3 and M14+ included, is reconsidered with the engineer before any of them
-proceeds. A disproof of a reduction -- a soundness or commutation obligation that fails other than
+M13 to M16 and the parked milestones after them are the intended plan, a stake in the ground that
+is revised as it meets reality; it was re-planned with the engineer on 2026-12-09 to check several
+clients without faults first. Any finding that bears on what a later item assumes stops the work at
+that point, and every item after it in this checklist, G-3 included, is reconsidered with the
+engineer before any of them proceeds. A disproof of a reduction -- a soundness or commutation obligation that fails other than
 through a mistake in how it is written, or a reduced and an unreduced run whose outcomes disagree --
 is the clearest such finding, but not the only one: a defect of the model, a cost far from its
 estimate, a tool that cannot do what an item expects of it, or a result that changes what the
@@ -123,28 +124,135 @@ remaining items are for all qualify. A finding that is work gets an item of its 
 - [x] <a id="recovery-error-ends-the-instance"></a>**M13-13** -- An I/O error inside a recovery
   unit ends the instance cleanly. -> [completed 2026-12-09](COMPLETED-CHECKLIST.md#m13-13)
 
-- [ ] <a id="depth-bounded-model-checking"></a>**M13-14** -- `run-tlc.ps1 -Depth N` bounds a
-  model-checking run. It passes TLC's `-depth`, which only simulation reads: a breadth-first run
-  ignores it, and the coverage run of the two-process `HealthyTransactions` started with `-Depth
-  100` on 2026-12-08 closed the whole space instead, 190,489,786 states at depth 304. Bound the run
-  by level instead -- a generated constraint on `TLCGet("level")`, or stopping at the first
-  progress line past depth N -- and recheck every result that rested on a fixed-depth comparison,
-  the second-process reduction's measurement in [m13-4a](COMPLETED-CHECKLIST.md#m13-4a) among
-  them.
+- [x] <a id="depth-bounded-model-checking"></a>**M13-14** -- `run-tlc.ps1 -Depth N` bounds a
+  model-checking run, and the results that rested on it are rechecked. ->
+  [completed 2026-12-09](COMPLETED-CHECKLIST.md#m13-14)
 
-  Verify: a `-Depth 20` run of a configuration whose closure is deeper stops at depth 20 and reports
-  its states there; each rechecked comparison is recorded, corrected where it changes.
+## <a id="fault-free-n-client"></a>M14 -- Several clients are correct without faults
 
-- [ ] <a id="profiled-transaction-closures"></a>**M13-15** -- Close
+Decision: [DESIGN-NOTES.md](DESIGN-NOTES.md) "Storage faults are budgeted, and clients are checked
+without them first". The rule at the head of M13 governs M14 to M16 as well.
+
+- [ ] <a id="storage-fault-budget"></a>**M14-1** -- The publication composition budgets its storage
+  faults with `MaxStorageFaults`. Count each failure inside an operation that the decision names
+  against a new counter in [SharedPublication.tla](spec/SharedPublication.tla), guarded on the step
+  as the write budget is (`OperationCounts`), and give every `SharedPublication*` table entry in
+  [gen-shared-publication-cfgs.ps1](../../tools/gen-shared-publication-cfgs.ps1) a setting: unbudgeted
+  for every existing configuration, which must leave its outcome and its distinct-state count as they
+  are -- so the counter is not part of the state while faults are unbudgeted -- and the budget a
+  witness or control needs where one should say so. Carry the counter through everything that reads
+  the composition's variables: `QuotientTypeOK` and `QuotientView`, the Apalache annotations and the
+  quotient gates' obligations ([check-quotient-obligations.ps1](../../tools/check-quotient-obligations.ps1)),
+  [gen-split-next.ps1](../../tools/gen-split-next.ps1), the probes, and the trace corpus and its
+  replay.
+
+  Verify: every `SharedPublication` and `SharedPublicationCheck` configuration comes out as before,
+  with its recorded distinct count where it has one; `check-quotient-obligations.ps1` passes; a
+  witness that a storage fault is taken is violated at budget 1 and holds at budget 0.
+
+- [ ] <a id="fault-free-client-configurations"></a>**M14-2** -- Configurations check several
+  clients with no faults: `MaxStorageFaults`, `MaxTerminations`, `MaxCrashes` and `MaxDamages` 0,
+  `PublicationsFail` FALSE, `MaxRequests` equal to `MaxWrites` so the bound says what it does, and
+  at least as many writes as writing clients, since a client with no write left only contends. Cover
+  transactions and plain publications; writers only, and a reader beside writers; one client in the
+  item tier and two clients with three writes in the milestone tier. What these check is durability
+  and exclusion under concurrent access, so each has witnesses that the contention it is for is
+  reached: a writer waits while another holds; each client's write is published; a reader observes a
+  write another client published; a client abandons a transaction and rolls it back live. An
+  invariant that only a fault can exercise is named in the configuration's header as vacuous there,
+  not dropped.
+
+  Verify: every new configuration comes out as its header states, and each witness is violated.
+
+- [ ] <a id="fault-free-profile"></a>**M14-3** -- Profile the fault-free two-client, three-write
+  transaction closure with both instruments (`-Profile -ProfileInstruments all`), and the one-client
+  closure as the baseline the second client's growth is measured from. The closures are short
+  enough that coverage's cost does not matter; choose K from each one's size. Commit the summaries
+  under `tlc-results/profiles/` and keep the samples outside the repository.
+
+  Verify: both summaries are committed and stamped.
+
+- [ ] <a id="fault-free-attribution"></a>**M14-4** -- Attribute the fault-free closure's states
+  from [fault-free-profile](CHECKLIST.md#fault-free-profile), in the terms
+  [publication-state-attribution](CHECKLIST.md#publication-state-attribution) uses (interleaving,
+  composition, residue, counters), and record the findings in
+  [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md). Look for two kinds of candidate. An execution
+  simplification: a step the implementation could merge, reorder or drop without changing what a
+  client observes, proposed to the engineer and recorded as its own decision once signed off. An
+  identity the model can promote: states no client can tell apart, which the view, a symmetry
+  between identical clients, or a proved reduction may merge. Each candidate taken becomes its own
+  item ahead of M14-5, carrying the obligation that proves it.
+
+  Verify: the findings are recorded, and each candidate taken has its item.
+
+- [ ] <a id="three-client-closure"></a>**M14-5** -- Close the fault-free transaction composition
+  with three clients and three writes, the evidence of n-client correctness this milestone is for.
+  Estimate its cost from the two-client closure and the reductions M14-4's items made, and agree it
+  with the engineer as a multi-hour closure requires.
+
+  Verify: it holds, or each violation has its item.
+
+## <a id="client-misbehaviour"></a>M15 -- Clients that terminate or stall
+
+Decision: [DESIGN-NOTES.md](DESIGN-NOTES.md) "Storage faults are budgeted, and clients are checked
+without them first", and "A process ending is a termination in the formal models".
+
+- [ ] <a id="termination-at-every-point"></a>**M15-1** -- A client that terminates at any point of
+  its execution leaves the others correct. On M14's fault-free two-client configurations, budget one
+  termination and then two: the OS releases the terminated client's exclusions and nothing it left
+  on disk changes (`STerminate`). Each configuration has a witness for each point at which a
+  termination leaves different durable state behind: waiting, holding before `begin`, after `begin`
+  and before prepare, during the swaps, during collection, and during a recovery step. The
+  survivors' guarantees hold, and the store is writable again once one of them recovers.
+
+  Verify: the configurations come out as their headers state, and each witness is violated.
+
+- [ ] <a id="stalled-client"></a>**M15-2** -- A client that stalls indefinitely. Safety needs no new
+  action: a behaviour in which a client stops taking steps, at any point, is already one TLC
+  explores, so M14 and M15-1 cover it. What a stall adds is progress for the others. Agree with the
+  engineer what the store promises while a client stalls holding exclusion, attached, or waiting --
+  for instance that every other client's request ends, granted or given up ("Coordination
+  cancellation is a client nonblocking loop") -- record it as a decision, and check it as a
+  liveness property under fairness for every client but the stalled one, in the evidence tier if
+  its cost needs it.
+
+  Verify: the promise is a recorded decision, its property holds, and a control in which a waiter
+  cannot give up violates it.
+
+## <a id="storage-faults"></a>M16 -- Storage faults, one and then two
+
+Decision: [DESIGN-NOTES.md](DESIGN-NOTES.md) "Storage faults are budgeted, and clients are checked
+without them first".
+
+- [ ] <a id="single-storage-fault"></a>**M16-1** -- Single-fault configurations: M14's two-client
+  transaction and publication configurations with `MaxStorageFaults` 1, and separately with one host
+  crash. Estimate each cost from one-client runs first; profile each and attribute its states
+  against the fault-free closure, so the fault regime's growth is measured rather than assumed.
+
+  Verify: each holds, or each violation has its item; the summaries are committed.
+
+- [ ] <a id="double-storage-fault"></a>**M16-2** -- Double-fault configurations: `MaxStorageFaults`
+  2, under "A fault while handling a fault may end in a clean terminal state" in
+  [DESIGN-NOTES.md](DESIGN-NOTES.md) "Two simplifications the model may take, each with the
+  engineer's sign-off". Estimate the cost and agree it with the engineer as a multi-day closure
+  requires.
+
+  Verify: each holds, or each violation has its item; the summaries are committed.
+
+- [ ] <a id="profiled-transaction-closures"></a>**M16-3** -- Close
   `SharedPublicationCheck-RecordTxn` and `SharedPublicationCheck-HealthyTransactions` through the
-  view, profiled. Re-planned 2026-12-07: the first closures measured the model before M13-11 to
+  view, profiled. Re-planned 2026-12-09: moved behind the fault-free and misbehaving-client
+  milestones. Its configurations predate the storage-fault budget and take faults without bound;
+  before it starts, decide with the engineer whether those closures still answer a question the
+  single- and double-fault closures do not, and restate or retire it accordingly. Re-planned
+  2026-12-07: the first closures measured the model before M13-11 to
   M13-13 -- `HealthyTransactions` passed at 190,489,786 states, and `RecordTxn` is stopped when
-  those items need the machine -- and their summaries are kept as M13+-1's input; this item closes
+  those items need the machine -- and their summaries are kept as M16+-1's input; this item closes
   the simplified model, re-estimating its cost first. The first `RecordTxn` closure passed on
   2026-12-08 at 666,037,672 distinct states, depth 328, in 1 day 12 hours with sampling, inside the
   12-50 hour estimate; its summary is committed. The coverage summary of the two-process
   `HealthyTransactions` is a whole closure, not the depth-100 run intended (see
-  [depth-bounded-model-checking](CHECKLIST.md#depth-bounded-model-checking)), and attributes its
+  [depth-bounded-model-checking](COMPLETED-CHECKLIST.md#depth-bounded-model-checking)), and attributes its
   states chiefly to the acquisition cycle: `Lock` 26.8 million, `Record` 23.9 million,
   `RecoveryRequest` 17.6 million, `Release` 15.0 million. Before the rerun, harden
   [run-tlc-resumable.ps1](../../tools/run-tlc-resumable.ps1), which is checked in as an interim,
@@ -175,16 +283,17 @@ remaining items are for all qualify. A finding that is work gets an item of its 
   distinct states for `HealthyTransactions` as for `RecordTxn`; depth, unlike elapsed time, does
   not depend on the worker count, which differed between them. The estimate rechecks the order on the
   fixed model, and the shorter runs first if it reverses. A violation is a defect of the model and a
-  finding under the rule at the head of this milestone, so the second run does not start until the
+  finding under the rule at the head of M13, so the second run does not start until the
   plan has been reconsidered; the long run then checks the corrected model. Keep the samples outside
   the repository; commit the summaries under `tlc-results/profiles/`, stamped like the pair results
   with the model fingerprint, TLC and JDK. If the run is stopped, its summary is still kept.
 
   Verify: both hold, or each violation has its item; the summaries of the runs made are committed.
 
-## M13+ -- Attribute and reduce the publication composition's states
+## M16+ -- Attribute and reduce the publication composition's states
 
-- [ ] **M13+-1** -- Attribute the reduced model's size from M13-15's profiles, and record the
+- [ ] <a id="publication-state-attribution"></a>**M16+-1** -- Attribute the reduced model's size
+  from M16-3's profiles, and record the
   findings in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md):
   - **Interleaving:** the actions whose distinct states dominate, and the process program-counter
     combinations the samples hold.
@@ -197,29 +306,30 @@ remaining items are for all qualify. A finding that is work gets an item of its 
   - **Counters:** whether any count-valued component the view keeps still grows with depth.
 
   Each finding worth pursuing becomes a checklist item in the same change; a stronger view also
-  needs M13-7's obligations for what it forgets. Graduates when M13 is done.
+  needs M13-7's obligations for what it forgets. Graduates when M16 is done.
 
   Verify: the findings are recorded, and each candidate pursued has its item.
 
-- [ ] **M13+-2** -- Reduce the remaining interleavings M13+-1 attributes, with each reduction
-  proved. The [second-process reduction](CHECKLIST.md#second-process-commutation-before-view-proof)
+- [ ] <a id="publication-interleaving-reduction"></a>**M16+-2** -- Reduce the remaining
+  interleavings M16+-1 attributes, with each reduction
+  proved. The [second-process reduction](COMPLETED-CHECKLIST.md#second-process-commutation-before-view-proof)
   moved ahead of the view proof after the 25.6-times multiplier was measured. The collection
   no-op fusion preserved the violation but increased the pre-violation frontier by 8.4 percent;
   it remains a secondary hypothesis, not a claimed reduction, until a proved composition improves
-  a matching-depth comparison. Order or fuse each selected M13+-1 candidate in a reduced
+  a matching-depth comparison. Order or fuse each selected M16+-1 candidate in a reduced
   composition kept beside the current one ("A reduction keeps the original it answers to"). Each commutation and fusion is an Apalache obligation of
   M13's kind: two steps that commute reach the same state in either order, and a sequence is fused
   only where every crash, termination or damage between its steps leaves a state one of its ends
-  reaches. Graduates when M13 is done.
+  reaches. Graduates when M16 is done.
 
   Verify: the reduced composition's outcomes match the current one's on every configuration; a probe
   fusing across a crash point that matters fails its obligation.
 
-## M14+ -- TLA futures
+## M16+ -- TLA futures
 
 Work on how the models are checked that waits until the milestones above are done.
 
-- [ ] **M14+-1** (was `SPEC-3`) -- Generate mutants of a spec mechanically, to find the rules no property checks.
+- [ ] **M16+-3** (was `SPEC-3`) -- Generate mutants of a spec mechanically, to find the rules no property checks.
   The probe corpus under `spec/probes/` is written by hand, one mutant per rule someone named, so
   it shows whether each named rule's property can fail and says nothing about a rule nobody
   named. Build in `tools/` a generator that applies a small set of operators to every action of a
