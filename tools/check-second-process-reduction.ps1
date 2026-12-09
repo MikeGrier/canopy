@@ -99,8 +99,8 @@ if (-not $MeasurementOnly) {
 }
 
 if ($MeasurementDepth -lt 1) { throw "-MeasurementDepth must be positive: $MeasurementDepth" }
-$measurement = Join-Path $specDir 'SharedPublicationCheck-StaleRecoverySchedule.cfg'
-$reduced = Join-Path $outDir 'Reduced-SharedPublicationCheck-StaleRecoverySchedule.cfg'
+$measurement = Join-Path $specDir 'SharedPublicationCheck-UnitMultiWriterPublication.cfg'
+$reduced = Join-Path $outDir 'Reduced-SharedPublicationCheck-UnitMultiWriterPublication.cfg'
 Write-ReducedConfig $measurement $reduced
 $baseName = [IO.Path]::GetFileNameWithoutExtension($measurement)
 $reducedName = [IO.Path]::GetFileNameWithoutExtension($reduced)

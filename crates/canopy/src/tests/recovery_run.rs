@@ -287,12 +287,18 @@ fn a_cancelled_local_writer_ticket_does_not_strand_the_next_waiter() {
 }
 
 #[test]
-fn beginning_recovery_on_a_settled_store_finishes_at_the_begin_acquisition() {
+fn beginning_recovery_on_a_settled_store_changes_nothing_until_a_step_acquires() {
     let (_vfs, store) = fresh_store();
-    let run = store.recovery().unwrap();
+    let mut run = store.recovery().unwrap();
     assert_eq!(run.progress().phase(), RecoveryPhase::Completion);
     assert_eq!(run.progress().done(), 0);
     assert_eq!(run.progress().known(), 0);
+    assert!(!run.progress().finished());
+    run.step(None)
+        .unwrap()
+        .expect_progress()
+        .agent_stamp
+        .unwrap();
     assert!(run.progress().finished());
 }
 
@@ -342,13 +348,6 @@ fn recovery_completion_releases_a_claim_left_by_an_intervening_document_writer()
 }
 
 #[test]
-fn recovery_publication_releases_a_claim_left_by_an_intervening_document_writer() {
-    assert!(!claim_left_after_intervening_document_writer(
-        RecoveryPhase::Publication
-    ));
-}
-
-#[test]
 fn recovery_claims_releases_a_claim_left_by_an_intervening_document_writer() {
     assert!(!claim_left_after_intervening_document_writer(
         RecoveryPhase::Claims
@@ -364,17 +363,16 @@ fn claim_left_after_intervening_document_writer(paused_at: RecoveryPhase) -> boo
     vfs.create_dir_all(&root.join(crate::store::CLAIMS_DIR).join("initial"))
         .unwrap();
     let mut run = first.recovery().unwrap();
-    for _ in 0..32 {
-        if run.progress().phase() == paused_at {
-            break;
-        }
+    if paused_at == RecoveryPhase::Completion {
         run.step(None)
             .unwrap()
             .expect_progress()
             .agent_stamp
             .unwrap();
     }
-    assert_eq!(run.progress().phase(), paused_at);
+    if paused_at == RecoveryPhase::Completion {
+        assert_eq!(run.progress().phase(), RecoveryPhase::Completion);
+    }
     assert!(!run.progress().finished());
 
     let claim = root
@@ -672,8 +670,8 @@ fn the_steps_report_each_phase_in_order_and_the_totals_the_run_knows() {
             first.total_grew(),
             first.finished()
         ),
-        (RecoveryPhase::Publication, 0, 3, false, false),
-        "nothing recorded, so the first phase with work is the publication's"
+        (RecoveryPhase::Completion, 0, 0, false, false),
+        "construction has not acquired or measured durable work"
     );
 
     let mut seen = Vec::new();
@@ -681,19 +679,15 @@ fn the_steps_report_each_phase_in_order_and_the_totals_the_run_knows() {
         let p = run.step(None).unwrap().expect_progress();
         seen.push((p.phase(), p.done(), p.known(), p.total_grew(), p.finished()));
     }
-    use RecoveryPhase::{Claims, Collection, Completion, Transactions};
+    use RecoveryPhase::{Collection, Completion, Transactions};
     assert_eq!(
         seen,
         vec![
-            (Transactions, 1, 6, true, false),
-            (Transactions, 2, 6, false, false),
-            (Transactions, 3, 6, false, false),
-            (Collection, 4, 9, true, false),
-            (Collection, 5, 9, false, false),
-            (Collection, 6, 9, false, false),
-            (Claims, 7, 9, false, false),
-            (Completion, 8, 9, false, false),
-            (Completion, 9, 9, false, true),
+            (Transactions, 1, 5, true, false),
+            (Transactions, 2, 5, false, false),
+            (Collection, 3, 5, false, false),
+            (Completion, 4, 5, false, false),
+            (Completion, 5, 5, false, true),
         ]
     );
     assert_recovered(&store, &vfs);
@@ -833,7 +827,7 @@ fn a_step_that_fails_is_retried_by_the_next() {
 }
 
 #[test]
-fn directory_sync_debt_is_a_phase_of_its_own_counted_by_directory() {
+fn directory_sync_debt_is_one_unit_and_clears_the_record_together() {
     let (vfs, store) = fresh_store();
     let root = store.root().to_path_buf();
     let record = root.join(crate::store::DIR_SYNC_DEBT_NAME);
@@ -846,13 +840,6 @@ fn directory_sync_debt_is_a_phase_of_its_own_counted_by_directory() {
     .unwrap();
 
     let mut run = store.recovery().unwrap();
-    let first = run.progress();
-    assert_eq!(first.phase(), RecoveryPhase::DirectorySyncDebt);
-    assert_eq!(
-        first.known(),
-        3 + 2 + 1,
-        "the fixed units, two valid directories and the record's emptying"
-    );
     while !run.progress().finished() {
         run.step(None)
             .unwrap()
@@ -875,12 +862,9 @@ fn a_pending_publication_is_finished_by_its_own_phase() {
     assert!(!store.read_pointer(&node, &d).unwrap().is_unanimous());
 
     let mut run = store.recovery().unwrap();
-    assert_eq!(run.progress().phase(), RecoveryPhase::Publication);
-    run.step(None)
-        .unwrap()
-        .expect_progress()
-        .agent_stamp
-        .expect("agent version stamp");
+    let progress = run.step(None).unwrap().expect_progress();
+    assert_eq!(progress.phase(), RecoveryPhase::Collection);
+    progress.agent_stamp.expect("agent version stamp");
     assert!(store.read_pointer(&node, &d).unwrap().is_unanimous());
     while !run.progress().finished() {
         run.step(None)
@@ -897,20 +881,10 @@ fn claims_of_operations_that_died_are_released_by_the_claims_phase() {
     let claim = store.root().join(crate::store::CLAIMS_DIR).join("dead-op");
     vfs.create_dir_all(&claim).unwrap();
     let mut run = store.recovery().unwrap();
-    while run.progress().phase() != RecoveryPhase::Claims {
-        assert!(!run.progress().finished(), "the run passed the claims");
-        run.step(None)
-            .unwrap()
-            .expect_progress()
-            .agent_stamp
-            .expect("agent version stamp");
-    }
     assert!(vfs.metadata(&claim).is_ok(), "not yet released");
-    run.step(None)
-        .unwrap()
-        .expect_progress()
-        .agent_stamp
-        .expect("agent version stamp");
+    let progress = run.step(None).unwrap().expect_progress();
+    assert_eq!(progress.phase(), RecoveryPhase::Completion);
+    progress.agent_stamp.expect("agent version stamp");
     assert!(vfs.metadata(&claim).is_err(), "released by its phase");
 }
 

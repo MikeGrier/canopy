@@ -599,9 +599,10 @@ fn serve(
                     Ok(Reply::Recovery { phase, finished })
                 }
                 Command::RecoveryUnit => {
+                    recovery = Some(store.recovery().map_err(|error| error.to_string())?);
                     let progress = recovery
                         .as_mut()
-                        .ok_or("no recovery run is active")?
+                        .expect("the recovery was initialized above")
                         .step(None)
                         .map_err(|error| error.to_string())?
                         .expect_progress();

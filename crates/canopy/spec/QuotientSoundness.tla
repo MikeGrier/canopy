@@ -6,9 +6,8 @@
 (* The first copy of the composition explores the reduced model. The      *)
 (* second is given a perturbation of the first: the same state but for one *)
 (* thing the view forgets -- a gap between versions, blob versions nothing *)
-(* names replaced by others, the count moved by                            *)
-(* two, a stale saved count, an older remembered generation, request      *)
-(* intent or readiness no step can read, the cached revision, or the      *)
+(* names replaced by others, the count moved by two, an older remembered  *)
+(* generation, request intent no step can read, the cached revision, or    *)
 (* abstract transaction cells moved together. One copy then steps, and the *)
 (* other must answer with a step that reaches the same view and gives      *)
 (* every step property the same value. A perturbation that cannot be      *)
@@ -29,7 +28,7 @@ CONSTANT SoundnessPerturbation
 
 ASSUME SoundnessPerturbation \in
     {"all", "gap", "garbageLive", "garbageDur", "count", "cells", "shared",
-     "cache", "stale", "forgotten", "older", "intent", "ready", "intervened"}
+     "cache", "forgotten", "older", "intent"}
 
 VARIABLES
     phase,   \* "reset", "challengeA", "respondB", "challengeB" or "respondA"
@@ -51,7 +50,7 @@ StateFacts ==
     <<DurablePointerHasBlob, LivePointerHasBlob,
       LivePointersHaveTheirNode, DurablePointersHaveTheirNode, EveryDocumentHasAMajority,
       OutcomeIsFixedOnceRecovered, AHealthyHolderFindsEveryDocumentSettled,
-      DocumentWorkUsesCurrentGeneration, SavedRecoveryCountNeverLeads,
+      DocumentWorkUsesCurrentGeneration,
       StoredVersionsNeverLeadTheGeneration, OnlyOrdinaryRequestsConsumeTheBudget,
       CountIsOddWhileAnOperationIsUnresolved, AFinishedOperationLeavesTheStoreSettled,
       WritesBounded, RepairHoldsExclusionWithAnOddCount, RepairRefusesRecoveryRequired,
@@ -72,7 +71,7 @@ StateFactsB ==
     <<B!DurablePointerHasBlob, B!LivePointerHasBlob,
       B!LivePointersHaveTheirNode, B!DurablePointersHaveTheirNode, B!EveryDocumentHasAMajority,
       B!OutcomeIsFixedOnceRecovered, B!AHealthyHolderFindsEveryDocumentSettled,
-      B!DocumentWorkUsesCurrentGeneration, B!SavedRecoveryCountNeverLeads,
+      B!DocumentWorkUsesCurrentGeneration,
       B!StoredVersionsNeverLeadTheGeneration, B!OnlyOrdinaryRequestsConsumeTheBudget,
       B!CountIsOddWhileAnOperationIsUnresolved, B!AFinishedOperationLeavesTheStoreSettled,
       B!WritesBounded, B!RepairHoldsExclusionWithAnOddCount, B!RepairRefusesRecoveryRequired,
@@ -92,10 +91,10 @@ StateFactsB ==
 
 \* Every step predicate a SharedPublicationCheck configuration's properties check.
 StepFacts ==
-    <<OnlyAHolderChangesADocumentStep, ADirectoryClearSurvivesOnlyLive, ALiveRollbackCollects,
-      AWriteCollects, ARecoveryCollectsARolledBackTransaction,
+    <<OnlyAHolderChangesADocumentStep, ADirectoryDebtUnitClearsTheRecord, ALiveRollbackCollects,
+      AWriteCollects,
       ARecoveryCollectsACommittedTransaction, ARollbackCollectionFailureRequiresRecovery,
-      AStaleRecoveryRestarts, AWriteRemoveCollisionIsRejected,
+      ARecoveryUnitLeavesDurablePublication, AWriteRemoveCollisionIsRejected,
       AWriteBeneathRemovedNodeIsRejected, ARemovalAtExistingDocumentIsRejected,
       ARemovalBeneathExistingDocumentIsRejected, ADirectoryIntentTears,
       ADirectoryIntentIsRepaired, PointerRepairOnlyFillsTheMissingReplicaWithTheReadStep,
@@ -106,10 +105,10 @@ StepFacts ==
       ReportedDrainCopiesOnlyAVerifiedNamedBlobStep, AReportFailsAndIsRequeued,
       ABacklogIsLost>>
 StepFactsB ==
-    <<B!OnlyAHolderChangesADocumentStep, B!ADirectoryClearSurvivesOnlyLive,
-      B!ALiveRollbackCollects, B!AWriteCollects, B!ARecoveryCollectsARolledBackTransaction,
+    <<B!OnlyAHolderChangesADocumentStep, B!ADirectoryDebtUnitClearsTheRecord,
+      B!ALiveRollbackCollects, B!AWriteCollects,
       B!ARecoveryCollectsACommittedTransaction, B!ARollbackCollectionFailureRequiresRecovery,
-      B!AStaleRecoveryRestarts, B!AWriteRemoveCollisionIsRejected,
+      B!ARecoveryUnitLeavesDurablePublication, B!AWriteRemoveCollisionIsRejected,
       B!AWriteBeneathRemovedNodeIsRejected, B!ARemovalAtExistingDocumentIsRejected,
       B!ARemovalBeneathExistingDocumentIsRejected, B!ADirectoryIntentTears,
       B!ADirectoryIntentIsRepaired, B!PointerRepairOnlyFillsTheMissingReplicaWithTheReadStep,
@@ -151,11 +150,10 @@ VersionGap(c) ==
 
 Up(v, k) == IF v = NoVal THEN NoVal ELSE v + k
 
-\* The count, every saved count and every sample of it, moved up by two.
+\* The count and every sample of it, moved up by two.
 CountShift ==
     [Snap EXCEPT
         !.count = count + 2,
-        !.runCount = [h \in Procs |-> Up(runCount[h], 2)],
         !.rbefore = [h \in Procs |-> Up(rbefore[h], 2)],
         !.rpart = [h \in Procs |-> Up(rpart[h], 1)],
         !.scache = [h \in Procs |-> Up(scache[h], 2)]]
@@ -200,19 +198,12 @@ Perturbations ==
           <<<<"shared", 0>>, [Snap EXCEPT !.shared = shared + 1]>>}
     \cup {<<<<"cache", h>>, [Snap EXCEPT !.cache = [cache EXCEPT ![h] = @ + 1]]>> :
               h \in {q \in Procs : cache[q] # NoVal}}
-    \cup {<<<<"stale", h>>, [Snap EXCEPT !.runCount = [runCount EXCEPT ![h] = @ - 1]]>> :
-              h \in {q \in Procs : runCount[q] \notin {NoVal, count} /\ runCount[q] >= 1}}
     \cup {<<<<"forgotten", h>>, [Snap EXCEPT !.mygen = [mygen EXCEPT ![h] = NoVal]]>> :
               h \in {q \in Procs : mygen[q] \notin {NoVal, gen}}}
     \cup {<<<<"older", h>>, [Snap EXCEPT !.mygen = [mygen EXCEPT ![h] = gen - 1]]>> :
               h \in {q \in Procs : mygen[q] = NoVal /\ gen >= 1}}
     \cup {<<<<"intent", h>>, [Snap EXCEPT !.requestRecovery = Flip(requestRecovery, h)]>> :
               h \in {q \in Procs : pc[q] \notin InOperationStates}}
-    \cup {<<<<"ready", h>>, [Snap EXCEPT !.unitReady = Flip(unitReady, h)]>> :
-              h \in {q \in Procs : pc[q] \notin {"held", "told"}}}
-    \cup {<<<<"intervened", h>>, [Snap EXCEPT !.unitIntervened = Flip(unitIntervened, h)]>> :
-              h \in {q \in Procs : ~(pc[q] \in {"held", "told"} /\ unitReady[q]
-                                       /\ requestRecovery[q])}}
     \cup IF ViewControl THEN {<<<<"fence", 0>>, [Snap EXCEPT !.fence = ~fence]>>} ELSE {}
 
 SelectedPerturbations ==
@@ -261,13 +252,13 @@ DirectoryCreationFocused ==
             wph \in {"dirSync", "dirClear", "dirClearSync"}
       [] SoundnessFocus = "directory-creation-complete" -> wph = "dirDone"
       [] SoundnessFocus = "directory-creation-recovery" ->
-            wph = "none" /\ \E holder \in Procs : runPhase[holder] = "directories"
+            wph = "none" /\ DurableRecoveryPhase = "directories"
       [] OTHER ->
             (wph \in {"txBegin", "dirAppend", "dirAppendRepair", "dirAppendSync",
                       "dirCreate", "dirRename", "dirResync", "dirSync", "dirClear",
                       "dirClearSync",
                       "dirDone"}
-             \/ (wph = "none" /\ \E holder \in Procs : runPhase[holder] = "directories"))
+             \/ (wph = "none" /\ DurableRecoveryPhase = "directories"))
 
 SoundnessFocusEnabled ==
     CASE SoundnessFocus = "all" -> TRUE

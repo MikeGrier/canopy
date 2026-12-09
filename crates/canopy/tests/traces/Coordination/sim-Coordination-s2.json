@@ -19,12 +19,12 @@
     {"action":"Admit(1)","args":[1],"at":"CoordinationAttachment:113","changes":{"areq":["served","terminated"],"att":["attached","off"],"pc":["idle","terminated"]},"name":"Admit","step":"#10"},
     {"action":"Request(1)","args":[1],"at":"CoordinationAttachment:26","changes":{"pc":["waiting","terminated"],"req":["pending","none"],"requests":1},"name":"Request","step":"#11"},
     {"action":"Withdraw(1)","args":[1],"at":"CoordinationAttachment:36","changes":{"pc":["idle","terminated"],"req":["withdrawn","none"]},"name":"Withdraw","step":"#12"},
-    {"action":"ReadBefore(1)","args":[1],"at":"CoordinationOperations:379","changes":{"rbefore":[1,-1],"reads":1,"rphase":["obsA","none"],"scache":[1,-1]},"name":"ReadBefore","step":"#13"},
-    {"action":"ObserveA(1)","args":[1],"at":"CoordinationOperations:401","changes":{"rphase":["obsB","none"],"rseenA":[0,-1]},"name":"ObserveA","step":"#14"},
-    {"action":"ObserveB(1)","args":[1],"at":"CoordinationOperations:408","changes":{"rphase":["after1","none"],"rseenB":[0,-1]},"name":"ObserveB","step":"#15"},
-    {"action":"Invalidate(1)","args":[1],"at":"CoordinationOperations:435","changes":{"scache":[-1,-1]},"name":"Invalidate","step":"#16"},
-    {"action":"ReadAfter(1)","args":[1],"at":"CoordinationOperations:417","changes":{"rbefore":[-1,-1],"rphase":["none","none"],"rseenA":[-1,-1],"rseenB":[-1,-1],"scache":[1,-1]},"name":"ReadAfter","step":"#17"},
-    {"action":"Invalidate(1)","args":[1],"at":"CoordinationOperations:435","changes":{"scache":[-1,-1]},"name":"Invalidate","step":"#18"},
+    {"action":"ReadBefore(1)","args":[1],"at":"CoordinationOperations:380","changes":{"rbefore":[1,-1],"reads":1,"rphase":["obsA","none"],"scache":[1,-1]},"name":"ReadBefore","step":"#13"},
+    {"action":"ObserveA(1)","args":[1],"at":"CoordinationOperations:402","changes":{"rphase":["obsB","none"],"rseenA":[0,-1]},"name":"ObserveA","step":"#14"},
+    {"action":"ObserveB(1)","args":[1],"at":"CoordinationOperations:409","changes":{"rphase":["after1","none"],"rseenB":[0,-1]},"name":"ObserveB","step":"#15"},
+    {"action":"Invalidate(1)","args":[1],"at":"CoordinationOperations:436","changes":{"scache":[-1,-1]},"name":"Invalidate","step":"#16"},
+    {"action":"ReadAfter(1)","args":[1],"at":"CoordinationOperations:418","changes":{"rbefore":[-1,-1],"rphase":["none","none"],"rseenA":[-1,-1],"rseenB":[-1,-1],"scache":[1,-1]},"name":"ReadAfter","step":"#17"},
+    {"action":"Invalidate(1)","args":[1],"at":"CoordinationOperations:436","changes":{"scache":[-1,-1]},"name":"Invalidate","step":"#18"},
     {"action":"Exit(1)","args":[1],"at":"CoordinationAttachment:13","changes":{"att":["off","off"],"pc":["exited","terminated"]},"name":"Exit","step":"#19"}
   ]
 }

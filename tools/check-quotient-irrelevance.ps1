@@ -37,8 +37,8 @@ function Write-Config {
 
 $families = @('coordination', 'publication', 'recovery', 'transaction')
 $perturbations = @(
-    'garbageLive', 'garbageDur', 'stale', 'forgotten', 'older',
-    'shared', 'cache', 'intent', 'ready', 'intervened'
+    'garbageLive', 'garbageDur', 'forgotten', 'older',
+    'shared', 'cache', 'intent'
 )
 
 foreach ($family in $families) {

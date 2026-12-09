@@ -172,8 +172,10 @@ Maintaining == task \in {"repair", "scrub"}
 
 \* Where a recovery begins.
 RecoverPhase ==
-    IF Settles THEN SettleFirstPhase
-    ELSE IF txPrep \in Versions THEN "txRfRename" ELSE "collRead"
+    IF Settles /\ record.live # None THEN SettleFirstPhase
+    ELSE IF txPrep \in Versions THEN "txRfRename"
+    ELSE IF txPrep = Begun THEN "txRfEnd"
+    ELSE "collRead"
 
 \* Audience: internal.
 TypeOK ==
@@ -240,6 +242,8 @@ RollsBack == task = "txwrite" /\ phase \in {"txBegin", "ingestRename", "ingestSy
 Fail ==
     /\ task # "none"
     /\ phase # "recReset"
+    /\ (task # "scrub" \/ phase # "repRead")
+    /\ (~Maintaining \/ phase # "repRename" \/ \E r \in Ptr : ptrLive[r] = None)
     /\ IF RollsBack
           THEN /\ task' = "rollback" /\ idx' = 1
                /\ phase' = IF txPrep = Begun THEN "collRead" ELSE "rbReset"
@@ -428,7 +432,8 @@ AfterSettle ==
       [] task = "collect" -> phase' = "collRead" /\ UNCHANGED <<task, mode>>
       [] Maintaining    -> phase' = "repRead" /\ UNCHANGED <<task, mode>>
       [] txPrep \in Versions -> phase' = "txRfRename" /\ UNCHANGED <<task, mode>>
-      [] journalled \/ txPrep = Begun -> phase' = "collRead" /\ UNCHANGED <<task, mode>>
+      [] txPrep = Begun -> phase' = "txRfEnd" /\ UNCHANGED <<task, mode>>
+      [] journalled -> phase' = "collRead" /\ UNCHANGED <<task, mode>>
       [] OTHER          -> End
 
 -----------------------------------------------------------------------------
@@ -716,7 +721,7 @@ Close ==
 Open ==
     /\ mode = "down"
     /\ idx' = 1
-    /\ IF Settles \/ txPrep # None \/ journalled
+    /\ IF (Settles /\ record.live # None) \/ txPrep # None \/ journalled
           THEN mode' = "recovering" /\ task' = "recover" /\ phase' = RecoverPhase
           ELSE mode' = "up" /\ UNCHANGED <<task, phase>>
     /\ UNCHANGED <<ptrLive, ptrDur, blobLive, blobDur, ver, keep, journalled, txPrep, target,

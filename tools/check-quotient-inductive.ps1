@@ -73,7 +73,6 @@ function Write-ApalacheConfig {
 $facts = @(
     'QuotientTypeOK',
     'DocumentWorkUsesCurrentGeneration',
-    'SavedRecoveryCountNeverLeads',
     'StoredVersionsNeverLeadTheGeneration',
     'OnlyOrdinaryRequestsConsumeTheBudget',
     'WritesBounded'

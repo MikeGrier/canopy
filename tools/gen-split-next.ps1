@@ -173,10 +173,6 @@ function Write-Module {
             $lines += "    $raw /\ SpStepFrame"
             if ($kind -eq 'SpFile') {
                 $lines += "    /\ (crashes' # crashes /\ ~fence => ~fence')"
-            } elseif ($kind -eq 'SpShared') {
-                $lines += '    /\ \A holder \in Procs :'
-                $lines += '         ~(runPhase[holder] = "completion" /\ pc[holder] \in {"recReset", "recCount"}'
-                $lines += "             /\ pc'[holder] = `"told`")"
             }
         }
     }

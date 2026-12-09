@@ -61,7 +61,7 @@ pub(in crate::tests::conformance) fn classify_root(
         .and_then(|index| index.parse::<usize>().ok());
     match (part(0), parts.len(), partition) {
         (Some(PUBLICATION), 1, _) => match op {
-            FaultOp::Metadata => Class::RecordLook,
+            FaultOp::Metadata | FaultOp::Read => Class::RecordLook,
             FaultOp::Append => Class::RecordAppend,
             FaultOp::Fsync => Class::RecordSync,
             FaultOp::Truncate => Class::RecordTruncate,
@@ -123,8 +123,11 @@ pub(super) fn begins(first: Class, class: Class) -> bool {
 }
 
 /// The first call of the step the model takes from `phase` at replica `idx` (counted from 1).
-pub(super) fn first_call(phase: &str, idx: usize) -> Class {
+pub(super) fn first_call(task: &str, phase: &str, idx: usize) -> Class {
     let index = idx - 1;
+    if task == "recover" && matches!(phase, "collRead" | "rfCollRead") {
+        return Class::LogRead;
+    }
     match phase {
         "rfRecSync" => Class::RecordLook,
         "recWrite" => Class::RecordAppend,

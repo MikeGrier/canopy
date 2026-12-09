@@ -98,10 +98,6 @@ RankedDocuments ==
                               dur |-> VersionRank(record[document].dur)]],
       RankedSwaps(prep), removeNodes, nodeLive, nodeDur>>
 
-SavedCountClasses ==
-    [holder \in Procs |-> IF runCount[holder] = NoVal THEN "none"
-                          ELSE IF runCount[holder] = count THEN "current" ELSE "stale"]
-
 RelativeTransaction ==
     <<a - b, log, stage # 0, IF stage = 0 THEN 0 ELSE stage - a,
       ptgt # 0, IF ptgt = 0 THEN 0 ELSE ptgt - a>>
@@ -124,20 +120,12 @@ RememberedGenerations ==
 RelevantRequestIntent ==
     [holder \in Procs |-> pc[holder] \in InOperationStates /\ requestRecovery[holder]]
 
-RelevantUnitReadiness ==
-    [holder \in Procs |-> pc[holder] \in {"held", "told"} /\ unitReady[holder]]
-
-RelevantIntervention ==
-    [holder \in Procs |-> pc[holder] \in {"held", "told"} /\ unitReady[holder]
-                          /\ requestRecovery[holder] /\ unitIntervened[holder]]
-
 QuotientView ==
     <<adm, pc, req, lockHolder, owner, fence, trusted, count % 2,
       VersionRank(gen), RelativeTransaction, ReaderView, terminatedIn, counts, RankedDocuments,
       wph, wdoc, wix, RankedVersions(wkeep), damages, scrubListed, scrubUnrepairable,
-      RankedBacklog, backlogDropped, runPhase, SavedCountClasses,
-    RelevantUnitReadiness, RelevantRequestIntent, directoryLive, directoryDurable,
-    directoryTorn, directoryNamed, directoryNamedDurable, runDirectories, RelevantIntervention,
+      RankedBacklog, backlogDropped, RelevantRequestIntent, directoryLive, directoryDurable,
+    directoryTorn, directoryNamed, directoryNamedDurable,
     RememberedGenerations,
     writes, ordinaryRequests, rkinds>>
 
@@ -155,10 +143,6 @@ DocumentWorkUsesCurrentGeneration ==
         => (lockHolder # None /\ mygen[lockHolder] = gen)
 
 \* Audience: internal.
-SavedRecoveryCountNeverLeads ==
-    \A holder \in Procs : runPhase[holder] # "none" => runCount[holder] <= count
-
-\* Audience: internal.
 StoredVersionsNeverLeadTheGeneration ==
     \A version \in ReferencedVersions : version <= gen
 
@@ -169,7 +153,6 @@ OnlyOrdinaryRequestsConsumeTheBudget == requests = ordinaryRequests
 QuotientInductive ==
     /\ QuotientTypeOK
     /\ DocumentWorkUsesCurrentGeneration
-    /\ SavedRecoveryCountNeverLeads
     /\ StoredVersionsNeverLeadTheGeneration
     /\ OnlyOrdinaryRequestsConsumeTheBudget
     /\ WritesBounded
@@ -186,7 +169,7 @@ RecoveryRequest(holder) ==
     /\ requestRecovery' = Set(requestRecovery, holder, TRUE)
     /\ UNCHANGED <<adm, coord, store, handle, reader, terminatedIn, counts,
                    docs, work, txnDoc, writes, ordinaryRequests>>
-    /\ TxnTargets /\ RunState /\ Kinds /\ DirectoryState /\ RecoveryInterleaving
+    /\ TxnTargets /\ Kinds /\ DirectoryState /\ RecoveryInterleaving
     /\ DamageCount /\ ScrubState /\ BacklogState
 
 QuotientNext ==

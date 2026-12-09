@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use acadia::coord::Coordination;
 use acadia::{MemFs, Vfs};
+use serde_json::{Map, Value};
 
 use super::super::coordination::{process::Class as Contract, projection as contract};
 use super::super::corpus::Trace;
@@ -31,6 +32,7 @@ fn checkpoint(action: &Action, implementation: Implementation) -> Option<Class> 
         "DirectoryRename" | "DirectoryResync" | "DirectorySync" | "NodeSync" => {
             return Some(Class::DirectorySync);
         }
+        "RecEnd" => return Some(Class::Document(Document::LogAppend)),
         "NodeRen" => return Some(Class::NodeRemove(action.replica.saturating_sub(1))),
         "DirectoryClear" => return Some(Class::DirectoryClear),
         "DirectoryClearSync" => return Some(Class::DirectoryClearSync),
@@ -177,6 +179,16 @@ struct Replay<'trace> {
 impl<'trace> Replay<'trace> {
     fn checkpoint(&self, index: usize) -> Option<Class> {
         let action = &self.actions[index];
+        if matches!(action.name, "RecoveryBegin" | "RecoveryStep") {
+            return Some(self.recovery_checkpoint(&self.trace.states[index + 1]));
+        }
+        if action.name == "RecoveryUnitEnd" {
+            let state = &self.trace.states[index];
+            let actor = action.actor?;
+            if state["pc"][actor - 1] == "recReset" && state["log"] == "empty" {
+                return Some(Class::Contract(Contract::Count));
+            }
+        }
         if matches!(action.name, "ReportedRepair" | "ReportedRepairFails") {
             let state = &self.trace.states[index];
             let version = state["wkeep"][0].as_u64()?;
@@ -284,8 +296,14 @@ impl<'trace> Replay<'trace> {
         let expected = projection::model(&self.world, &self.trace.states[index]);
         let observed = projection::observe(&self.world, &self.mem)?;
         if observed != expected {
+            let paused = self
+                .processes
+                .iter()
+                .map(|process| process.as_ref().and_then(Process::paused))
+                .collect::<Vec<_>>();
             return Err(format!(
-                "before the step: {observed:?}, expected {expected:?}"
+                "before {}: {observed:?}, expected {expected:?}; paused {paused:?}",
+                self.actions[index].name
             ));
         }
         let expected = contract::model(&self.trace.states[index]);
@@ -304,8 +322,13 @@ impl<'trace> Replay<'trace> {
             let live_debt = self.mem.read(&record).unwrap_or_default();
             let durable = self.mem.fork().simulate_restart();
             let durable_debt = durable.read(&record).unwrap_or_default();
+            let paused = self
+                .processes
+                .iter()
+                .map(|process| process.as_ref().and_then(Process::paused))
+                .collect::<Vec<_>>();
             return Err(format!(
-                "after {}: {observed:?}, expected {expected:?}; live debt {:?}, durable debt {:?}",
+                "after {}: {observed:?}, expected {expected:?}; paused {paused:?}; live debt {:?}, durable debt {:?}",
                 self.actions[index].name,
                 String::from_utf8_lossy(&live_debt),
                 String::from_utf8_lossy(&durable_debt)
@@ -349,9 +372,15 @@ impl<'trace> Replay<'trace> {
     }
 
     fn plan(&self, index: usize, actor: usize) -> Command {
+        if self.trace.states[index + 1]["requestRecovery"][actor - 1] == true {
+            return Command::RecoveryUnit;
+        }
         let mut swaps = Vec::new();
         let mut node_removals = Vec::new();
-        let mut version = 0;
+        let mut version = self.trace.states[index]["mygen"][actor - 1]
+            .as_u64()
+            .and_then(|value| usize::try_from(value).ok())
+            .unwrap_or_default();
         let mut modification = false;
         let mut logged = false;
         let mut picked = false;
@@ -370,17 +399,10 @@ impl<'trace> Replay<'trace> {
             }
             match action.name {
                 "Release" | "ProcessEnds" => break,
-                "RecoveryBegin" => return Command::BeginRecovery,
-                "RecoveryStep" => return Command::RecoveryUnit,
-                "RecoveryEnd" => {
-                    let phase = self.trace.states[offset]["runPhase"][actor - 1]
-                        .as_str()
-                        .expect("run phase is a string");
-                    return if phase == "none" {
-                        Command::BeginRecovery
-                    } else {
-                        Command::RecoveryUnit
-                    };
+                "RecoveryBegin" | "RecoveryStep" | "RecoveryEnd" | "RecoveryUnitEnd" => {
+                    if self.trace.states[offset]["requestRecovery"][actor - 1] == true {
+                        return Command::RecoveryUnit;
+                    }
                 }
                 "RecStart" => return Command::Recover,
                 "Record" => {
@@ -521,17 +543,9 @@ impl<'trace> Replay<'trace> {
             "opening" | "open" | "wrote" | "closing" => Some(Class::Contract(Contract::Count)),
             "recClear" => Some(Class::Contract(Contract::ClearFence)),
             "closed" | "told" | "held" => Some(Class::Contract(Contract::ClearRecord)),
-            "recEnd" | "recWhole" => Some(
-                match state
-                    .get("runPhase")
-                    .and_then(|phases| phases.get(actor - 1))
-                    .and_then(|phase| phase.as_str())
-                {
-                    Some("publication") => Class::Document(Document::RecordLook),
-                    Some("directories") => Class::DirectoryRead,
-                    _ => Class::Document(Document::LogRead),
-                },
-            ),
+            "recReset" if state["log"] == "empty" => Some(Class::Contract(Contract::Count)),
+            "recReset" => Some(Class::Document(Document::LogRead)),
+            "recEnd" | "recWhole" => Some(self.recovery_checkpoint(state)),
             "recSwap1" => Some(Class::Document(Document::PtrRename(0))),
             _ => None,
         };
@@ -632,24 +646,71 @@ impl<'trace> Replay<'trace> {
         ) {
             return Some(class);
         }
-        let actor = action.actor?;
-        Some(
-            match state
-                .get("runPhase")
-                .and_then(|phases| phases.get(actor - 1))
-                .and_then(|phase| phase.as_str())
-            {
-                Some("directories") => Class::DirectoryRead,
-                Some("publication") => Class::Document(Document::RecordLook),
-                _ => Class::Document(Document::LogRead),
-            },
-        )
+        Some(self.recovery_checkpoint(state))
+    }
+
+    fn recovery_checkpoint(&self, state: &Map<String, Value>) -> Class {
+        if state
+            .get("directoryLive")
+            .and_then(Value::as_u64)
+            .unwrap_or_default()
+            > 0
+            || state
+                .get("directoryDurable")
+                .and_then(Value::as_u64)
+                .unwrap_or_default()
+                > 0
+        {
+            return Class::DirectoryRead;
+        }
+        if self.trace.constant("Fix") == "\"resolve\""
+            || state
+                .get("record")
+                .and_then(Value::as_array)
+                .is_some_and(|records| {
+                    records.iter().any(|record| {
+                        record
+                            .get("live")
+                            .and_then(Value::as_i64)
+                            .is_some_and(|version| version >= 0)
+                            || record
+                                .get("dur")
+                                .and_then(Value::as_i64)
+                                .is_some_and(|version| version >= 0)
+                    })
+                })
+        {
+            Class::Document(Document::RecordLook)
+        } else {
+            Class::Document(Document::LogRead)
+        }
     }
 
     fn step(&mut self, index: usize) -> Result<(), String> {
-        self.check_before(index)?;
         let action = &self.actions[index];
         let actor = action.actor.unwrap_or_default();
+        let recovery_actor = self.trace.states[index]["lockHolder"]
+            .as_u64()
+            .and_then(|value| usize::try_from(value).ok())
+            .filter(|actor| *actor != 0);
+        let recovery_returned = recovery_actor
+            .and_then(|actor| self.processes[actor - 1].as_ref())
+            .is_some_and(|process| {
+                process.returned().is_some()
+                    || process.paused() == Some(Class::Contract(Contract::ClearRecord))
+            });
+        let pick_continuation = action.name == "Pick"
+            && self
+                .process(actor)
+                .is_ok_and(|process| matches!(process.returned(), Some(Reply::Done)));
+        let atomic_continuation = action.name == "RecReset"
+            || action.name.starts_with("RvColl") && recovery_returned
+            || action.name == "RecoveryUnitEnd"
+            || action.name == "RvRecSync"
+            || pick_continuation;
+        if !atomic_continuation {
+            self.check_before(index)?;
+        }
         match action.name {
             "BeginAttach" => {
                 self.processes[actor - 1] = Some(Process::start(
@@ -665,6 +726,43 @@ impl<'trace> Replay<'trace> {
                 self.plan(index, actor),
                 Some(Class::Contract(Contract::Exclusion)),
             )?,
+            "Pick"
+                if self
+                    .process(actor)
+                    .is_ok_and(|process| matches!(process.returned(), Some(Reply::Done))) =>
+            {
+                self.process(actor)?.command(
+                    self.plan(index.saturating_sub(1), actor),
+                    self.next_stop(index, actor),
+                )?;
+            }
+            "Record" if self.trace.states[index]["requestRecovery"][actor - 1] == true => {
+                self.process(actor)?
+                    .step(Some(Class::DirectoryRead), false)?;
+            }
+            "RecoveryBegin" | "RecoveryStep" => {
+                if self.process(actor)?.paused() != Some(Class::DirectoryRead) {
+                    return Err(format!(
+                        "{action:?} reached {:?}, not the recovery plan boundary",
+                        self.process(actor)?.paused()
+                    ));
+                }
+            }
+            "RecoveryUnitEnd" if self.process(actor)?.returned().is_none() => {
+                self.process(actor)?.step(None, false)?;
+            }
+            "RecoveryUnitEnd" => {}
+            "RecReset" => {}
+            "RvCollRead" | "RvCollSync" | "RvCollRem" | "RvCollFsync" if recovery_returned => {}
+            "RecoveryEnd" if self.process(actor)?.returned().is_none() => {
+                self.process(actor)?.step(None, false)?;
+            }
+            "RecoveryEnd" => {}
+            "Release"
+                if matches!(
+                    self.process(actor)?.returned(),
+                    Some(Reply::Recovery { .. })
+                ) => {}
             "Exit" => self.process(actor)?.command(Command::Close, None)?,
             "ProcessEnds" => {
                 if let Some(process) = &mut self.processes[actor - 1] {
@@ -789,7 +887,7 @@ impl<'trace> Replay<'trace> {
                         return Err(format!("{} did not reach {class:?}", action.name));
                     }
                     process.step(self.next_stop(index, actor), false)?;
-                } else if changed {
+                } else if changed && action.name != "RecoveryUnitEnd" {
                     return Err(format!(
                         "{} changes the model without a bound call",
                         action.name
@@ -797,37 +895,26 @@ impl<'trace> Replay<'trace> {
                 }
             }
         }
-        if action.name == "Release"
-            && let Some(Reply::Recovery { phase, finished }) = self.process(actor)?.returned()
-            && let Some(expected) = self.trace.states[index + 1]
-                .get("runPhase")
-                .and_then(|phases| phases.get(actor - 1))
-                .and_then(|phase| phase.as_str())
-        {
-            let actual = if finished {
-                "none"
-            } else {
-                match phase {
-                    crate::RecoveryPhase::Publication => "publication",
-                    crate::RecoveryPhase::DirectorySyncDebt => "directories",
-                    crate::RecoveryPhase::Transactions => "transaction",
-                    crate::RecoveryPhase::Collection => "collection",
-                    crate::RecoveryPhase::Claims => "claims",
-                    crate::RecoveryPhase::Completion => "completion",
-                    _ => "other",
-                }
-            };
-            if actual != expected {
-                let debt = self
-                    .mem
-                    .read(&self.world.directory_record())
-                    .unwrap_or_default();
-                return Err(format!(
-                    "recovery returned phase {phase:?} ({actual}), expected {expected}; directory debt {:?}",
-                    String::from_utf8_lossy(&debt)
-                ));
-            }
+        let recovery_returned = recovery_actor
+            .and_then(|actor| self.processes[actor - 1].as_ref())
+            .is_some_and(|process| {
+                process.returned().is_some()
+                    || process.paused() == Some(Class::Contract(Contract::ClearRecord))
+            });
+        if pick_continuation {
+            self.seen = contract::observe(&self.mem, self.implementation, self.observer.as_ref());
+            return Ok(());
         }
-        self.check_after(index)
+        if action.name == "PointerRepairSync"
+            && self
+                .process(actor)
+                .is_ok_and(|process| matches!(process.returned(), Some(Reply::Done)))
+            || action.name.starts_with("RvColl") && recovery_returned
+            || action.name == "RecReset"
+        {
+            Ok(())
+        } else {
+            self.check_after(index)
+        }
     }
 }

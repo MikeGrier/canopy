@@ -16,7 +16,7 @@
     {"action":"DropGate(1)","args":[1],"at":"CoordinationAttachment:71","changes":{"att":["rd","off"]},"name":"DropGate","step":"#7"},
     {"action":"Next","args":[],"at":"CoordinationBehavior:167","changes":{"att":["tiers","off"]},"name":"Next","step":"#8"},
     {"action":"Admit(1)","args":[1],"at":"CoordinationAttachment:113","changes":{"areq":["served","terminated"],"att":["attached","off"],"pc":["idle","terminated"]},"name":"Admit","step":"#9"},
-    {"action":"Discover(1)","args":[1],"at":"CoordinationOperations:658","changes":{"disc":["required","none"],"discoveries":1},"name":"Discover","step":"#10"},
+    {"action":"Discover(1)","args":[1],"at":"CoordinationOperations:661","changes":{"disc":["required","none"],"discoveries":1},"name":"Discover","step":"#10"},
     {"action":"Exit(1)","args":[1],"at":"CoordinationAttachment:13","changes":{"att":["off","off"],"disc":["none","none"],"pc":["exited","terminated"]},"name":"Exit","step":"#11"}
   ]
 }

@@ -30,12 +30,12 @@
     {"action":"BeginClose(1)","args":[1],"at":"CoordinationOperations:193","changes":{"pc":["closing","exited","terminated"]},"name":"BeginClose","step":"#21"},
     {"action":"CloseFails(1)","args":[1],"at":"CoordinationOperations:209","changes":{"fence":true,"pc":["told","exited","terminated"]},"name":"CloseFails","step":"#22"},
     {"action":"Release(1)","args":[1],"at":"CoordinationOperations:220","changes":{"owner":0,"pc":["releasing","exited","terminated"]},"name":"Release","step":"#23"},
-    {"action":"Unlock(1)","args":[1],"at":"CoordinationOperations:235","changes":{"lockHolder":0,"pc":["idle","exited","terminated"]},"name":"Unlock","step":"#24"},
+    {"action":"Unlock(1)","args":[1],"at":"CoordinationOperations:236","changes":{"lockHolder":0,"pc":["idle","exited","terminated"]},"name":"Unlock","step":"#24"},
     {"action":"Request(1)","args":[1],"at":"CoordinationAttachment:26","changes":{"pc":["waiting","exited","terminated"],"req":["pending","none","none"],"requests":3},"name":"Request","step":"#25"},
     {"action":"Next","args":[],"at":"CoordinationBehavior:167","changes":{"lockHolder":1,"pc":["locked","exited","terminated"],"req":["served","none","none"]},"name":"Next","step":"#26"},
     {"action":"Record(1)","args":[1],"at":"CoordinationOperations:39","changes":{"gen":2,"mygen":[2,-1,-1],"owner":1,"pc":["told","exited","terminated"]},"name":"Record","step":"#27"},
     {"action":"Release(1)","args":[1],"at":"CoordinationOperations:220","changes":{"owner":0,"pc":["releasing","exited","terminated"]},"name":"Release","step":"#28"},
-    {"action":"Unlock(1)","args":[1],"at":"CoordinationOperations:235","changes":{"lockHolder":0,"pc":["idle","exited","terminated"]},"name":"Unlock","step":"#29"},
+    {"action":"Unlock(1)","args":[1],"at":"CoordinationOperations:236","changes":{"lockHolder":0,"pc":["idle","exited","terminated"]},"name":"Unlock","step":"#29"},
     {"action":"Exit(1)","args":[1],"at":"CoordinationAttachment:13","changes":{"att":["off","off","off"],"cache":[-1,-1,-1],"mygen":[-1,-1,-1],"pc":["exited","exited","terminated"]},"name":"Exit","step":"#30"}
   ]
 }

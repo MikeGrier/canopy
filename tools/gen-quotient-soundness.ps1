@@ -99,8 +99,6 @@ $configs = @(
       'One writer publishes to one document', 'item', @{}),
     @('QuotientSoundness-Transaction', 'SharedPublicationCheck-TransactionUnits', $false,
       'One writer transacts on one document', 'item', @{}),
-    @('QuotientSoundness-StaleRecovery', 'SharedPublicationCheck-StaleRecoverySchedule', $false,
-      'Two writers resume a stale recovery on one document', 'item', @{}),
     @('QuotientSoundness-NodeRemoval', 'SharedPublicationCheck-Witness-ATransactionRemovesANode', $false,
       'One namespace tree removes a node', 'evidence', @{ MaxRequests = '1' }),
     @('QuotientSoundness-TwoWriters', 'SharedPublicationCheck-Witness-WriterRefusedBetweenUnits', $false,

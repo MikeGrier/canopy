@@ -323,10 +323,11 @@ impl<'t> Replay<'t> {
         for j in k..through {
             if trace.steps[j].name == "Fail" {
                 let state = &trace.states[j];
+                let task = state["task"].as_str().expect("task is a string");
                 let phase = state["phase"].as_str().expect("phase is a string");
                 let idx = state["idx"].as_u64().expect("idx is a number");
                 faults.push(Injected {
-                    first: first_call(phase, usize::try_from(idx).expect("an index")),
+                    first: first_call(task, phase, usize::try_from(idx).expect("an index")),
                     after: expected.len(),
                     step: j,
                 });
@@ -446,7 +447,7 @@ impl<'t> Replay<'t> {
             let (store, _) = Store::open(self.vfs(), &self.world.root, self.options())?;
             self.store = Some(store);
             if self.task(k + 1) == "none" {
-                return Ok(());
+                return self.store().recover().map(drop);
             }
             return self.store().recover().map(drop);
         }
@@ -494,7 +495,21 @@ impl<'t> Replay<'t> {
                         Err(error) => Err(error),
                     }
                 }
-                "scrub" => store.scrub_content().map(drop),
+                "scrub" => {
+                    let _writer = store.writable()?;
+                    match store.read_pointer(&world.node, &world.document) {
+                        Ok(read) => store
+                            .repair_pointer_as(
+                                &world.node,
+                                &world.document,
+                                &read,
+                                &self.nonce("S"),
+                            )
+                            .map(drop),
+                        Err(StoreError::PointerUnavailable { .. }) => Ok(()),
+                        Err(error) => Err(error),
+                    }
+                }
                 other => panic!("no operation {other}"),
             },
             other => panic!("{other} starts no operation"),

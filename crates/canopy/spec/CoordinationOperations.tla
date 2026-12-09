@@ -218,6 +218,7 @@ CloseFails(p) ==
 \* cleanly.
 Release(p) ==
     /\ pc[p] \in {"held", "closed", "told"}
+    /\ lockHolder = p
     /\ IF Control = "unlock-before-clear"
           THEN /\ lockHolder' = None
                /\ owner' = owner
@@ -565,7 +566,7 @@ RecSwap2(p) ==
                    reader, terminatedIn, counts>>
 
 \* A prepared transaction is ended; one that was only begun has its staging swept
-\* and keeps its targets in the log until completion; anything else is resolved.
+\* and an end record appended so a later acquisition knows it reached collection.
 RecEnd(p) ==
     /\ pc[p] = "recEnd"
     /\ \/ /\ log = "prepared" /\ Control # "recovery-rolls-back-a-prepared-transaction"
@@ -583,7 +584,9 @@ RecEnd(p) ==
        \/ /\ log = "begun"
           /\ stage' = 0
              /\ pc' = Set(pc, p, "recSweep")
-          /\ UNCHANGED <<log, ptgt, shared, cache>>
+             /\ log' = "ended"
+          /\ Logged(p)
+          /\ UNCHANGED <<ptgt>>
        \/ /\ log \in {"empty", "ended"}
           /\ pc' = Set(pc, p, "recSweep")
           /\ UNCHANGED <<log, ptgt, stage, shared, cache>>

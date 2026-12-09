@@ -25,7 +25,7 @@
     {"action":"BeginOpen(1)","args":[1],"at":"CoordinationOperations:59","changes":{"pc":["opening","terminated","exited"]},"name":"BeginOpen","step":"#16"},
     {"action":"OpenFails(1)","args":[1],"at":"CoordinationOperations:79","changes":{"pc":["closed","terminated","exited"]},"name":"OpenFails","step":"#17"},
     {"action":"Release(1)","args":[1],"at":"CoordinationOperations:220","changes":{"owner":0,"pc":["releasing","terminated","exited"]},"name":"Release","step":"#18"},
-    {"action":"Unlock(1)","args":[1],"at":"CoordinationOperations:235","changes":{"lockHolder":0,"pc":["idle","terminated","exited"]},"name":"Unlock","step":"#19"},
+    {"action":"Unlock(1)","args":[1],"at":"CoordinationOperations:236","changes":{"lockHolder":0,"pc":["idle","terminated","exited"]},"name":"Unlock","step":"#19"},
     {"action":"Request(1)","args":[1],"at":"CoordinationAttachment:26","changes":{"pc":["waiting","terminated","exited"],"req":["pending","none","none"],"requests":2},"name":"Request","step":"#20"},
     {"action":"Withdraw(1)","args":[1],"at":"CoordinationAttachment:36","changes":{"pc":["idle","terminated","exited"],"req":["withdrawn","none","none"]},"name":"Withdraw","step":"#21"},
     {"action":"Request(1)","args":[1],"at":"CoordinationAttachment:26","changes":{"pc":["waiting","terminated","exited"],"req":["pending","none","none"],"requests":3},"name":"Request","step":"#22"},
@@ -37,7 +37,7 @@
     {"action":"BeginClose(1)","args":[1],"at":"CoordinationOperations:193","changes":{"pc":["closing","terminated","exited"]},"name":"BeginClose","step":"#28"},
     {"action":"EndClose(1)","args":[1],"at":"CoordinationOperations:198","changes":{"count":2,"pc":["closed","terminated","exited"]},"name":"EndClose","step":"#29"},
     {"action":"Release(1)","args":[1],"at":"CoordinationOperations:220","changes":{"owner":0,"pc":["releasing","terminated","exited"]},"name":"Release","step":"#30"},
-    {"action":"Unlock(1)","args":[1],"at":"CoordinationOperations:235","changes":{"lockHolder":0,"pc":["idle","terminated","exited"]},"name":"Unlock","step":"#31"},
+    {"action":"Unlock(1)","args":[1],"at":"CoordinationOperations:236","changes":{"lockHolder":0,"pc":["idle","terminated","exited"]},"name":"Unlock","step":"#31"},
     {"action":"Exit(1)","args":[1],"at":"CoordinationAttachment:13","changes":{"att":["off","off","off"],"cache":[-1,-1,-1],"mygen":[-1,-1,-1],"pc":["exited","terminated","exited"]},"name":"Exit","step":"#32"}
   ]
 }

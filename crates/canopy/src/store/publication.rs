@@ -117,6 +117,14 @@ impl Store {
         Ok(())
     }
 
+    pub(crate) fn publication_pending(&self) -> Result<bool, StoreError> {
+        match self.vfs.read(&self.publication_path()) {
+            Ok(bytes) => Ok(!bytes.is_empty()),
+            Err(error) if error.kind() == VfsErrorKind::NotFound => Ok(false),
+            Err(error) => Err(StoreError::Vfs(error)),
+        }
+    }
+
     /// Settles the record: makes the file durable whether or not it shows a record, rolls every
     /// replica of each recorded document forward to the recorded version, clears the record,
     /// and collects what the roll-forward superseded.

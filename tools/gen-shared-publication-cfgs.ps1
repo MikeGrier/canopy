@@ -54,7 +54,7 @@ $milestoneTier = @('SharedPublication-ThreeDocs', 'SharedPublication-ThreeReques
 $proofCovered = @('SharedPublication-HealthyPublication', 'SharedPublication-HealthyTransactions',
     'SharedPublication-SharedPublication', 'SharedPublication-SharedTransactions',
     'SharedPublication-UnitMultiWriterPublication', 'SharedPublication-UnitMultiWriterTransaction',
-    'SharedPublication-UnitMultiWriterResolve', 'SharedPublication-StaleRecoverySchedule',
+    'SharedPublication-UnitMultiWriterResolve',
     'SharedPublication', 'SharedPublication-Resolve', 'SharedPublication-RecordTxn',
     'SharedPublication-ResolveTxn', 'SharedPublication-Mixed', 'SharedPublication-MixedResolve',
     'SharedPublication-ThreeRequests', 'SharedPublication-ResolveThreeRequests',
@@ -64,7 +64,7 @@ function Write-Config([string]$name, [string[]]$header, [string]$fix, [bool]$txn
                       [string[]]$invariants, [string[]]$properties = @(), [string]$control = 'none',
                       [int]$procs = 2, [int]$docs = 2, [int]$requests = 2, [int]$terminations = 1,
                       [int]$crashes = 1, [string]$coordControl = 'none', [bool]$mixed = $false,
-                      [string]$recoverySchedule = 'all', [bool]$reference = $false,
+                      [bool]$reference = $false,
                       [int]$directoryDebt = 0, [bool]$shared = $false,
                       [string]$preconditionMode = 'unconditional', [bool]$initialNodeRemoved = $false,
                       [int]$maxDamages = 0, [int]$blobReplicas = 1,
@@ -83,7 +83,6 @@ function Write-Config([string]$name, [string[]]$header, [string]$fix, [bool]$txn
     $lines += "    MaxRequests = $(if ($unitModel) { 9 * $requests } else { $requests })"
     if ($unitModel) {
         $lines += "    MaxWrites = $requests"
-        $lines += "    RecoverySchedule = `"$recoverySchedule`""
         $lines += "    InitialDirectoryDebt = $directoryDebt"
         $lines += "    InitialNodeRemoved = $(& $flag $initialNodeRemoved)"
         $lines += "    TransactionPreconditions = `"$preconditionMode`""
@@ -137,7 +136,7 @@ $all = @('SpTypeOK', 'DurablePointerHasBlob', 'LivePointerHasBlob',
 $props = @('OnlyAHolderChangesADocument', 'ARecoveryWithNothingToDoDoesNotStartAUnit')
 
 if ($unitModel) {
-    if ($RecoveryUnits) { $all += @('DocumentWorkUsesCurrentGeneration', 'SavedRecoveryCountNeverLeads', 'StoredVersionsNeverLeadTheGeneration') }
+    if ($RecoveryUnits) { $all += @('DocumentWorkUsesCurrentGeneration', 'StoredVersionsNeverLeadTheGeneration') }
     $repairInvariants = $all + @('RepairHoldsExclusionWithAnOddCount', 'RepairRefusesRecoveryRequired')
     $repairProperties = $props + @('PointerRepairOnlyFillsTheMissingReplicaWithTheRead',
         'BlobRepairCopiesOnlyANamedVersionWithAVerifiedSource')
@@ -211,10 +210,9 @@ if ($unitModel) {
     Write-Config 'SharedPublication-UnitMultiWriterPublication' @('Two writers and two documents with recovery units: every invariant and property holds.') 'record' $false $all $props 'none' 2 2 1 1 1
     Write-Config 'SharedPublication-UnitMultiWriterTransaction' @('Two transaction writers and two documents with recovery units: every invariant and property holds.') 'record' $true $all $props 'none' 2 2 1 1 1
     Write-Config 'SharedPublication-UnitMultiWriterResolve' @('Two writers with the resolve guard and recovery units: every invariant and property holds.') 'resolve' $false $all $props 'none' 2 2 1 1 1
-    Write-Config 'SharedPublication-UnitControlNoGuard' @('TLC must report EveryDocumentHasAMajority violated.') 'none' $false @('EveryDocumentHasAMajority') @() 'none' 1 1 2 0 0
     Write-Config 'SharedPublication-DirectoryDebt' @('Directory-debt units precede publication recovery: every invariant and property holds.') 'record' $false $all $props 'none' 2 1 1 0 2 -directoryDebt 1
     Write-Config 'SharedPublication-Witness-DirectoryDebtUnitRuns' @('TLC must report Witness_ADirectoryDebtUnitRuns violated.') 'record' $false @('Witness_ADirectoryDebtUnitRuns') @() 'none' 2 1 1 0 1 -directoryDebt 1
-    Write-Config 'SharedPublication-Witness-DirectoryClearSurvivesOnlyLive' @('TLC must report Witness_ADirectoryClearSurvivesOnlyLive violated.') 'record' $false @('SpTypeOK') @('Witness_ADirectoryClearSurvivesOnlyLive') 'none' 2 1 1 0 2 -directoryDebt 1
+    Write-Config 'SharedPublication-Witness-DirectoryDebtUnitClearsTheRecord' @('TLC must report Witness_ADirectoryDebtUnitClearsTheRecord violated.') 'record' $false @('SpTypeOK') @('Witness_ADirectoryDebtUnitClearsTheRecord') 'none' 2 1 1 0 2 -directoryDebt 1
     Write-Config 'SharedPublication-ReferencePublication' @('The bounded unreduced publication reference: every invariant and property holds.') 'record' $false $all $props 'none' 1 1 1 0 0 -reference $true
     Write-Config 'SharedPublication-ReferenceTransaction' @('The bounded unreduced transaction reference: every invariant and property holds.') 'record' $true $all $props 'none' 1 1 1 0 0 -reference $true
     Write-Config 'SharedPublication-PublicationUnits' @('Publication recovery in separate exclusion units: every invariant and property holds.') 'record' $false ($all + @('CountIsOddWhileAnOperationIsUnresolved', 'AFinishedOperationLeavesTheStoreSettled')) $props 'none' 1 1 1 0 0
@@ -223,11 +221,8 @@ if ($unitModel) {
     Write-Config 'SharedPublication-Witness-RecoveryCompletesAllUnits' @('TLC must report Witness_ARecoveryCompletesAllUnits violated.') 'record' $true @('Witness_ARecoveryCompletesAllUnits') @() 'none' 1 1 1 0 0
     Write-Config 'SharedPublication-Witness-AWriteCollects' @('TLC must report Witness_AWriteCollects violated.') 'record' $false @('SpTypeOK') @('Witness_AWriteCollects') 'none' 1 1 1 0 0
     Write-Config 'SharedPublication-Witness-WriterRefusedBetweenUnits' @('TLC must report Witness_AWriterIsRefusedBetweenRecoveryUnits violated.') 'record' $false @('Witness_AWriterIsRefusedBetweenRecoveryUnits') @() 'none' 2 1 2 0 0
-    Write-Config 'SharedPublication-StaleRecoverySchedule' @('The resumed recovery settles the new record: every invariant and property holds.') 'record' $false $all $props 'none' 2 1 3 0 0 -recoverySchedule 'stale-completion'
-    Write-Config 'SharedPublication-Control-StaleRecoverySchedule' @('TLC must report OutcomeIsFixedOnceRecovered violated.') 'record' $false @('OutcomeIsFixedOnceRecovered') @() 'resume-stale-recovery' 2 1 3 0 0 -recoverySchedule 'stale-completion'
-    Write-Config 'SharedPublication-Witness-StaleRecoveryRestarts' @('TLC must report Witness_AStaleRecoveryRestarts violated.') 'record' $false @('SpTypeOK') @('Witness_AStaleRecoveryRestarts') 'none' 2 1 3 0 0 -recoverySchedule 'stale-completion'
-    foreach ($witness in @('ALiveRollbackCollects', 'ARecoveryCollectsARolledBackTransaction',
-                          'ARecoveryCollectsACommittedTransaction', 'ARollbackCollectionFailureRequiresRecovery')) {
+    foreach ($witness in @('ALiveRollbackCollects', 'ARecoveryCollectsACommittedTransaction',
+                          'ARollbackCollectionFailureRequiresRecovery')) {
         Write-Config "SharedPublication-Witness-$witness" @("TLC must report Witness_$witness violated.") 'record' $true @('SpTypeOK') @("Witness_$witness") 'none' 1 1 1 0 0
     }
     Write-Config 'SharedPublication-Witness-ATransactionPreparesTwoDocuments' @('TLC must report Witness_ATransactionPreparesTwoDocuments violated.') 'record' $true @('SpTypeOK', 'Witness_ATransactionPreparesTwoDocuments') @() 'none' 1 2 1 0 0
@@ -248,8 +243,6 @@ if ($unitModel) {
     Write-Config 'SharedPublication-Witness-ARecoveryRemovesANode' @('TLC must report Witness_ARecoveryRemovesANode violated.') 'record' $true @('SpTypeOK', 'Witness_ARecoveryRemovesANode') @() 'none' 2 1 1 1 1
     Write-Config 'SharedPublication-Witness-ADirectoryIntentTears' @('TLC must report Witness_ADirectoryIntentTears violated.') 'record' $true @('SpTypeOK') @('Witness_ADirectoryIntentTears') 'none' 1 1 1 0 0 -initialNodeRemoved $true
     Write-Config 'SharedPublication-Witness-ADirectoryIntentIsRepaired' @('TLC must report Witness_ADirectoryIntentIsRepaired violated.') 'record' $true @('SpTypeOK') @('Witness_ADirectoryIntentIsRepaired') 'none' 1 1 1 0 0 -initialNodeRemoved $true
-    Write-Config 'SharedPublication-Witness-ARetriedDirectoryIntentIsNotRecordedAgain' @('TLC must report Witness_ARetriedDirectoryIntentIsNotRecordedAgain violated.') 'record' $true @('SpTypeOK') @('Witness_ARetriedDirectoryIntentIsNotRecordedAgain') 'none' 1 1 1 0 0 -initialNodeRemoved $true
-    Write-Config 'SharedPublication-Witness-AStoppedCreationResyncsItsParent' @('TLC must report Witness_AStoppedCreationResyncsItsParent violated.') 'record' $true @('SpTypeOK') @('Witness_AStoppedCreationResyncsItsParent') 'none' 1 1 1 0 0 -initialNodeRemoved $true
     Write-Config 'SharedPublication-Witness-ADirectoryIsCreatedAndRenamed' @('TLC must report Witness_ADirectoryIsCreatedAndRenamed violated.') 'record' $true @('SpTypeOK', 'Witness_ADirectoryIsCreatedAndRenamed') @() 'none' 1 1 1 0 0 -initialNodeRemoved $true
     Write-Config 'SharedPublication-Witness-ARecoveryCreatesADirectory' @('TLC must report Witness_ARecoveryCreatesADirectory violated.') 'record' $true @('SpTypeOK', 'Witness_ARecoveryCreatesADirectory') @() 'none' 2 1 1 1 1 -initialNodeRemoved $true
 }
@@ -283,12 +276,12 @@ $controls = @(
     @('OpenSettles', 'record', $false, 'open-settles', 'OnlyAHolderChangesADocument', 'prop', 'A handle settles every record when it attaches.'),
     @('RecoverySkipsADocument', 'record', $false, 'recovery-skips-a-document', 'OutcomeIsFixedOnceRecovered', 'inv', 'Recovery settles the record of the first document only.'),
     @('RecoveryLeavesTheDocumentsRecord', 'record', $false, 'recovery-leaves-the-documents', 'OutcomeIsFixedOnceRecovered', 'inv', 'Under the "record" guard recovery does no work on the documents.'),
-    @('RecoveryLeavesTheDocumentsResolve', 'resolve', $false, 'recovery-leaves-the-documents', 'OutcomeIsFixedOnceRecovered', 'inv', 'Under the "resolve" guard recovery does no work on the documents.'),
+    @('RecoveryLeavesTheDocumentsResolve', 'resolve', $false, 'recovery-leaves-the-documents', 'Witness_ARecoveryUnitLeavesDurablePublication', 'prop', 'Under the "resolve" guard recovery releases a unit while its publication work is still durable, so the next acquisition must choose the same phase again.'),
     @('AbandonedRecordReplacedWithoutTheFence', 'record', $false, 'none', 'AHealthyHolderFindsEveryDocumentSettled', 'inv', 'Under the "record" guard an acquirer that finds an abandoned ownership record replaces it without setting the fence, and the next acquirer after it is not told.', 'replace-without-fence', 3),
     @('AbandonedRecordReplacedWithoutTheFenceResolve', 'resolve', $false, 'none', 'AHealthyHolderFindsEveryDocumentSettled', 'inv', 'Under the "resolve" guard an acquirer that finds an abandoned ownership record replaces it without setting the fence, and the next acquirer after it is not told.', 'replace-without-fence', 3),
     @('RestartIgnored', 'record', $false, 'none', 'AHealthyHolderFindsEveryDocumentSettled', 'inv', 'Under the "record" guard an acquirer does not consult whether the coordination state survived a host restart.', 'ignore-restart'),
     @('RestartIgnoredResolve', 'resolve', $false, 'none', 'AHealthyHolderFindsEveryDocumentSettled', 'inv', 'Under the "resolve" guard an acquirer does not consult whether the coordination state survived a host restart.', 'ignore-restart'),
-    @('PreparedTransactionRolledBack', 'record', $true, 'none', 'AHealthyHolderFindsEveryDocumentSettled', 'inv', 'Recovery rolls a prepared transaction back instead of forward from its prepare record.', 'recovery-rolls-back-a-prepared-transaction', 1,
+    @('PreparedTransactionRolledBack', 'record', $true, 'none', 'Witness_ARecoveryRollsBackAPreparedTransaction', 'prop', 'Recovery rolls a prepared transaction back instead of forward from its prepare record.', 'recovery-rolls-back-a-prepared-transaction', 1,
         @{ Procs = 1; Docs = 1; Terminations = 0; Crashes = 0; Why = 'one writer, one document, one transaction; a failure after its first swap reaches recovery.' }),
     @('RecoveryContinuesAfterEmpty', 'record', $false, 'recovery-continues-after-empty', 'ARecoveryWithNothingToDoDoesNotStartAUnit', 'prop', 'A recoverer that acquires after another has finished starts work from an empty root.', 'none', 2,
         @{ Procs = 2; Docs = 1; Terminations = 0; Crashes = 0; Why = 'two writers, one document; a failed publication requires the recovery both then request.' })

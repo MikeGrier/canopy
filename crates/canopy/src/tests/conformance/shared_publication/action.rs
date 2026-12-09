@@ -190,21 +190,9 @@ pub(super) fn infer(
     };
     let previous = phase_of(before, "pc")?;
     let next = phase_of(after, "pc")?;
-    let completed_unit = before
-        .get("runPhase")
-        .and_then(|phases| phases.get(actor - 1))
-        .and_then(Value::as_str)
-        .is_some_and(|phase| {
-            matches!(
-                (phase, work),
-                ("none", "unitStart")
-                    | ("directories", "dirDone")
-                    | ("publication", "rvDone")
-                    | ("transaction", "unitTxnDone")
-                    | ("collection", "txDone")
-                    | ("claims", "claimsDone")
-            )
-        });
+    let completed_unit = matches!(work, "unitStart" | "dirDone" | "rvDone" | "unitTxnDone")
+        || work == "txDone" && before["log"] != "empty"
+        || work == "claimsDone";
     let result = |name| {
         Ok(Action {
             name,
@@ -284,13 +272,15 @@ pub(super) fn infer(
             .and_then(|recovery| recovery.get(actor - 1))
             .and_then(Value::as_bool)
             == Some(true)
-        && phase_of(after, "runPhase")? == "none"
     {
         return result("RecoveryEnd");
     }
+    if previous.starts_with("rec") && next == "closed" {
+        return result("RecoveryUnitEnd");
+    }
     if next == "told" && previous != "told" && previous != "locked" {
         return result(if previous.starts_with("rec") {
-            if before.get("runPhase") != after.get("runPhase") || completed_unit {
+            if completed_unit {
                 "RecoveryUnitEnd"
             } else {
                 "RecStop"
@@ -310,10 +300,8 @@ pub(super) fn infer(
     if matches!(previous.as_str(), "held" | "told") && next.starts_with("rec") {
         return result(if next_work == "unitStart" {
             "RecoveryBegin"
-        } else if before.contains_key("runPhase") {
-            "RecoveryStep"
         } else {
-            "RecStart"
+            "RecoveryStep"
         });
     }
     if work == "none" && next_work == "ingRen" {

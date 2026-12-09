@@ -3110,3 +3110,25 @@ successors are evaluated.
 The two-process `HealthyTransactions` closure with the guard, run for coverage on 2026-12-08, is
 also unchanged at 190,489,786 distinct states and generates 13 percent fewer successors
 (470,224,894 against 541,475,034).
+
+## Moved 2026-12-08 -- Stateless recovery steps
+
+### <a id="stateless-recovery-steps"></a><a id="m13-12"></a>M13-12 -- A recovery step chooses its unit from durable state alone. *(completed 2026-12-08 19:53:58 -05:00)*
+
+`Recovery` now remembers progress reporting only. Every step acquires exclusion, reads durable
+state, selects one directory-debt, publication, transaction, collection, claim, upgrade or
+completion unit, performs it, and releases exclusion. A later step reselects from durable state.
+An unprepared transaction's rollback appends `end` after sweeping staging, directory debt is one
+unit, and collection collects then resets the log before its unit ends.
+
+The model and quotient drop remembered recovery phase, count, directory and intervention state.
+The stale controls and witnesses are removed or restated; TLA recovery selects the phase again at
+each unit boundary. The PointerPublication lower layer now distinguishes durable data work from a
+coordination-only recovery and faults only on concrete maintenance work. `CoordinationOperations`
+also requires the releasing process to own the lock, closing the stale-`told` release hole.
+
+Completion evidence: all 961 `canopy` library tests pass, including the 42 recovery tests and 98
+shared-publication corpus replays; all 64 SharedPublication item-tier and 41 PointerPublication
+item-tier configurations retain their outcomes. The regenerated corpus replays. The one-process
+`HealthyTransactions` closure passes at 662,762 distinct states and `RecordTxn` at 1,364,952;
+Apalache typechecks the chain, quotient obligations pass, and clippy is clean.

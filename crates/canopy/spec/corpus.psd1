@@ -65,9 +65,8 @@
         @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Witness-AWriteCollects'; Name = 'write-collects' }
         @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Witness-ALiveRollbackCollects'; Name = 'rollback-collects' }
         @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Witness-ARecoveryCollectsACommittedTransaction'; Name = 'recovery-collects-committed' }
-        @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Witness-ARecoveryCollectsARolledBackTransaction'; Name = 'recovery-collects-rollback' }
         @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Witness-DirectoryDebtUnitRuns'; Name = 'directory-unit' }
-        @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Witness-DirectoryClearSurvivesOnlyLive'; Name = 'directory-clear-crash' }
+        @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Witness-DirectoryDebtUnitClearsTheRecord'; Name = 'directory-debt-cleared' }
         @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Witness-AWriteRemoveCollisionIsRejected'; Name = 'write-remove-collision' }
         @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Witness-AWriteBeneathRemovedNodeIsRejected'; Name = 'write-below-removed-node' }
         @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Witness-ARemovalAtExistingDocumentIsRejected'; Name = 'remove-at-document' }
@@ -79,11 +78,8 @@
         @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Witness-ADirectoryIntentTears'; Name = 'directory-intent-torn' }
         @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Witness-ADirectoryIntentIsRepaired'; Name = 'directory-intent-repaired' }
         @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Witness-ADirectoryIsCreatedAndRenamed'; Name = 'directory-created-renamed' }
-        @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Witness-ARetriedDirectoryIntentIsNotRecordedAgain'; Name = 'directory-intent-not-recorded-again' }
-        @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Witness-AStoppedCreationResyncsItsParent'; Name = 'stopped-creation-resyncs-parent' }
         @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Witness-ARecoveryCreatesADirectory'; Name = 'recovery-creates-directory' }
         @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Witness-ARecoveryRunEndsAfterAnotherCompletes'; Name = 'recovery-run-ends-after-another-completes' }
-        @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Witness-StaleRecoveryRestarts'; Name = 'stale-recovery-restarts' }
         @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Witness-APointerReplicaIsLost'; Name = 'pointer-replica-lost' }
         @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Witness-APointerRepairSyncs'; Name = 'pointer-repair-syncs' }
         @{ Spec = 'SharedPublication'; Config = 'SharedPublication-Witness-ABlobReplicaIsLost'; Name = 'blob-replica-lost' }

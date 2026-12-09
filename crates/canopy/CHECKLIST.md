@@ -117,29 +117,15 @@ remaining items are for all qualify. A finding that is work gets an item of its 
 - [x] <a id="request-budget-guard"></a>**M13-11** -- The ordinary request and write budgets are
   guarded on the step rather than only constrained on the state. -> [completed 2026-12-07](COMPLETED-CHECKLIST.md#m13-11)
 
-- [ ] <a id="stateless-recovery-steps"></a>**M13-12** -- A recovery step chooses its unit from
-  durable state alone. Each acquisition of writer exclusion in a recovery run finds the first
-  phase with durable work -- the directory record, a pending publication, a prepared or begun
-  transaction, an ended one to collect, the claims, an upgrade body, and last the completion --
-  does that one unit, and releases. Nothing a process remembers between steps decides what it
-  does next, so a run cannot be stale and a second recoverer's run is the same run. `Store`'s
-  `Recovery` keeps only what it reports (`done`, `known`); the model drops `runPhase`,
-  `runCount`, `unitReady`, `unitIntervened` and `runDirectories`, and the stale-run machinery,
-  view components, controls and witnesses that rest on them go or are restated. The directory
-  phase is one unit, because per-directory progress is not durable. Profiled
-  ([DESIGN-SESSION-2026-12-07-what-the-transaction-profiles-show.md](design-sessions/DESIGN-SESSION-2026-12-07-what-the-transaction-profiles-show.md)):
-  92 percent of the two-process `HealthyTransactions` states hold a saved recovery run.
-
-  Verify: `Store`'s recovery tests and the shared-publication replay pass; the corpus is
-  regenerated; the one-process closures pass with fewer states; every item-tier configuration
-  keeps its outcome or is restated with its reason recorded; Apalache typechecks the chain; the
-  quotient obligations still hold.
+- [x] <a id="stateless-recovery-steps"></a>**M13-12** -- A recovery step chooses its unit from
+  durable state alone. -> [completed 2026-12-08](COMPLETED-CHECKLIST.md#m13-12)
 
 - [ ] <a id="recovery-error-ends-the-instance"></a>**M13-13** -- An I/O error inside a recovery
   unit ends the instance cleanly: it releases exclusion and refuses every later write and recovery
   step, and a new instance recovers. This takes the signed-off simplification "A fault while
   handling a fault may end in a clean terminal state" for recovery (engineer, 2026-12-07); the
-  model's stop inside a unit becomes that end, and a stop between units stays an ordinary release.
+  model gains an I/O-failure action inside a unit that becomes that end, while a release between
+  completed units remains ordinary.
 
   Verify: a `Store` test shows a failed unit leaves the instance refusing writes and recovery while
   a new instance recovers; the replay passes; the one-process closures pass; every item-tier

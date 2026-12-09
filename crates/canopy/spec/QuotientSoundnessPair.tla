@@ -12,11 +12,10 @@ VARIABLES
     b_current, b_upState, b_ustep, b_ulayer, b_utgt, b_ufloor, b_dfloor, b_rtier,
     b_terminatedIn, b_requests, b_terminations, b_crashes, b_reads, b_discoveries, b_upgrades,
     b_woken, b_ptrLive, b_ptrDur, b_blobLive, b_blobDur, b_record, b_prep, b_removeNodes,
-    b_nodeLive, b_nodeDur, b_wph, b_wdoc, b_wix, b_wkeep, b_txnDoc, b_runPhase, b_runCount,
-    b_unitReady, b_requestRecovery, b_directoryLive, b_directoryDurable, b_directoryTorn,
-    b_directoryNamed, b_directoryNamedDurable, b_runDirectories, b_unitIntervened, b_damages,
-    b_scrubListed, b_scrubUnrepairable, b_repairBacklog, b_backlogDropped, b_writes,
-    b_ordinaryRequests, b_rkinds
+    b_nodeLive, b_nodeDur, b_wph, b_wdoc, b_wix, b_wkeep, b_txnDoc, b_requestRecovery,
+    b_directoryLive, b_directoryDurable, b_directoryTorn, b_directoryNamed,
+    b_directoryNamedDurable, b_damages, b_scrubListed, b_scrubUnrepairable, b_repairBacklog,
+    b_backlogDropped, b_writes, b_ordinaryRequests, b_rkinds
 
 \* The second copy of the composition, over the b_ variables.
 B == INSTANCE SharedPublicationCheck WITH
@@ -93,17 +92,12 @@ B == INSTANCE SharedPublicationCheck WITH
     wix <- b_wix,
     wkeep <- b_wkeep,
     txnDoc <- b_txnDoc,
-    runPhase <- b_runPhase,
-    runCount <- b_runCount,
-    unitReady <- b_unitReady,
     requestRecovery <- b_requestRecovery,
     directoryLive <- b_directoryLive,
     directoryDurable <- b_directoryDurable,
     directoryTorn <- b_directoryTorn,
     directoryNamed <- b_directoryNamed,
     directoryNamedDurable <- b_directoryNamedDurable,
-    runDirectories <- b_runDirectories,
-    unitIntervened <- b_unitIntervened,
     damages <- b_damages,
     scrubListed <- b_scrubListed,
     scrubUnrepairable <- b_scrubUnrepairable,
@@ -121,10 +115,9 @@ bvars ==
       b_upState, b_ustep, b_ulayer, b_utgt, b_ufloor, b_dfloor, b_rtier, b_terminatedIn, b_requests,
       b_terminations, b_crashes, b_reads, b_discoveries, b_upgrades, b_woken, b_ptrLive, b_ptrDur,
       b_blobLive, b_blobDur, b_record, b_prep, b_removeNodes, b_nodeLive, b_nodeDur, b_wph, b_wdoc,
-      b_wix, b_wkeep, b_txnDoc, b_runPhase, b_runCount, b_unitReady, b_requestRecovery,
-      b_directoryLive, b_directoryDurable, b_directoryTorn, b_directoryNamed, b_directoryNamedDurable,
-      b_runDirectories, b_unitIntervened, b_damages, b_scrubListed, b_scrubUnrepairable,
-      b_repairBacklog, b_backlogDropped, b_writes, b_ordinaryRequests, b_rkinds>>
+      b_wix, b_wkeep, b_txnDoc, b_requestRecovery, b_directoryLive, b_directoryDurable,
+      b_directoryTorn, b_directoryNamed, b_directoryNamedDurable, b_damages, b_scrubListed,
+      b_scrubUnrepairable, b_repairBacklog, b_backlogDropped, b_writes, b_ordinaryRequests, b_rkinds>>
 
 \* Every variable of the first copy, by name.
 Snap ==
@@ -142,15 +135,13 @@ Snap ==
      discoveries |-> discoveries, upgrades |-> upgrades, woken |-> woken, ptrLive |-> ptrLive,
      ptrDur |-> ptrDur, blobLive |-> blobLive, blobDur |-> blobDur, record |-> record, prep |-> prep,
      removeNodes |-> removeNodes, nodeLive |-> nodeLive, nodeDur |-> nodeDur, wph |-> wph,
-     wdoc |-> wdoc, wix |-> wix, wkeep |-> wkeep, txnDoc |-> txnDoc, runPhase |-> runPhase,
-     runCount |-> runCount, unitReady |-> unitReady, requestRecovery |-> requestRecovery,
-     directoryLive |-> directoryLive, directoryDurable |-> directoryDurable,
-     directoryTorn |-> directoryTorn, directoryNamed |-> directoryNamed,
-     directoryNamedDurable |-> directoryNamedDurable, runDirectories |-> runDirectories,
-     unitIntervened |-> unitIntervened, damages |-> damages, scrubListed |-> scrubListed,
-     scrubUnrepairable |-> scrubUnrepairable, repairBacklog |-> repairBacklog,
-     backlogDropped |-> backlogDropped, writes |-> writes, ordinaryRequests |-> ordinaryRequests,
-     rkinds |-> rkinds]
+     wdoc |-> wdoc, wix |-> wix, wkeep |-> wkeep, txnDoc |-> txnDoc,
+     requestRecovery |-> requestRecovery, directoryLive |-> directoryLive,
+     directoryDurable |-> directoryDurable, directoryTorn |-> directoryTorn,
+     directoryNamed |-> directoryNamed, directoryNamedDurable |-> directoryNamedDurable,
+     damages |-> damages, scrubListed |-> scrubListed, scrubUnrepairable |-> scrubUnrepairable,
+     repairBacklog |-> repairBacklog, backlogDropped |-> backlogDropped, writes |-> writes,
+     ordinaryRequests |-> ordinaryRequests, rkinds |-> rkinds]
 
 \* The second copy takes the state s, a record shaped as Snap.
 LoadB(s) ==
@@ -227,17 +218,12 @@ LoadB(s) ==
     /\ b_wix' = s.wix
     /\ b_wkeep' = s.wkeep
     /\ b_txnDoc' = s.txnDoc
-    /\ b_runPhase' = s.runPhase
-    /\ b_runCount' = s.runCount
-    /\ b_unitReady' = s.unitReady
     /\ b_requestRecovery' = s.requestRecovery
     /\ b_directoryLive' = s.directoryLive
     /\ b_directoryDurable' = s.directoryDurable
     /\ b_directoryTorn' = s.directoryTorn
     /\ b_directoryNamed' = s.directoryNamed
     /\ b_directoryNamedDurable' = s.directoryNamedDurable
-    /\ b_runDirectories' = s.runDirectories
-    /\ b_unitIntervened' = s.unitIntervened
     /\ b_damages' = s.damages
     /\ b_scrubListed' = s.scrubListed
     /\ b_scrubUnrepairable' = s.scrubUnrepairable

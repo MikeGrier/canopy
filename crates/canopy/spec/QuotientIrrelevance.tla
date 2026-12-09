@@ -17,8 +17,8 @@ CONSTANTS
 
 ASSUME ActionFamily \in {"coordination", "publication", "recovery", "transaction"}
 ASSUME Distinction \in
-    {"garbageLive", "garbageDur", "stale", "forgotten", "older",
-     "shared", "cache", "intent", "ready", "intervened"}
+    {"garbageLive", "garbageDur", "forgotten", "older",
+     "shared", "cache", "intent"}
 ASSUME IrrelevanceControl \in {"none", "hide-fence", "hide-intent-while-waiting"}
 
 VARIABLES
@@ -113,15 +113,15 @@ ViewB ==
 \* @type: () => <<Bool, Bool, Bool, Bool, Bool, Bool>>;
 StateFactsA ==
     <<relevantA, fenceA, outputA = outputA,
-      Distinction \in {"garbageLive", "garbageDur", "stale", "forgotten",
-                       "older", "shared", "cache", "intent", "ready", "intervened"},
+      Distinction \in {"garbageLive", "garbageDur", "forgotten",
+                       "older", "shared", "cache", "intent"},
       ActionFamily \in {"coordination", "publication", "recovery", "transaction"},
       IrrelevanceControl \in {"none", "hide-fence", "hide-intent-while-waiting"}>>
 \* @type: () => <<Bool, Bool, Bool, Bool, Bool, Bool>>;
 StateFactsB ==
     <<relevantB, fenceB, outputB = outputB,
-      Distinction \in {"garbageLive", "garbageDur", "stale", "forgotten",
-                       "older", "shared", "cache", "intent", "ready", "intervened"},
+      Distinction \in {"garbageLive", "garbageDur", "forgotten",
+                       "older", "shared", "cache", "intent"},
       ActionFamily \in {"coordination", "publication", "recovery", "transaction"},
       IrrelevanceControl \in {"none", "hide-fence", "hide-intent-while-waiting"}>>
 

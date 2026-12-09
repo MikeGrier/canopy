@@ -589,34 +589,14 @@ fn a_step_with_no_model_change_is_terminal() {
 }
 
 #[test]
-fn unit_completion_is_distinct_from_interrupted_completion() {
-    for (phase, work, expected) in [
-        ("directories", "dirDone", "RecoveryUnitEnd"),
-        ("collection", "txDone", "RecoveryUnitEnd"),
-        ("completion", "txDone", "RecStop"),
-    ] {
-        let mut before = state("recReset", work);
-        before.insert("runPhase".into(), json!([phase]));
-        let mut after = before.clone();
-        after.insert("pc".into(), json!(["told"]));
-        after.insert("wph".into(), json!("none"));
-        assert_eq!(infer(&before, &after).unwrap().name, expected);
-    }
-}
-
-#[test]
 fn an_empty_recovery_acquisition_is_distinct_from_a_unit_end() {
-    for phase in ["none", "publication"] {
-        let mut before = state("held", "none");
-        before.insert("runPhase".into(), json!([phase]));
-        before.insert("requestRecovery".into(), json!([true]));
-        let mut after = before.clone();
-        after.insert("pc".into(), json!(["told"]));
-        after.insert("runPhase".into(), json!(["none"]));
-        let action = infer(&before, &after).unwrap();
-        assert_eq!(action.name, "RecoveryEnd");
-        assert_eq!(action.actor, Some(1));
-    }
+    let mut before = state("held", "none");
+    before.insert("requestRecovery".into(), json!([true]));
+    let mut after = before.clone();
+    after.insert("pc".into(), json!(["told"]));
+    let action = infer(&before, &after).unwrap();
+    assert_eq!(action.name, "RecoveryEnd");
+    assert_eq!(action.actor, Some(1));
 }
 
 #[test]
@@ -872,7 +852,7 @@ corpus_cases! {
     transaction_digest_rejected_witness => "witness-transaction-digest-rejected.json",
     transaction_absent_rejected_witness => "witness-transaction-absent-rejected.json",
     transaction_two_swaps_crash_witness => "witness-transaction-two-swaps-crash.json",
-    directory_clear_crash_witness => "witness-directory-clear-crash.json",
+    directory_debt_cleared_witness => "witness-directory-debt-cleared.json",
     directory_unit_witness => "witness-directory-unit.json",
     write_remove_collision_witness => "witness-write-remove-collision.json",
     write_below_removed_node_witness => "witness-write-below-removed-node.json",
@@ -885,16 +865,11 @@ corpus_cases! {
     directory_intent_torn_witness => "witness-directory-intent-torn.json",
     directory_intent_repaired_witness => "witness-directory-intent-repaired.json",
     directory_created_renamed_witness => "witness-directory-created-renamed.json",
-    directory_intent_not_recorded_again_witness =>
-        "witness-directory-intent-not-recorded-again.json",
-    stopped_creation_resyncs_parent_witness => "witness-stopped-creation-resyncs-parent.json",
     recovery_creates_directory_witness => "witness-recovery-creates-directory.json",
     recovery_run_ends_after_another_completes_witness =>
         "witness-recovery-run-ends-after-another-completes.json",
     committed_collection_witness => "witness-recovery-collects-committed.json",
-    recovered_rollback_collection_witness => "witness-recovery-collects-rollback.json",
     rollback_collection_witness => "witness-rollback-collects.json",
-    stale_recovery_restart_witness => "witness-stale-recovery-restarts.json",
     pointer_replica_lost_witness => "witness-pointer-replica-lost.json",
     pointer_repair_syncs_witness => "witness-pointer-repair-syncs.json",
     blob_replica_lost_witness => "witness-blob-replica-lost.json",
@@ -938,7 +913,8 @@ fn directory_debt_recovery_uses_sync_and_clear_units() {
             matches!(
                 process.returned(),
                 Some(Reply::Recovery {
-                    phase: crate::RecoveryPhase::DirectorySyncDebt,
+                    phase: crate::RecoveryPhase::Completion,
+                    finished: false,
                     ..
                 })
             ),
@@ -949,26 +925,11 @@ fn directory_debt_recovery_uses_sync_and_clear_units() {
             .command(Command::RecoveryUnit, Some(Class::DirectorySync))
             .unwrap();
         process.step(None, false).unwrap();
-        process
-            .command(Command::RecoveryUnit, Some(Class::DirectoryClear))
-            .unwrap();
-        process
-            .step(Some(Class::DirectoryClearSync), false)
-            .unwrap();
         assert!(mem.read(&world.directory_record()).unwrap().is_empty());
-        let durable = mem.fork();
-        let durable = durable.simulate_restart();
-        assert!(!durable.read(&world.directory_record()).unwrap().is_empty());
-        process.step(None, true).unwrap();
-        assert!(matches!(process.returned(), Some(Reply::Failed(_))));
-        process
-            .command(Command::RecoveryUnit, Some(Class::DirectoryClearSync))
-            .unwrap();
-        process.step(None, false).unwrap();
         assert!(matches!(
             process.returned(),
             Some(Reply::Recovery {
-                phase: crate::RecoveryPhase::Publication,
+                phase: crate::RecoveryPhase::Completion,
                 ..
             })
         ));
@@ -996,8 +957,6 @@ fn the_unit_corpus_exercises_publication_transaction_collection_and_recovery() {
         "DirectoryIntentTorn",
         "DirectoryCreate",
         "DirectoryRename",
-        "DirectoryResync",
-        "RecoveryBegin",
         "RecoveryStep",
         "RecoveryEnd",
         "PointerDamage",

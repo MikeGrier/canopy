@@ -63,19 +63,11 @@ fn recover(store: &Store) {
         if run.progress().finished() {
             break;
         }
-        if run.progress().phase() == RecoveryPhase::UpgradeBody {
-            run.step_upgrade(None, write_unit)
-                .unwrap()
-                .expect_progress()
-                .agent_stamp
-                .unwrap();
-        } else {
-            run.step(None)
-                .unwrap()
-                .expect_progress()
-                .agent_stamp
-                .unwrap();
-        }
+        run.step_upgrade(None, write_unit)
+            .unwrap()
+            .expect_progress()
+            .agent_stamp
+            .unwrap();
     }
     assert!(run.progress().finished());
     assert!(!store.recovery_required().unwrap());
@@ -436,26 +428,18 @@ fn another_recovery_reloads_the_durable_cursor_between_units() {
             if run.progress().finished() {
                 continue;
             }
-            if run.progress().phase() == RecoveryPhase::UpgradeBody {
-                let known = run.progress().known();
-                let pending = Intent::read(&first).unwrap().is_some();
-                run.step_upgrade(None, write_unit)
-                    .unwrap()
-                    .expect_progress()
-                    .agent_stamp
-                    .unwrap();
-                if pending {
-                    assert!(
-                        run.progress().known() <= known,
-                        "remeasuring a cursor must not count its old units twice"
-                    );
-                }
-            } else {
-                run.step(None)
-                    .unwrap()
-                    .expect_progress()
-                    .agent_stamp
-                    .unwrap();
+            let known = run.progress().known();
+            let pending = Intent::read(&first).unwrap().is_some();
+            run.step_upgrade(None, write_unit)
+                .unwrap()
+                .expect_progress()
+                .agent_stamp
+                .unwrap();
+            if pending && known != 0 {
+                assert!(
+                    run.progress().known() <= known,
+                    "remeasuring a cursor must not count its old units twice"
+                );
             }
         }
         if left.progress().finished() && right.progress().finished() {

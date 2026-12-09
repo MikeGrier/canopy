@@ -43,26 +43,12 @@ pub enum RecoveryPhase {
     Completion,
 }
 
-impl RecoveryPhase {
-    fn next(self) -> Option<Self> {
-        match self {
-            RecoveryPhase::DirectorySyncDebt => Some(RecoveryPhase::Publication),
-            RecoveryPhase::Publication => Some(RecoveryPhase::Transactions),
-            RecoveryPhase::Transactions => Some(RecoveryPhase::Collection),
-            RecoveryPhase::Collection => Some(RecoveryPhase::Claims),
-            RecoveryPhase::Claims => Some(RecoveryPhase::UpgradeBody),
-            RecoveryPhase::UpgradeBody => Some(RecoveryPhase::Completion),
-            RecoveryPhase::Completion => None,
-        }
-    }
-}
-
 /// Where a [`Recovery`] is, as of its last step.
 ///
-/// The units are bounded pieces of work -- one directory synced, one transaction settled -- and the
-/// total is what the run knows of so far: a phase's units are counted when it is entered, so the
-/// total grows as the run reaches phases whose work it had not yet measured, which
-/// [`total_grew`](RecoveryProgress::total_grew) reports.
+/// The directory record is one unit because it does not durably name per-directory progress. Every
+/// other unit is one transaction, one pending publication, the settled log's collection, one claim
+/// release, one upgrade unit or completion. The known total is measured from durable state at each
+/// acquisition, and [`total_grew`](RecoveryProgress::total_grew) reports newly discovered work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RecoveryProgress {
     phase: RecoveryPhase,
@@ -109,7 +95,7 @@ impl RecoveryStep {
 }
 
 impl RecoveryProgress {
-    /// The phase the next step belongs to, or the last phase once the run is finished.
+    /// The phase the next step belongs to, or completion once the run has finished.
     #[must_use]
     pub const fn phase(&self) -> RecoveryPhase {
         self.phase
@@ -207,39 +193,36 @@ impl RecoveryNeed {
     }
 }
 
-/// The units the run knows before it measures anything: the publication, the claims and the
-/// completion each count one.
-const FIXED_UNITS: u64 = 3;
-
 type RecoveryUnit<'callback> =
     dyn FnMut(&super::MigrationUnit<'_>) -> Result<(), StoreError> + 'callback;
 
 /// A recovery of one store, run a step at a time.
 ///
-/// Every step does bounded, idempotent work from what is durable, so a run that is dropped part-way
-/// leaves the store as it was found or further along, and a later run -- from this process or, after
-/// a death, another -- is the same recovery from the start: it reads the commit log and never the
-/// coordination state, and does again what is already done at no cost. Dropping a run changes no
-/// state of the handle: it still needs recovery until a run reaches its last step.
+/// Every step chooses bounded, idempotent work from what is durable, so a run that is dropped
+/// part-way leaves no progress a later step depends on. A later run -- from this process or, after
+/// a death, another -- chooses the same next unit from the same durable state. Dropping a run
+/// changes no state of the handle: it still needs recovery until one reaches its last step.
 pub struct Recovery {
     store: Store,
-    phase: RecoveryPhase,
-    /// What the current phase holds, once measured on entering it.
-    units: Option<u64>,
-    done_in_phase: u64,
     done: u64,
     known: u64,
     grew: bool,
+    phase: RecoveryPhase,
     finished: bool,
-    /// The directories still to sync, last first.
-    dirs: Vec<PathBuf>,
-    /// Whether the durable record of directories holds anything to empty once they are synced.
-    dir_record: bool,
-    /// The commit log as it was when the current phase was entered.
+}
+
+struct RecoveryPlan {
+    phase: RecoveryPhase,
+    remaining: u64,
+    directories: Vec<PathBuf>,
+    directory_record: bool,
     records: Vec<LogRecord>,
-    completed_txns: Vec<Nonce>,
-    completed_dirs: Vec<PathBuf>,
-    observed_count: u64,
+}
+
+impl RecoveryPlan {
+    fn finished(&self) -> bool {
+        self.remaining == 0
+    }
 }
 
 /// Makes the modifications a step begins recovery's, which a state that requires recovery does
@@ -263,37 +246,14 @@ impl Drop for RecoveringScope<'_> {
 impl Recovery {
     fn begin(store: &Store) -> Result<Recovery, StoreError> {
         store.refuse_if_read_only()?;
-        let mut run = Recovery {
+        Ok(Recovery {
             store: store.clone(),
-            phase: RecoveryPhase::DirectorySyncDebt,
-            units: None,
-            done_in_phase: 0,
             done: 0,
-            known: FIXED_UNITS,
+            known: 0,
             grew: false,
+            phase: RecoveryPhase::Completion,
             finished: false,
-            dirs: Vec::new(),
-            dir_record: false,
-            records: Vec::new(),
-            completed_txns: Vec::new(),
-            completed_dirs: Vec::new(),
-            observed_count: 0,
-        };
-        let _writer = store.enter_exclusion()?;
-        let unresolved_work = store.has_unresolved_work()?;
-        if !store.writer.is_unresolved() && !unresolved_work {
-            run.finish_without_work();
-        } else if unresolved_work && !store.writer.is_unresolved() {
-            let _recovering = RecoveringScope::enter(&store.coordination);
-            store.coordination.begin(&store.root)?;
-            store.coordination.fence_modification()?;
-            store.writer.mark_unresolved();
-        }
-        run.observed_count = store.modifications()?;
-        if !run.finished {
-            run.settle_position()?;
-        }
-        Ok(run)
+        })
     }
 
     /// Where the run is as of its last step.
@@ -364,53 +324,36 @@ impl Recovery {
             }
             Err(error) => return Err(error),
         };
-        if !store.writer.is_unresolved() && !store.has_unresolved_work()? {
+        let unresolved_work = store.has_unresolved_work()?;
+        let coordination_untrusted = !store.coordination.state_was_vouched();
+        if !store.writer.is_unresolved() && (unresolved_work || coordination_untrusted) {
+            let _recovering = RecoveringScope::enter(&store.coordination);
+            store.coordination.begin(&store.root)?;
+            store.coordination.fence_modification()?;
+            store.writer.mark_unresolved();
+        }
+        if !store.writer.is_unresolved() && !unresolved_work && !coordination_untrusted {
             self.finish_without_work();
             return Ok(RecoveryStep::Progress(
                 store.stamped(self.progress(), false),
             ));
         }
-        let mut changed = false;
+        let plan = self.plan()?;
+        self.phase = plan.phase;
+        self.finished = plan.finished();
+        if self.finished {
+            self.known = self.done;
+            self.grew = false;
+            return Ok(RecoveryStep::Progress(
+                store.stamped(self.progress(), false),
+            ));
+        }
+        let changed;
         let known_before = self.known;
         self.grew = false;
-        let count = store.modifications()?;
-        if count != self.observed_count {
-            self.phase = RecoveryPhase::DirectorySyncDebt;
-            self.units = None;
-            self.done_in_phase = 0;
-            self.completed_txns.clear();
-            self.completed_dirs.clear();
-            self.known = self.done + FIXED_UNITS;
-            self.observed_count = count;
-        }
-        if _writer.other_holder {
-            if let Some(units) = self.units.take()
-                && matches!(
-                    self.phase,
-                    RecoveryPhase::DirectorySyncDebt
-                        | RecoveryPhase::Transactions
-                        | RecoveryPhase::Collection
-                        | RecoveryPhase::UpgradeBody
-                )
-            {
-                self.known -= units.saturating_sub(self.done_in_phase);
-            }
-            self.done_in_phase = 0;
-        }
-        if matches!(
-            self.phase,
-            RecoveryPhase::UpgradeBody | RecoveryPhase::Completion
-        ) && store.claims_left()?
         {
-            self.phase = RecoveryPhase::Claims;
-            self.units = None;
-            self.done_in_phase = 0;
-            self.known = self.done + FIXED_UNITS - 1;
-        }
-        self.settle_position()?;
-        if !self.finished {
             let _recovering = RecoveringScope::enter(&store.coordination);
-            if self.phase == RecoveryPhase::UpgradeBody {
+            if plan.phase == RecoveryPhase::UpgradeBody {
                 let callback = unit
                     .as_mut()
                     .ok_or_else(|| StoreError::UpgradeBodyRequired {
@@ -418,23 +361,24 @@ impl Recovery {
                     })?;
                 let outcome = store.run_upgrade_unit(|context| callback(context), true)?;
                 self.done += 1;
-                self.done_in_phase += 1;
-                self.settle_position()?;
+                let next = self.plan()?;
+                self.phase = next.phase;
+                self.known = self.known.max(self.done + next.remaining);
+                self.finished = next.finished();
                 self.grew = self.known > known_before;
-                self.observed_count = store.modifications()?;
                 return Ok(RecoveryStep::Progress(WriteOutcome::new(
                     self.progress(),
                     outcome.agent_stamp,
                 )));
             }
-            changed = self.run_unit(&store)?;
+            changed = self.run_unit(&store, plan)?;
             self.done += 1;
-            self.done_in_phase += 1;
         }
-        let settled = self.settle_position();
+        let next = self.plan()?;
+        self.phase = next.phase;
+        self.known = self.known.max(self.done + next.remaining);
+        self.finished = next.finished();
         self.grew = self.known > known_before;
-        settled?;
-        self.observed_count = store.modifications()?;
         Ok(RecoveryStep::Progress(
             store.stamped(self.progress(), changed),
         ))
@@ -442,91 +386,99 @@ impl Recovery {
 
     fn finish_without_work(&mut self) {
         self.phase = RecoveryPhase::Completion;
-        self.units = Some(0);
-        self.done_in_phase = 0;
         self.known = self.done;
         self.grew = false;
         self.finished = true;
     }
 
-    /// Enters the next phase while the current one has no unit left, measuring each as it is
-    /// entered, and finishes the run past the last.
-    fn settle_position(&mut self) -> Result<(), StoreError> {
-        loop {
-            if self.finished {
-                return Ok(());
-            }
-            match self.units {
-                None => self.measure()?,
-                Some(units) if self.done_in_phase >= units => match self.phase.next() {
-                    Some(next) => {
-                        self.phase = next;
-                        self.units = None;
-                        self.done_in_phase = 0;
-                        self.completed_txns.clear();
-                    }
-                    None => self.finished = true,
-                },
-                Some(_) => return Ok(()),
+    /// Chooses the first phase with durable work and counts all work visible now.
+    fn plan(&self) -> Result<RecoveryPlan, StoreError> {
+        let (directories, directory_record) = self.store.unsynced_dirs_to_discharge()?;
+        let directory_units = u64::from(!directories.is_empty() || directory_record);
+        let publication_units = u64::from(self.store.publication_pending()?);
+        let records = self.store.commit_log().read()?;
+        let transactions = group_by_transaction(&records);
+        let mut unsettled = 0;
+        for transaction in &transactions {
+            if !transaction.ended {
+                unsettled += 1;
             }
         }
-    }
-
-    /// Counts the units of the phase just entered, from what is durable now.
-    fn measure(&mut self) -> Result<(), StoreError> {
-        let units = match self.phase {
-            RecoveryPhase::DirectorySyncDebt => {
-                let (mut dirs, record) = self.store.unsynced_dirs_to_discharge()?;
-                dirs.retain(|dir| !self.completed_dirs.contains(dir));
-                let units = dirs.len() as u64 + u64::from(record);
-                self.dirs = dirs;
-                self.dir_record = record;
-                self.known += units;
-                units
-            }
-            RecoveryPhase::Transactions | RecoveryPhase::Collection => {
-                let mut records = self.store.commit_log().read()?;
-                records.retain(|record| !self.completed_txns.contains(record.txn()));
-                let units = group_by_transaction(&records).len() as u64;
-                self.records = records;
-                self.known += units;
-                units
-            }
-            RecoveryPhase::Publication | RecoveryPhase::Claims | RecoveryPhase::Completion => 1,
-            RecoveryPhase::UpgradeBody => {
-                let remaining = self.store.upgrade_units_remaining()?;
-                self.known = self.known.saturating_add(remaining);
-                remaining
-            }
+        let collection_units = u64::from(!records.is_empty());
+        let claim_units = u64::from(self.store.claims_left()?);
+        let upgrade_units = self.store.upgrade_units_remaining()?;
+        let completion_units = u64::from(
+            self.store.writer.is_unresolved()
+                || self
+                    .store
+                    .vfs
+                    .exists(&self.store.root.join(super::UPGRADE_INTENT_NAME))?
+                || Store::read_genesis(&self.store.vfs, &self.store.root)?
+                    .metadata
+                    .transition
+                    .is_some(),
+        );
+        let remaining = directory_units
+            + publication_units
+            + unsettled
+            + collection_units
+            + claim_units
+            + upgrade_units
+            + completion_units;
+        let phase = if directory_units != 0 {
+            RecoveryPhase::DirectorySyncDebt
+        } else if publication_units != 0 {
+            RecoveryPhase::Publication
+        } else if unsettled != 0 {
+            RecoveryPhase::Transactions
+        } else if collection_units != 0 {
+            RecoveryPhase::Collection
+        } else if claim_units != 0 {
+            RecoveryPhase::Claims
+        } else if upgrade_units != 0 {
+            RecoveryPhase::UpgradeBody
+        } else {
+            RecoveryPhase::Completion
         };
-        self.units = Some(units);
-        Ok(())
+        Ok(RecoveryPlan {
+            phase,
+            remaining,
+            directories,
+            directory_record,
+            records,
+        })
     }
 
-    fn run_unit(&mut self, store: &Store) -> Result<bool, StoreError> {
-        match self.phase {
-            RecoveryPhase::DirectorySyncDebt => match self.dirs.last() {
-                Some(dir) => {
+    fn run_unit(&mut self, store: &Store, plan: RecoveryPlan) -> Result<bool, StoreError> {
+        match plan.phase {
+            RecoveryPhase::DirectorySyncDebt => {
+                for dir in plan.directories.iter().rev() {
                     store.sync_parent_of(dir)?;
-                    self.completed_dirs.push(dir.clone());
-                    self.dirs.pop();
-                    Ok(true)
                 }
-                None => store.empty_dir_record().map(|_| true),
-            },
+                if plan.directory_record {
+                    store.empty_dir_record()?;
+                }
+                Ok(true)
+            }
             RecoveryPhase::Publication => store.settle_publication(),
             RecoveryPhase::Transactions => {
-                let txns = group_by_transaction(&self.records);
-                let txn = &txns[self.done_in_phase as usize];
+                let txns = group_by_transaction(&plan.records);
+                let mut selected = None;
+                for transaction in &txns {
+                    if !transaction.ended {
+                        selected = Some(transaction);
+                        break;
+                    }
+                }
+                let txn = selected.expect("a transaction unit has unsettled durable staging");
                 store.settle_transaction(txn)?;
-                self.completed_txns.push(txn.id.clone());
                 Ok(true)
             }
             RecoveryPhase::Collection => {
-                let txns = group_by_transaction(&self.records);
-                let txn = &txns[self.done_in_phase as usize];
-                store.collect_transaction(txn)?;
-                self.completed_txns.push(txn.id.clone());
+                for transaction in group_by_transaction(&plan.records) {
+                    store.collect_transaction(&transaction)?;
+                }
+                store.commit_log().reset()?;
                 Ok(true)
             }
             RecoveryPhase::Claims => {
@@ -535,12 +487,7 @@ impl Recovery {
                 Ok(changed)
             }
             RecoveryPhase::Completion => {
-                let changed = store.finish_schema_transition()?
-                    || !self.records.is_empty()
-                    || store.writer.is_unresolved();
-                // Every transaction is settled and collected by now, so emptying the log is
-                // best-effort, as at the end of a write: what it holds replays as a no-op.
-                let _ = store.commit_log().reset();
+                let changed = store.finish_schema_transition()? || store.writer.is_unresolved();
                 if store.writer.is_unresolved() {
                     store.coordination.complete_recovery()?;
                     store.writer.clear_unresolved();
@@ -697,14 +644,12 @@ impl Store {
 
     /// Begins a recovery of this store, to be run a step at a time with [`Recovery::step`].
     ///
-    /// The begin acquisition declares the run finished when it finds neither recovery required nor
-    /// unresolved work. Each later unit acquires and releases exclusion; no hold remains across
-    /// caller calls.
+    /// Construction reads and changes nothing. Each unit acquires and releases exclusion and
+    /// re-reads durable state; no hold remains across caller calls.
     ///
     /// # Errors
     ///
-    /// [`StoreError::ReadOnly`] for a handle opened only to read, and the failure to measure the
-    /// first phase's work.
+    /// [`StoreError::ReadOnly`] for a handle opened only to read.
     pub fn recovery(&self) -> Result<Recovery, StoreError> {
         self.refuse_unit_control()?;
         let _lease = self.operation_lease()?;

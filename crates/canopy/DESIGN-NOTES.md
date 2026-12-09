@@ -2989,6 +2989,12 @@ is restored before the publication starts and the same failure leaves `B, A, A`.
 
 ### T27 -- the resolve guard's recovery leaves a document whose live and durable majorities differ
 
+> **SUPERSEDED in part, 2026-12-07, by [recovery's durable-step selection](#a-recovery-step-chooses-from-durable-state).**
+> A recovery whose unit leaves the document inconsistent now releases without clearing the
+> fence; its next acquisition selects the publication phase again from durable state. The trace
+> below remains the historical record of the saved-run behavior, not the current completion
+> path. Its replay now ends where that unit exposes the unfinished durable work.
+
 Status: `[verified]`, the shortest trace of
 `SharedPublication-Control-RecoveryLeavesTheDocumentsResolve.cfg`, in which recovery does no work
 on the documents. The pointer replicas of document 1 are written `[1, 2, 3]`, and all three hold
@@ -6113,6 +6119,11 @@ and `Store` does the same. Rationale is in
 
 ## A directory intent already recorded is not appended again, 2026-12-06
 
+> **SUPERSEDED in part, 2026-12-07, by "A recovery step chooses from durable state".**
+> A retry still does not append an already named chain, but recovery no longer remembers a
+> stopped unit or resumes that saved unit. It re-reads the durable directory record at its next
+> acquisition and discharges it as one unit.
+
 `Store` records the chain of directories it is about to create in `.dir-sync-debt` before creating
 any of them, and appends only the directories the record's complete lines do not already name. It
 still flushes the record when it appends nothing, because an earlier append that reached the page
@@ -6156,3 +6167,28 @@ clears the fence, so the indivisible `RecClear` that follows finds nothing repor
 than in the model. Its negative control `RecoveryContinuesAfterEmpty` now reaches the behaviour it
 names, and runs at two writers and one document without terminations or crashes, the smallest
 bounds that do.
+
+
+## <a id="a-recovery-step-chooses-from-durable-state"></a>A recovery step chooses from durable state, 2026-12-07
+
+Each acquisition of writer exclusion by `Recovery` chooses the first recovery phase with durable
+work, runs one unit and releases exclusion. It remembers only progress reporting; neither the next
+phase nor any completed transaction, collection or directory is process-local. The phases are the
+same as recovery's specified order: directory debt as one unit, pending publication, each
+unsettled transaction, collection of the settled log, claims, each upgrade unit and completion.
+A later acquisition re-reads that state, so another recoverer's work and intervening writes cannot
+leave a run following stale progress.
+
+An unprepared transaction's rollback appends `end` after sweeping its staging. The durable end
+record is its completed-unit marker, so a later acquisition distinguishes the rollback already
+done from a begun transaction it still must sweep without consulting process-local history.
+
+The directory debt is one unit because the durable record does not durably identify per-directory
+progress. Collection settles every ended transaction and resets the log before it releases the
+unit, so the next phase cannot repeatedly collect an ended transaction without a durable marker.
+A unit that leaves its phase's durable work in place is not progress: the next acquisition selects
+the same phase again. The `RecoveryLeavesTheDocumentsResolve` control now witnesses that refusal
+and T27 ends at it rather than reaching a completion that stale saved progress used to permit.
+The old unit-control no-guard negative control is obsolete: stateless selection has no
+process-local unit-control state to disable. The writer-refusal witness remains, restated on the
+recoverer's `told` state between units rather than the old `idle` state after a remembered run.

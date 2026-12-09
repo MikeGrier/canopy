@@ -1139,7 +1139,11 @@ impl Store {
         } else if let Some(prepared) = txn.prepared {
             self.roll_forward(&txn.id, prepared)
         } else {
-            self.sweep_transaction_staging(&txn.id)
+            self.sweep_transaction_staging(&txn.id)?;
+            self.commit_log().append(&LogRecord::End {
+                txn: txn.id.clone(),
+            })?;
+            Ok(())
         }
     }
 
