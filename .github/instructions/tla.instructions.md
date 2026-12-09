@@ -67,8 +67,11 @@ and its state files under `.scratch/tlc/states`, suppresses TLC's generated trac
 spec so nothing is written beside the spec, and exits with TLC's code: `0` when every
 invariant and property holds, non-zero otherwise (`12` for a safety violation). A spec check
 is therefore a gate like `cargo test`.
-`-Depth N` bounds each path to N steps for a fixed-depth comparison; it does not replace a full
-closure.
+`-Depth N` is meant to bound each path to N steps for a fixed-depth comparison; it does not replace
+a full closure. **It does not bound a model-checking run yet:** it passes TLC's `-depth`, which only
+simulation reads, so a breadth-first run closes the whole space. Until
+[depth-bounded-model-checking](../../crates/canopy/CHECKLIST.md#depth-bounded-model-checking) is
+done, read a fixed-depth figure from the progress line at that depth instead.
 
 `-Profile` runs a publication configuration through the generated action-split relation. It adds
 TLC coverage and an always-true sampled-view invariant; `-ProfileInstruments coverage|sampling|all`

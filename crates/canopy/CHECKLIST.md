@@ -124,6 +124,10 @@ remaining items are for all qualify. A finding that is work gets an item of its 
   fewer successors (3,215,751 against 3,357,277). Kept because it is cheap and neutral; remaining
   work is the verification below.
 
+  The two-process `HealthyTransactions` closure with the guard, run for coverage on 2026-12-08, is
+  also unchanged at 190,489,786 distinct states and generates 13 percent fewer (470,224,894 against
+  541,475,034).
+
   Verify: the one-process `HealthyTransactions` (done: 1,845,216, unchanged) and `RecordTxn` pass;
   every item-tier configuration keeps its outcome.
 
@@ -155,15 +159,31 @@ remaining items are for all qualify. A finding that is work gets an item of its 
   a new instance recovers; the replay passes; the one-process closures pass; every item-tier
   configuration keeps its outcome or is restated with its reason recorded.
 
-- [ ] <a id="profiled-transaction-closures"></a>**M13-14** -- Close
+- [ ] <a id="depth-bounded-model-checking"></a>**M13-14** -- `run-tlc.ps1 -Depth N` bounds a
+  model-checking run. It passes TLC's `-depth`, which only simulation reads: a breadth-first run
+  ignores it, and the coverage run of the two-process `HealthyTransactions` started with `-Depth
+  100` on 2026-12-08 closed the whole space instead, 190,489,786 states at depth 304. Bound the run
+  by level instead -- a generated constraint on `TLCGet("level")`, or stopping at the first
+  progress line past depth N -- and recheck every result that rested on a fixed-depth comparison,
+  the second-process reduction's measurement in [m13-4a](COMPLETED-CHECKLIST.md#m13-4a) among
+  them.
+
+  Verify: a `-Depth 20` run of a configuration whose closure is deeper stops at depth 20 and reports
+  its states there; each rechecked comparison is recorded, corrected where it changes.
+
+- [ ] <a id="profiled-transaction-closures"></a>**M13-15** -- Close
   `SharedPublicationCheck-RecordTxn` and `SharedPublicationCheck-HealthyTransactions` through the
   view, profiled. Re-planned 2026-12-07: the first closures measured the model before M13-11 to
   M13-13 -- `HealthyTransactions` passed at 190,489,786 states, and `RecordTxn` is stopped when
   those items need the machine -- and their summaries are kept as M13+-1's input; this item closes
-  the simplified model, re-estimating its cost first. At the 2026-12-07 handoff to another machine
-  the `RecordTxn` closure was still running on the first one, past 160 million states at depth 110
-  without a violation; its interim summary is committed and is replaced if that run is summarized
-  again. Before the rerun, the profile wrapper samples only states the configuration's constraint
+  the simplified model, re-estimating its cost first. The first `RecordTxn` closure passed on
+  2026-12-08 at 666,037,672 distinct states, depth 328, in 1 day 12 hours with sampling, inside the
+  12-50 hour estimate; its summary is committed. The coverage summary of the two-process
+  `HealthyTransactions` is a whole closure, not the depth-100 run intended (see
+  [depth-bounded-model-checking](CHECKLIST.md#depth-bounded-model-checking)), and attributes its
+  states chiefly to the acquisition cycle: `Lock` 26.8 million, `Record` 23.9 million,
+  `RecoveryRequest` 17.6 million, `Release` 15.0 million. Before the rerun, the profile wrapper
+  samples only states the configuration's constraint
   admits and the summary keeps one sample per distinct count: the sampling invariant also runs on
   successors the constraint discards, and repeats while the distinct count stays at a multiple of
   K. Before starting, estimate the cost from runs
@@ -195,7 +215,7 @@ remaining items are for all qualify. A finding that is work gets an item of its 
 
 ## M13+ -- Attribute and reduce the publication composition's states
 
-- [ ] **M13+-1** -- Attribute the reduced model's size from M13-14's profiles, and record the
+- [ ] **M13+-1** -- Attribute the reduced model's size from M13-15's profiles, and record the
   findings in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md):
   - **Interleaving:** the actions whose distinct states dominate, and the process program-counter
     combinations the samples hold.
