@@ -36,7 +36,7 @@ libc = "0.2.176"
 # For `LockFileEx`/`UnlockFileEx` behind `OsFs::try_lock`; `lock_exclusive` needs none, since
 # its exclusion is the share mode.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO"] }
 # The event behind `EventSignal`, and the platform's wait on it.
 win-sync-sys = "0.1.0"
 # The thread-pool wait behind `EventSignal::watch`; 0.4.1 is the first that takes a wait-only handle.
