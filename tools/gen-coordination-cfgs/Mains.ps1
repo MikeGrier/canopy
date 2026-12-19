@@ -42,8 +42,8 @@ Write-Cfg 'Coordination-NoDeadlock-DrainTwoLeases.cfg' `
     (Header @('No deadlock with a safe upgrader draining two operations of its handle and a reader,', 'none of which gives up or dies: every invariant and property holds, and no state but', 'every process ended has no successor.')) `
     (Cfg (Upgrade @('safeUpgrader', 'reader') @(2, 1)) 1 0 0 1 'none' $false $true ($attachInvariants + @('TypeOK')) $attachProperties 2)
 
-# The registry: entries, deaths, crashes and listings, for each mix of handles.
-# Name, what it is, scenario, entries, deaths, crashes, listings.
+# The registry: entries, terminations, crashes and listings, for each mix of handles.
+# Name, what it is, scenario, entries, terminations, crashes, listings.
 $registryScenarios = @(
     @('Registry', 'two handles that share one entry, one of which may die', (Plain 2), 1, 1, 0, 2),
     @('RegistryRoomy', 'two handles with an entry each, one of which may die', (Plain 2), 2, 1, 0, 1),
@@ -51,7 +51,7 @@ $registryScenarios = @(
     @('RegistryUpgrade', 'an upgrader and a reader with an entry each, one of which may die', (Upgrade @('safeUpgrader', 'reader') @(2, 1)), 2, 1, 0, 1),
     @('RegistryUpgradeFull', 'an upgrader and a reader that share one entry, one of which may die', (Upgrade @('safeUpgrader', 'reader') @(2, 1)), 1, 1, 0, 1),
     @('RegistryThreeProcs', 'three handles with two entries', (Plain 3), 2, 0, 0, 0),
-    @('RegistryThreeProcsDeath', 'three handles with one entry, one of which may die', (Plain 3), 1, 1, 0, 0)
+    @('RegistryThreeProcsTermination', 'three handles with one entry, one of which may die', (Plain 3), 1, 1, 0, 0)
 )
 foreach ($r in $registryScenarios) {
     Write-Cfg "Coordination-$($r[0]).cfg" `
@@ -63,7 +63,7 @@ Write-Cfg 'Coordination-NoDeadlock-Registry.cfg' `
     (Cfg (Upgrade @('safeUpgrader', 'reader') @(2, 1)) 0 0 0 0 'none' $false $true ($attachInvariants + @('TypeOK')) $attachProperties 1 1 1)
 
 # Transactions: the write is begin, ingest, prepare, namespace apply and end over a commit log.
-# Name, what it is, scenario, requests, deaths, crashes, reads.
+# Name, what it is, scenario, requests, terminations, crashes, reads.
 $rwTxn = Upgrade @('reader', 'writer') @(1, 2)
 $txnScenarios = @(
     @('Txn', 'two writers, one of which may die and the host may crash', (Plain 2), 2, 1, 1, 1),
@@ -80,7 +80,7 @@ Write-Cfg 'Coordination-NoDeadlock-Txn.cfg' `
     (Cfg (Plain 2) 2 0 0 0 'none' $false $true ($exclusionInvariants + $attachInvariants) ($exclusionProperties + $attachProperties) 0 0 0 $true)
 
 # Recovery and discovery: a told holder runs recovery from the commit log, and any attached handle
-# can discover. Name, what it is, scenario, requests, deaths, crashes, reads, discoveries.
+# can discover. Name, what it is, scenario, requests, terminations, crashes, reads, discoveries.
 $rwRec = Upgrade @('reader', 'writer') @(1, 2)
 $recScenarios = @(
     @('Recovery', 'two writers, one of which may die and the host may crash, and a discovery', (Plain 2), 3, 1, 1, 0, 1),
@@ -93,21 +93,23 @@ foreach ($t in $recScenarios) {
         (Header @("Recovery and discovery with $($t[1]): every invariant and property holds.")) `
         (Cfg $t[2] $t[3] $t[4] $t[5] $t[6] 'none' $true $false $allInv $allProp 0 0 0 $true $t[7])
 }
-# Recovery of an unlogged write, which has no log: a told holder makes a store half applied whole.
-Write-Cfg 'Coordination-RecoveryUnlogged.cfg' `
-    (Header @('Recovery of unlogged writes with two writers, one of which may die and the host may', 'crash, with a read and a discovery: every invariant and property holds.')) `
-    (Cfg (Plain 2) 2 1 1 1 'none' $true $false $allInv $allProp 0 0 0 $false 1 0 $true)
-# Each write choosing to be a transaction or not, with recovery of both.
-Write-Cfg 'Coordination-RecoveryMixed.cfg' `
-    (Header @('Recovery of writes that each choose to be a transaction or not, with two writers, one of', 'which may die and the host may crash, a read and a discovery: every invariant and', 'property holds.')) `
-    (Cfg (Plain 2) 2 1 1 1 'none' $true $false $allInv $allProp 0 0 0 $false 1 0 $true $true)
+# Writers alone -- no read, discovery, registry, upgrade or escape -- which the conformance replay
+# binds to the coordination implementations before the rest of the contract.
+Write-Cfg 'Coordination-Writers.cfg' `
+    (Header @('Writers alone, two of them, with transactions over a commit log, one of which may die', 'and the host may crash: every invariant and property holds.')) `
+    (Cfg (Plain 2) 2 1 1 0 'none' $false $false $allInv $allProp 0 0 0 $true)
+# The writers again, as an implementation behaves whose publications of the count cannot fail and
+# whose state a host crash leaves fenced: the shared implementation's narrower behaviour.
+Write-Cfg 'Coordination-WritersShared.cfg' `
+    (Header @('Writers alone, two transaction writers, one of which may die and the host may crash,', 'where no publication of the count fails and a crash leaves the fence set: every', 'invariant and property holds.')) `
+    (Cfg (Plain 2) 2 1 1 0 'none' $false $false $allInv $allProp 0 0 0 $true 0 0 $true $true -publicationsFail $false -crashFences $true)
 Write-Cfg 'Coordination-NoDeadlock-Recovery.cfg' `
     (Header @('No deadlock with recovery and two writers, neither of which gives up or dies:', 'every invariant and property holds, and no state but every process ended has no', 'successor.')) `
     (Cfg (Plain 2) 2 0 0 0 'none' $false $true ($exclusionInvariants + $attachInvariants) ($exclusionProperties + $attachProperties) 0 0 0 $true 1)
 
 # The upgrade body: an upgrader takes writer exclusion, records its intent, makes its migration
 # steps, advances the schema and clears the intent, and an interrupted upgrade is resumed by a
-# writer that speaks the target schema. Name, what it is, scenario, requests, deaths, crashes,
+# writer that speaks the target schema. Name, what it is, scenario, requests, terminations, crashes,
 # reads, leases, slots, listings.
 $bSat = Upgrade @('safeUpgrader', 'writer') @(2, 3)
 $bSaw = Upgrade @('safeUpgrader', 'writer') @(2, 2)
@@ -144,7 +146,7 @@ Write-Cfg 'Coordination-NoDeadlock-UpgradeBodyTwoUpgraders.cfg' `
 
 # Cumulative reader compatibility: an upgrade is judged against the oldest reader schema the store
 # admits, over upgrades in a row in one layer and over upgrades of several layers. Name, what it
-# is, scenario, requests, deaths, crashes, reads, upgrade steps.
+# is, scenario, requests, terminations, crashes, reads, upgrade steps.
 $compatScenarios = @(
     @('CumulativeChain', 'two upgrades in a row that are safe for readers and a reader of the first source schema, one handle of which may die', $layered.ChainSafe, 1, 1, 0, 0, 0),
     @('CumulativeChainFloor', 'two upgrades in a row, the second safe against the current schema and not against the oldest, and a reader of the first source schema, one handle of which may die', $layered.ChainFloor, 1, 1, 0, 0, 0),

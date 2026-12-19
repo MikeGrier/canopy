@@ -16,41 +16,5 @@ VARIABLE tstep
 
 ReplayInit == SpInit /\ tstep = 0
 
-\* T27, from timelines/SharedPublication/T27.psd1.
-\* Each disjunct is one action, numbered from 0, with the step it belongs to.
-ReplayT27 ==
-    \/ tstep = 0 /\ Quiet(BeginAttach(1))  \* ATT
-    \/ tstep = 1 /\ Quiet(TakeGateS(1))  \* ATT
-    \/ tstep = 2 /\ Quiet(TakeReaderS(1))  \* ATT
-    \/ tstep = 3 /\ Quiet(DropGate(1))  \* ATT
-    \/ tstep = 4 /\ Quiet(TakeWriterS(1))  \* ATT
-    \/ tstep = 5 /\ SAdmit(1)  \* ATT
-    \/ tstep = 6 /\ Quiet(Request(1))  \* ATT
-    \/ tstep = 7 /\ Quiet(Lock(1))  \* ATT
-    \/ tstep = 8 /\ Quiet(Record(1))  \* ATT
-    \/ tstep = 9 /\ Quiet(BeginOpen(1))  \* ATT
-    \/ tstep = 10 /\ Quiet(EndOpen(1))  \* ATT
-    \/ tstep = 11 /\ Pick(1, 1)  \* ING
-    \/ tstep = 12 /\ IngRen(1)  \* ING
-    \/ tstep = 13 /\ IngSync(1)  \* ING
-    \/ tstep = 14 /\ PtrRen(1)  \* PR1
-    \/ tstep = 15 /\ PtrSync(1)  \* PR1
-    \/ tstep = 16 /\ PtrRen(1)  \* PR2
-    \/ tstep = 17 /\ SFailUnresolved(1)  \* FAI
-    \/ tstep = 18 /\ Quiet(RecStart(1))  \* REC
-    \/ tstep = 19 /\ Quiet(RecWhole(1))  \* REC
-    \/ tstep = 20 /\ RvBegin(1)  \* REC
-    \/ tstep = 21 /\ SRecEnd(1)  \* REC
-    \/ tstep = 22 /\ Quiet(RecSweep(1))  \* REC
-    \/ tstep = 23 /\ Quiet(RecCount(1))  \* REC
-    \/ tstep = 24 /\ Quiet(RecClear(1))  \* REC
-    \/ tstep = 25 /\ Quiet(Release(1))  \* REL
-    \/ tstep = 26 /\ Quiet(Unlock(1))  \* REL
 
-ReplayNextT27 == ReplayT27 /\ Kinds /\ tstep' = tstep + 1
-
-ReplaySpecT27 == ReplayInit /\ [][ReplayNextT27]_<<spvars, tstep>>
-
-\* T27's last action has been taken.
-Witness_T27Replayed == tstep # 27
 ====

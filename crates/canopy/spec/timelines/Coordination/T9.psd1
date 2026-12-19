@@ -1,7 +1,8 @@
 @{
     Timeline = 'T9'
     Base = 'Coordination-Control-ListWithoutClaim'
-    Note = 'A is process 1; B and its listing thread L are process 2.'
+    Note = 'A is process 1; B and its listing thread L are process 2. The listing follows because its thread is already under the process''s claim.'
+    Departs = $null
     Steps = @(
         @{ Id = 'BGN1'; Actions = @('BeginAttach(1)') }
         @{ Id = 'GTS1'; Actions = @('TakeGateS(1)') }
@@ -13,7 +14,7 @@
         @{ Id = 'RGC1'; Actions = @('RegClaim(1, 1)') }
         @{ Id = 'RGL1'; Actions = @('RegLive(1)') }
         @{ Id = 'RGW1'; Actions = @('RegWrite(1)') }
-        @{ Id = 'KILL'; Actions = @('Die(1)') }
+        @{ Id = 'KILL'; Actions = @('Terminate(1)') }
         @{ Id = 'BGN2'; Actions = @('BeginAttach(2)') }
         @{ Id = 'GTS2'; Actions = @('TakeGateS(2)') }
         @{ Id = 'RDS2'; Actions = @('TakeReaderS(2)') }

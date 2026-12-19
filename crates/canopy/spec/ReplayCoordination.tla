@@ -16,51 +16,6 @@ VARIABLE tstep
 
 ReplayInit == Init /\ tstep = 0
 
-\* T1, from timelines/Coordination/T1.psd1.
-\* Each disjunct is one action, numbered from 0, with the step it belongs to.
-ReplayT1 ==
-    \/ tstep = 0 /\ BeginAttach(1)  \* before the timeline
-    \/ tstep = 1 /\ TakeGateS(1)  \* before the timeline
-    \/ tstep = 2 /\ TakeReaderS(1)  \* before the timeline
-    \/ tstep = 3 /\ DropGate(1)  \* before the timeline
-    \/ tstep = 4 /\ TakeWriterS(1)  \* before the timeline
-    \/ tstep = 5 /\ Admit(1)  \* before the timeline
-    \/ tstep = 6 /\ BeginAttach(2)  \* before the timeline
-    \/ tstep = 7 /\ TakeGateS(2)  \* before the timeline
-    \/ tstep = 8 /\ TakeReaderS(2)  \* before the timeline
-    \/ tstep = 9 /\ DropGate(2)  \* before the timeline
-    \/ tstep = 10 /\ TakeWriterS(2)  \* before the timeline
-    \/ tstep = 11 /\ Admit(2)  \* before the timeline
-    \/ tstep = 12 /\ BeginAttach(3)  \* before the timeline
-    \/ tstep = 13 /\ TakeGateS(3)  \* before the timeline
-    \/ tstep = 14 /\ TakeReaderS(3)  \* before the timeline
-    \/ tstep = 15 /\ DropGate(3)  \* before the timeline
-    \/ tstep = 16 /\ TakeWriterS(3)  \* before the timeline
-    \/ tstep = 17 /\ Admit(3)  \* before the timeline
-    \/ tstep = 18 /\ Request(1)  \* REQ1
-    \/ tstep = 19 /\ Lock(1)  \* LCK1
-    \/ tstep = 20 /\ Record(1)  \* REC1
-    \/ tstep = 21 /\ BeginOpen(1)  \* EFF1
-    \/ tstep = 22 /\ EndOpen(1)  \* EFF1
-    \/ tstep = 23 /\ FirstEffect(1)  \* EFF1
-    \/ tstep = 24 /\ Die(1)  \* KILL
-    \/ tstep = 25 /\ Request(2)  \* REQ2
-    \/ tstep = 26 /\ Lock(2)  \* LCK2
-    \/ tstep = 27 /\ SetFence(2)  \* FNC
-    \/ tstep = 28 /\ Record(2)  \* REC2
-    \/ tstep = 29 /\ Release(2)  \* CLR
-    \/ tstep = 30 /\ Unlock(2)  \* ULK
-    \/ tstep = 31 /\ Request(3)  \* REQ3
-    \/ tstep = 32 /\ Lock(3)  \* LCK3
-    \/ tstep = 33 /\ Record(3)  \* REC3
-
-ReplayNextT1 == ReplayT1 /\ tstep' = tstep + 1
-
-ReplaySpecT1 == ReplayInit /\ [][ReplayNextT1]_<<vars, tstep>>
-
-\* T1's last action has been taken.
-Witness_T1Replayed == tstep # 34
-
 \* T2, from timelines/Coordination/T2.psd1.
 \* Each disjunct is one action, numbered from 0, with the step it belongs to.
 ReplayT2 ==
@@ -85,46 +40,12 @@ ReplayT2 ==
     \/ tstep = 18 /\ SetFence(2)  \* FNC
     \/ tstep = 19 /\ Record(2)  \* REC2
 
-ReplayNextT2 == ReplayT2 /\ tstep' = tstep + 1
+ReplayNextT2 == ReplayT2 /\ MarkerFrame /\ tstep' = tstep + 1
 
 ReplaySpecT2 == ReplayInit /\ [][ReplayNextT2]_<<vars, tstep>>
 
 \* T2's last action has been taken.
 Witness_T2Replayed == tstep # 20
-
-\* T3, from timelines/Coordination/T3.psd1.
-\* Each disjunct is one action, numbered from 0, with the step it belongs to.
-ReplayT3 ==
-    \/ tstep = 0 /\ BeginAttach(1)  \* before the timeline
-    \/ tstep = 1 /\ TakeGateS(1)  \* before the timeline
-    \/ tstep = 2 /\ TakeReaderS(1)  \* before the timeline
-    \/ tstep = 3 /\ DropGate(1)  \* before the timeline
-    \/ tstep = 4 /\ TakeWriterS(1)  \* before the timeline
-    \/ tstep = 5 /\ Admit(1)  \* before the timeline
-    \/ tstep = 6 /\ Request(1)  \* REQ1
-    \/ tstep = 7 /\ Lock(1)  \* LCK1
-    \/ tstep = 8 /\ Record(1)  \* REC1
-    \/ tstep = 9 /\ BeginOpen(1)  \* OPN
-    \/ tstep = 10 /\ EndOpen(1)  \* PUB
-    \/ tstep = 11 /\ FirstEffect(1)  \* EFF1
-    \/ tstep = 12 /\ Crash  \* CRSH
-    \/ tstep = 13 /\ BeginAttach(2)  \* attach-B, which the timeline omits
-    \/ tstep = 14 /\ TakeGateS(2)  \* attach-B, which the timeline omits
-    \/ tstep = 15 /\ TakeReaderS(2)  \* attach-B, which the timeline omits
-    \/ tstep = 16 /\ DropGate(2)  \* attach-B, which the timeline omits
-    \/ tstep = 17 /\ TakeWriterS(2)  \* attach-B, which the timeline omits
-    \/ tstep = 18 /\ Admit(2)  \* attach-B, which the timeline omits
-    \/ tstep = 19 /\ ReadBefore(2)  \* SMP1
-    \/ tstep = 20 /\ ObserveA(2)  \* OBSA
-    \/ tstep = 21 /\ ObserveB(2)  \* OBSB
-    \/ tstep = 22 /\ ReadAfter(2)  \* SMP2
-
-ReplayNextT3 == ReplayT3 /\ tstep' = tstep + 1
-
-ReplaySpecT3 == ReplayInit /\ [][ReplayNextT3]_<<vars, tstep>>
-
-\* T3's last action has been taken.
-Witness_T3Replayed == tstep # 23
 
 \* T4, from timelines/Coordination/T4.psd1.
 \* Each disjunct is one action, numbered from 0, with the step it belongs to.
@@ -144,7 +65,7 @@ ReplayT4 ==
     \/ tstep = 12 /\ TakeGateX(1)  \* GTX
     \/ tstep = 13 /\ TakeFirstTier(1)  \* WRX
 
-ReplayNextT4 == ReplayT4 /\ tstep' = tstep + 1
+ReplayNextT4 == ReplayT4 /\ MarkerFrame /\ tstep' = tstep + 1
 
 ReplaySpecT4 == ReplayInit /\ [][ReplayNextT4]_<<vars, tstep>>
 
@@ -172,7 +93,7 @@ ReplayT5 ==
     \/ tstep = 15 /\ StartUpgrade(2)  \* SUP2
     \/ tstep = 16 /\ DrainDone(2)  \* SUP2
 
-ReplayNextT5 == ReplayT5 /\ tstep' = tstep + 1
+ReplayNextT5 == ReplayT5 /\ MarkerFrame /\ tstep' = tstep + 1
 
 ReplaySpecT5 == ReplayInit /\ [][ReplayNextT5]_<<vars, tstep>>
 
@@ -201,7 +122,7 @@ ReplayT6 ==
     \/ tstep = 16 /\ Admit(2)  \* ADM2
     \/ tstep = 17 /\ Request(2)  \* REQ2
 
-ReplayNextT6 == ReplayT6 /\ tstep' = tstep + 1
+ReplayNextT6 == ReplayT6 /\ MarkerFrame /\ tstep' = tstep + 1
 
 ReplaySpecT6 == ReplayInit /\ [][ReplayNextT6]_<<vars, tstep>>
 
@@ -220,7 +141,7 @@ ReplayT7 ==
     \/ tstep = 6 /\ ReadBefore(1)  \* RDB
     \/ tstep = 7 /\ StartUpgrade(1)  \* SUPI
 
-ReplayNextT7 == ReplayT7 /\ tstep' = tstep + 1
+ReplayNextT7 == ReplayT7 /\ MarkerFrame /\ tstep' = tstep + 1
 
 ReplaySpecT7 == ReplayInit /\ [][ReplayNextT7]_<<vars, tstep>>
 
@@ -245,7 +166,7 @@ ReplayT8 ==
     \/ tstep = 12 /\ ListProbe(1)  \* LPB
     \/ tstep = 13 /\ ListDone(1)  \* LDN
 
-ReplayNextT8 == ReplayT8 /\ tstep' = tstep + 1
+ReplayNextT8 == ReplayT8 /\ MarkerFrame /\ tstep' = tstep + 1
 
 ReplaySpecT8 == ReplayInit /\ [][ReplayNextT8]_<<vars, tstep>>
 
@@ -265,7 +186,7 @@ ReplayT9 ==
     \/ tstep = 7 /\ RegClaim(1, 1)  \* RGC1
     \/ tstep = 8 /\ RegLive(1)  \* RGL1
     \/ tstep = 9 /\ RegWrite(1)  \* RGW1
-    \/ tstep = 10 /\ Die(1)  \* KILL
+    \/ tstep = 10 /\ Terminate(1)  \* KILL
     \/ tstep = 11 /\ BeginAttach(2)  \* BGN2
     \/ tstep = 12 /\ TakeGateS(2)  \* GTS2
     \/ tstep = 13 /\ TakeReaderS(2)  \* RDS2
@@ -280,7 +201,7 @@ ReplayT9 ==
     \/ tstep = 22 /\ ListRead(2)  \* LRD
     \/ tstep = 23 /\ ListProbe(2)  \* LPB
 
-ReplayNextT9 == ReplayT9 /\ tstep' = tstep + 1
+ReplayNextT9 == ReplayT9 /\ MarkerFrame /\ tstep' = tstep + 1
 
 ReplaySpecT9 == ReplayInit /\ [][ReplayNextT9]_<<vars, tstep>>
 
@@ -315,7 +236,7 @@ ReplayT14 ==
     \/ tstep = 22 /\ ObserveB(1)  \* OBSB
     \/ tstep = 23 /\ ReadAfter(1)  \* SMP2
 
-ReplayNextT14 == ReplayT14 /\ tstep' = tstep + 1
+ReplayNextT14 == ReplayT14 /\ MarkerFrame /\ tstep' = tstep + 1
 
 ReplaySpecT14 == ReplayInit /\ [][ReplayNextT14]_<<vars, tstep>>
 
@@ -350,7 +271,7 @@ ReplayT15 ==
     \/ tstep = 22 /\ EndOpen(1)  \* PUB2
     \/ tstep = 23 /\ Begin(1)  \* BEGN2
 
-ReplayNextT15 == ReplayT15 /\ tstep' = tstep + 1
+ReplayNextT15 == ReplayT15 /\ MarkerFrame /\ tstep' = tstep + 1
 
 ReplaySpecT15 == ReplayInit /\ [][ReplayNextT15]_<<vars, tstep>>
 
@@ -382,7 +303,7 @@ ReplayT16 ==
     \/ tstep = 19 /\ PrepareFails(1)  \* PRPF
     \/ tstep = 20 /\ RecStart(1)  \* RSRT1
     \/ tstep = 21 /\ RecSwap1(1)  \* RSWA1
-    \/ tstep = 22 /\ Die(1)  \* KILL
+    \/ tstep = 22 /\ Terminate(1)  \* KILL
     \/ tstep = 23 /\ Request(2)  \* REQ2
     \/ tstep = 24 /\ Lock(2)  \* LCK2
     \/ tstep = 25 /\ Record(2)  \* REC2
@@ -391,15 +312,16 @@ ReplayT16 ==
     \/ tstep = 28 /\ RecSwap2(2)  \* RSWB
     \/ tstep = 29 /\ RecEnd(2)  \* REND
     \/ tstep = 30 /\ RecSweep(2)  \* RSWP
-    \/ tstep = 31 /\ RecCount(2)  \* RCNT
-    \/ tstep = 32 /\ RecClear(2)  \* RCLR
+    \/ tstep = 31 /\ RecReset(2)  \* reset-log, which the timeline omits
+    \/ tstep = 32 /\ RecCount(2)  \* RCNT
+    \/ tstep = 33 /\ RecClear(2)  \* RCLR
 
-ReplayNextT16 == ReplayT16 /\ tstep' = tstep + 1
+ReplayNextT16 == ReplayT16 /\ MarkerFrame /\ tstep' = tstep + 1
 
 ReplaySpecT16 == ReplayInit /\ [][ReplayNextT16]_<<vars, tstep>>
 
 \* T16's last action has been taken.
-Witness_T16Replayed == tstep # 33
+Witness_T16Replayed == tstep # 34
 
 \* T17, from timelines/Coordination/T17.psd1.
 \* Each disjunct is one action, numbered from 0, with the step it belongs to.
@@ -421,7 +343,7 @@ ReplayT17 ==
     \/ tstep = 14 /\ Record(1)  \* REC1
     \/ tstep = 15 /\ Discover(2)  \* DISC
 
-ReplayNextT17 == ReplayT17 /\ tstep' = tstep + 1
+ReplayNextT17 == ReplayT17 /\ MarkerFrame /\ tstep' = tstep + 1
 
 ReplaySpecT17 == ReplayInit /\ [][ReplayNextT17]_<<vars, tstep>>
 
@@ -447,7 +369,7 @@ ReplayT18 ==
     \/ tstep = 13 /\ EndOpen(1)  \* PUB
     \/ tstep = 14 /\ RecordIntent(1)  \* INTN
     \/ tstep = 15 /\ UpStep(1)  \* STEP1
-    \/ tstep = 16 /\ Die(1)  \* KILL
+    \/ tstep = 16 /\ Terminate(1)  \* KILL
     \/ tstep = 17 /\ BeginAttach(2)  \* ATT
     \/ tstep = 18 /\ TakeGateS(2)  \* GATE
     \/ tstep = 19 /\ TakeReaderS(2)  \* RTIR
@@ -464,15 +386,16 @@ ReplayT18 ==
     \/ tstep = 30 /\ UpClear(2)  \* ICLR
     \/ tstep = 31 /\ RecEnd(2)  \* REND
     \/ tstep = 32 /\ RecSweep(2)  \* RSWP
-    \/ tstep = 33 /\ RecCount(2)  \* RCNT
-    \/ tstep = 34 /\ RecClear(2)  \* RCLR
+    \/ tstep = 33 /\ RecReset(2)  \* reset-log, which the timeline omits
+    \/ tstep = 34 /\ RecCount(2)  \* RCNT
+    \/ tstep = 35 /\ RecClear(2)  \* RCLR
 
-ReplayNextT18 == ReplayT18 /\ tstep' = tstep + 1
+ReplayNextT18 == ReplayT18 /\ MarkerFrame /\ tstep' = tstep + 1
 
 ReplaySpecT18 == ReplayInit /\ [][ReplayNextT18]_<<vars, tstep>>
 
 \* T18's last action has been taken.
-Witness_T18Replayed == tstep # 35
+Witness_T18Replayed == tstep # 36
 
 \* T19, from timelines/Coordination/T19.psd1.
 \* Each disjunct is one action, numbered from 0, with the step it belongs to.
@@ -493,7 +416,7 @@ ReplayT19 ==
     \/ tstep = 13 /\ EndOpen(1)  \* PUB
     \/ tstep = 14 /\ UpStep(1)  \* STEP1
 
-ReplayNextT19 == ReplayT19 /\ tstep' = tstep + 1
+ReplayNextT19 == ReplayT19 /\ MarkerFrame /\ tstep' = tstep + 1
 
 ReplaySpecT19 == ReplayInit /\ [][ReplayNextT19]_<<vars, tstep>>
 
@@ -519,7 +442,7 @@ ReplayT20 ==
     \/ tstep = 13 /\ EndOpen(1)  \* PUB
     \/ tstep = 14 /\ RecordIntent(1)  \* INTN
     \/ tstep = 15 /\ UpFails(1)  \* FAIL
-    \/ tstep = 16 /\ Die(1)  \* KILL
+    \/ tstep = 16 /\ Terminate(1)  \* KILL
     \/ tstep = 17 /\ BeginAttach(2)  \* ATT
     \/ tstep = 18 /\ TakeGateS(2)  \* GATE
     \/ tstep = 19 /\ TakeReaderS(2)  \* RTIR
@@ -531,7 +454,7 @@ ReplayT20 ==
     \/ tstep = 25 /\ Record(2)  \* REC2
     \/ tstep = 26 /\ RecStart(2)  \* RSRT
 
-ReplayNextT20 == ReplayT20 /\ tstep' = tstep + 1
+ReplayNextT20 == ReplayT20 /\ MarkerFrame /\ tstep' = tstep + 1
 
 ReplaySpecT20 == ReplayInit /\ [][ReplayNextT20]_<<vars, tstep>>
 
@@ -564,7 +487,7 @@ ReplayT21 ==
     \/ tstep = 20 /\ BeginUpgrade(1)  \* LCK2
     \/ tstep = 21 /\ Record(1)  \* REC2
 
-ReplayNextT21 == ReplayT21 /\ tstep' = tstep + 1
+ReplayNextT21 == ReplayT21 /\ MarkerFrame /\ tstep' = tstep + 1
 
 ReplaySpecT21 == ReplayInit /\ [][ReplayNextT21]_<<vars, tstep>>
 
@@ -604,7 +527,7 @@ ReplayT22 ==
     \/ tstep = 27 /\ BeginUpgrade(2)  \* BGN2
     \/ tstep = 28 /\ EndUpgrade(2)  \* END2
 
-ReplayNextT22 == ReplayT22 /\ tstep' = tstep + 1
+ReplayNextT22 == ReplayT22 /\ MarkerFrame /\ tstep' = tstep + 1
 
 ReplaySpecT22 == ReplayInit /\ [][ReplayNextT22]_<<vars, tstep>>
 
@@ -644,7 +567,7 @@ ReplayT23 ==
     \/ tstep = 27 /\ BeginUpgrade(2)  \* BGN2
     \/ tstep = 28 /\ EndUpgrade(2)  \* END2
 
-ReplayNextT23 == ReplayT23 /\ tstep' = tstep + 1
+ReplayNextT23 == ReplayT23 /\ MarkerFrame /\ tstep' = tstep + 1
 
 ReplaySpecT23 == ReplayInit /\ [][ReplayNextT23]_<<vars, tstep>>
 

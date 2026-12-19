@@ -12,7 +12,7 @@
         @{ Id = 'PUB'; Actions = @('EndOpen(1)') }
         @{ Id = 'INTN'; Actions = @('RecordIntent(1)') }
         @{ Id = 'STEP1'; Actions = @('UpStep(1)') }
-        @{ Id = 'KILL'; Actions = @('Die(1)') }
+        @{ Id = 'KILL'; Actions = @('Terminate(1)') }
         @{ Id = 'ATT'; Actions = @('BeginAttach(2)') }
         @{ Id = 'GATE'; Actions = @('TakeGateS(2)') }
         @{ Id = 'RTIR'; Actions = @('TakeReaderS(2)') }
@@ -29,6 +29,7 @@
         @{ Id = 'ICLR'; Actions = @('UpClear(2)') }
         @{ Id = 'REND'; Actions = @('RecEnd(2)') }
         @{ Id = 'RSWP'; Actions = @('RecSweep(2)') }
+        @{ Id = 'reset-log'; Omitted = $true; Actions = @('RecReset(2)') }
         @{ Id = 'RCNT'; Actions = @('RecCount(2)') }
         @{ Id = 'RCLR'; Actions = @('RecClear(2)') }
     )

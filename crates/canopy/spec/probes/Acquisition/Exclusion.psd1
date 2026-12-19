@@ -11,7 +11,7 @@
             Property  = 'OneWriterAtATime'
             Def       = 'Lock'
             Old = @'
-    /\ pc[p] = "waiting" /\ lockHolder = None
+    /\ pc[p] = "waiting" /\ lockHolder = AcquisitionNone
 '@
             New = @'
     /\ pc[p] = "waiting"

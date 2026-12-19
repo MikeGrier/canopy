@@ -1,9 +1,18 @@
 # Copyright (c) Michael Grier.
 # What the tools that run TLC share: what a TLC output file says happened.
 
+# The published v1.8.0 asset is rolling; pin both its source and its exact build for installation and gates.
+function Get-PinnedTlcToolchain {
+    return [ordered]@{
+        DownloadUrl = 'https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar'
+        Sha256 = '28DB9AEFB82351B746C3D87CFAB58A9C82AE704EBCC9EE7544B79E68462D6F1B'
+    }
+}
+
 # The outcome TLC's output records: PASS, the name of the first violated invariant or
-# property, DEADLOCK when it found a state with no successor, NO-OUTPUT when TLC never wrote
-# one, or OTHER for anything else (a parse error).
+# property, DEADLOCK when it found a state with no successor, STOPPED when run-tlc.ps1 stopped it
+# at its time limit with none reported, NO-OUTPUT when TLC never wrote one, or OTHER for anything
+# else (a parse error).
 function Get-Outcome([string]$outFile) {
     if (-not (Test-Path -LiteralPath $outFile)) { return 'NO-OUTPUT' }
     # TLC names a violated action property by its source location, not its name.
@@ -22,6 +31,9 @@ function Get-Outcome([string]$outFile) {
     $clean = Select-String -LiteralPath $outFile -Pattern 'No error has been found' |
         Select-Object -First 1
     if ($clean) { return 'PASS' }
+    $stopped = Select-String -LiteralPath $outFile -Pattern '^run-tlc: stopped at the time limit' |
+        Select-Object -First 1
+    if ($stopped) { return 'STOPPED' }
     return 'OTHER'
 }
 
@@ -38,4 +50,29 @@ function Get-DefinitionAt([string]$outFile, [string]$module, [int]$line) {
         if ($lines[$i] -match '^([A-Za-z_]\w*)\s*(\(.*\))?\s*==') { return $Matches[1] }
     }
     return $module
+}
+
+# A SHA-256 over every .tla and .cfg file in $specDir and the given tool files, each hashed with
+# its repository-relative path, in path order. Two results stamped with the same fingerprint were
+# produced from the same model and the same tooling.
+function Get-ModelFingerprint([string]$repoRoot, [string]$specDir, [string[]]$toolFiles) {
+    $files = @(
+        Get-ChildItem -LiteralPath $specDir -File |
+            Where-Object { $_.Extension -in @('.tla', '.cfg') }
+        Get-Item -LiteralPath $toolFiles
+    ) | Sort-Object FullName
+    $hash = [Security.Cryptography.SHA256]::Create()
+    try {
+        foreach ($file in $files) {
+            $relative = [IO.Path]::GetRelativePath($repoRoot, $file.FullName).Replace('\', '/')
+            $nameBytes = [Text.Encoding]::UTF8.GetBytes("$relative`0")
+            $contentBytes = [IO.File]::ReadAllBytes($file.FullName)
+            $hash.TransformBlock($nameBytes, 0, $nameBytes.Length, $null, 0) | Out-Null
+            $hash.TransformBlock($contentBytes, 0, $contentBytes.Length, $null, 0) | Out-Null
+        }
+        $hash.TransformFinalBlock([byte[]]@(), 0, 0) | Out-Null
+        return [Convert]::ToHexString($hash.Hash).ToLowerInvariant()
+    } finally {
+        $hash.Dispose()
+    }
 }

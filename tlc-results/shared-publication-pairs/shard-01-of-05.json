@@ -1,0 +1,105 @@
+{
+  "schemaVersion": 1,
+  "status": "running",
+  "shard": 1,
+  "shardCount": 5,
+  "machineLabel": "M1",
+  "startedAtUtc": "2026-11-30T21:58:40.3621971+00:00",
+  "finishedAtUtc": null,
+  "tier": "all",
+  "closure": true,
+  "filter": [
+    "*"
+  ],
+  "totalPairs": 93,
+  "assignedPairs": [
+    {
+      "check": "SharedPublicationCheck-HealthyPublication",
+      "raw": "SharedPublication-HealthyPublication",
+      "tier": "milestone",
+      "boundaryClosure": true,
+      "expectedCheck": "PASS",
+      "expectedRaw": "PASS"
+    },
+    {
+      "check": "SharedPublicationCheck-Resolve",
+      "raw": "SharedPublication-Resolve",
+      "tier": "milestone",
+      "boundaryClosure": true,
+      "expectedCheck": "PASS",
+      "expectedRaw": "PASS"
+    },
+    {
+      "check": "SharedPublicationCheck-SharedTransactions",
+      "raw": "SharedPublication-SharedTransactions",
+      "tier": "milestone",
+      "boundaryClosure": true,
+      "expectedCheck": "PASS",
+      "expectedRaw": "PASS"
+    },
+    {
+      "check": "SharedPublicationCheck-UnitMultiWriterPublication",
+      "raw": "SharedPublication-UnitMultiWriterPublication",
+      "tier": "milestone",
+      "boundaryClosure": true,
+      "expectedCheck": "PASS",
+      "expectedRaw": "PASS"
+    },
+    {
+      "check": "SharedPublicationCheck-Witness-AReportedBlobIsDrained",
+      "raw": "SharedPublication-Witness-AReportedBlobIsDrained",
+      "tier": "item",
+      "boundaryClosure": false,
+      "expectedCheck": "Witness_AReportedBlobIsDrained",
+      "expectedRaw": "Witness_AReportedBlobIsDrained"
+    },
+    {
+      "check": "SharedPublicationCheck-Witness-AScrubFailedWithWorkRemaining",
+      "raw": "SharedPublication-Witness-AScrubFailedWithWorkRemaining",
+      "tier": "item",
+      "boundaryClosure": false,
+      "expectedCheck": "Witness_AScrubFailedWithWorkRemaining",
+      "expectedRaw": "Witness_AScrubFailedWithWorkRemaining"
+    },
+    {
+      "check": "SharedPublicationCheck-Witness-ATransactionPlansDigestPreconditions",
+      "raw": "SharedPublication-Witness-ATransactionPlansDigestPreconditions",
+      "tier": "item",
+      "boundaryClosure": false,
+      "expectedCheck": "Witness_ATransactionPlansDigestPreconditions",
+      "expectedRaw": "Witness_ATransactionPlansDigestPreconditions"
+    },
+    {
+      "check": "SharedPublicationCheck-Witness-AWriteBeneathRemovedNodeIsRejected",
+      "raw": "SharedPublication-Witness-AWriteBeneathRemovedNodeIsRejected",
+      "tier": "item",
+      "boundaryClosure": false,
+      "expectedCheck": "Witness_AWriteBeneathRemovedNodeIsRejected",
+      "expectedRaw": "Witness_AWriteBeneathRemovedNodeIsRejected"
+    },
+    {
+      "check": "SharedPublicationCheck-Witness-RecoveryCompletesAllUnits",
+      "raw": "SharedPublication-Witness-RecoveryCompletesAllUnits",
+      "tier": "item",
+      "boundaryClosure": false,
+      "expectedCheck": "Witness_ARecoveryCompletesAllUnits",
+      "expectedRaw": "Witness_ARecoveryCompletesAllUnits"
+    },
+    {
+      "check": "SharedPublicationCheck-Witness-RecoveryRollsForwardBothKindsOfWrite",
+      "raw": "SharedPublication-Witness-RecoveryRollsForwardBothKindsOfWrite",
+      "tier": "milestone",
+      "boundaryClosure": false,
+      "expectedCheck": "Witness_RecoveryRollsForwardBothKindsOfWrite",
+      "expectedRaw": "Witness_RecoveryRollsForwardBothKindsOfWrite"
+    }
+  ],
+  "completedResults": [],
+  "checked": 0,
+  "mismatched": 0,
+  "deferred": 0,
+  "notRun": 10,
+  "modelFingerprint": "cd0d9a16bcffc5463009e3811d17b74c2007cb462c092271a85f746266134522",
+  "tlcSha256": "DF7CEF5D37BCCA879817424C001696E07FD094D68A72690449AF3045FD972469",
+  "jdkMajor": 25
+}

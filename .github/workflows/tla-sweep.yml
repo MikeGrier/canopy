@@ -12,6 +12,7 @@ on:
     branches: [main]
     paths:
       - 'crates/canopy/spec/**'
+      - 'crates/acadia/spec/**'
       - 'tools/**'
       - '.github/workflows/tla-sweep.yml'
   workflow_dispatch:
@@ -33,38 +34,40 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Install the pinned JDK
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@v5
         with:
           distribution: microsoft
-          java-version: '21'
+          java-version: '25'
 
       - name: Install the pinned tla2tools.jar
         shell: pwsh
         run: |
+          . tools/lib/Tlc.ps1
+          $pinned = Get-PinnedTlcToolchain
           $dir = Join-Path $env:USERPROFILE '.tla\1.8.0'
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
           $jar = Join-Path $dir 'tla2tools.jar'
-          Invoke-WebRequest -Uri 'https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar' -OutFile $jar -UseBasicParsing
+          Invoke-WebRequest -Uri $pinned.DownloadUrl -OutFile $jar -UseBasicParsing
           $hash = (Get-FileHash -LiteralPath $jar -Algorithm SHA256).Hash
-          if ($hash -ne 'E1F11B75C4B5BC4478BA0AC5CB6AE28E40A01B0016BC33E0AA97DA22DFDBCD7F') {
-            throw "tla2tools.jar has digest $hash, not the pinned one"
+          if ($hash -ne $pinned.Sha256) {
+            throw "tla2tools.jar has digest $hash, not the pinned one from $($pinned.DownloadUrl)"
           }
 
       - name: Probes, then the sweep
         shell: pwsh
         run: |
           $failed = @()
-          $specDir = 'crates/canopy/spec'
-          foreach ($corpus in Get-ChildItem (Join-Path $specDir 'probes') -Directory | Sort-Object Name) {
-            pwsh -NoProfile -File tools/run-probes.ps1 -Spec (Join-Path $specDir "$($corpus.Name).tla") -Parallel 2
-            if ($LASTEXITCODE -ne 0) { $failed += "probes of $($corpus.Name)" }
+          $probes = @(pwsh -NoProfile -File tools/list-tla-sweep.ps1 -Probes)
+          if ($LASTEXITCODE -ne 0) { throw 'Probe discovery failed' }
+          foreach ($spec in $probes) {
+            pwsh -NoProfile -File tools/run-probes.ps1 -Spec $spec -Parallel 2
+            if ($LASTEXITCODE -ne 0) { $failed += "probes of $spec" }
           }
-          $specs = Get-ChildItem $specDir -Filter '*.tla' | Where-Object {
-            (Test-Path (Join-Path $specDir "$($_.BaseName).cfg")) -or @(Get-ChildItem $specDir -Filter "$($_.BaseName)-*.cfg").Count -gt 0
-          } | Sort-Object Name
+          $specs = @(pwsh -NoProfile -File tools/list-tla-sweep.ps1)
+          if ($LASTEXITCODE -ne 0) { throw 'Sweep discovery failed' }
           foreach ($spec in $specs) {
-            pwsh -NoProfile -File tools/run-tlc-all.ps1 -Spec $spec.FullName -Parallel 2
-            if ($LASTEXITCODE -ne 0) { $failed += "sweep of $($spec.BaseName)" }
+            pwsh -NoProfile -File tools/run-tlc-all.ps1 -Spec $spec -Parallel 2
+            if ($LASTEXITCODE -ne 0) { $failed += "sweep of $spec" }
           }
           if ($failed.Count -gt 0) {
             $failed | ForEach-Object { "::error::$_ did not come out as required" }

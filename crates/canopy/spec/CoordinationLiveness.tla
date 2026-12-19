@@ -24,7 +24,7 @@ Completes(p) ==
     \/ EndOpen(p) \/ FirstEffect(p) \/ LastEffect(p) \/ Observe(p) \/ BeginClose(p)
     \/ EndClose(p)
     \/ Ingest(p) \/ Prepare(p) \/ End(p) \/ Sweep(p) \/ Unlock(p)
-    \/ RecWhole(p) \/ RecSwap1(p) \/ RecSwap2(p) \/ RecEnd(p) \/ RecReset(p)
+    \/ RecSwap1(p) \/ RecSwap2(p) \/ RecEnd(p) \/ RecReset(p)
     \/ RecSweep(p) \/ RecCount(p) \/ RecClear(p)
     \/ ReadBefore2(p) \/ ObserveA(p) \/ ObserveB(p) \/ ReadAfter(p) \/ ReadAfter1(p)
     \/ ReadAfter2(p)
@@ -103,7 +103,7 @@ ADetachCompletes == \A p \in Procs : (att[p] = "unregistering") ~> (att[p] # "un
 \* An upgrade holding every tier it needs ends: it begins and completes, or finds the
 \* schema moved and gives up; one whose process dies ends with it.
 AnUpgradeHoldingItsTiersCompletes ==
-    \A p \in Procs : (att[p] = "uTiers") ~> (att[p] \notin {"uTiers", "uBody"} \/ pc[p] = "dead")
+    \A p \in Procs : (att[p] = "uTiers") ~> (att[p] \notin {"uTiers", "uBody"} \/ pc[p] = "terminated")
 
 \* Audience: client. A recovery that is driven completes. Shows through: the return of the
 \* recovery run.
