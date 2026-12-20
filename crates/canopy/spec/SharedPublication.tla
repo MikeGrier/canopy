@@ -47,8 +47,6 @@
 (*                                attaches.                                *)
 (*   "recovery-skips-a-document"  recovery does its work on the first      *)
 (*                                document only.                           *)
-(*   "recovery-leaves-the-documents"                                       *)
-(*                                recovery does no work on any document.   *)
 (*   "recovery-continues-after-empty"                                      *)
 (*                                a run starts work after an empty       *)
 (*                                acquisition.                            *)
@@ -131,7 +129,7 @@ VARIABLES
     blobDur,     \* [Docs -> [Blob -> SUBSET Vers]]
     \* @type: Int -> (Int -> Set(Int));
     blobDamage,  \* [Docs -> [Blob -> SUBSET Vers]]: replicas with bad content identity
-    \* @type: Seq({doc: Int, ver: Int, effect: Str, precondition: Str, expected: Int});
+    \* @type: Seq({doc: Int, ver: Int, effect: Str, precondition: Str, expected: Int, fromStage: Bool});
     prep,        \* staged swaps, or the durable prepare record's swap sequence
     \* @type: Seq(Seq(Int));
     removeNodes, \* node paths applied after the prepare's document swaps
@@ -291,7 +289,7 @@ SwapSetPreconditionsHold ==
     /\ ~\E path \in PlannedRemovalTargets : RemovalIsBelowWrite(path)
     /\ NodeRemovalPreconditionsHold
 
-\* @type: ({doc: Int, ver: Int, effect: Str, precondition: Str, expected: Int}) => Bool;
+\* @type: ({doc: Int, ver: Int, effect: Str, precondition: Str, expected: Int, fromStage: Bool}) => Bool;
 SwapPreconditionHolds(swap) ==
     CASE swap.precondition = "unconditional" -> TRUE
       [] swap.precondition = "digest" -> swap.expected \in Vers /\ Majority(ptrLive[swap.doc]) = swap.expected
@@ -1352,10 +1350,11 @@ RbCollFails(holder) ==
           IF Control = "double-fault-continues" THEN
               IF p = holder THEN "told" ELSE pc[p]
           ELSE IF p = holder THEN "halted" ELSE pc[p]]
+    /\ att' = Set(att, holder, "off")
     /\ fence' = TRUE
     /\ lockHolder' = None /\ owner' = None
     /\ NoWork
-    /\ UNCHANGED <<adm, req, trusted, count, gen,
+    /\ UNCHANGED <<areq, lease, reg, schema, req, trusted, count, gen,
                    store, handle, reader, terminatedIn, counts, docs>>
 
 \* A prepared transaction is rolled forward from its prepare record while the
@@ -1606,6 +1605,10 @@ SpNextCore ==
 
 WritesBounded == writes <= MaxWrites /\ ordinaryRequests <= MaxWrites
 
+UnbudgetedStorageFaultOrderingFocus ==
+    /\ WritesBounded
+    /\ pc[2] = "new"
+
 NodeRemovalAtAbsentDocumentFocus ==
     /\ WritesBounded
     /\ (prep = NoPrep
@@ -1820,6 +1823,11 @@ AnIngestCompletesDespiteStall ==
 \* A budgeted configuration can take its first storage fault.
 Witness_AStorageFaultIsTaken == [][storageFaults = 0]_spvars
 
+Witness_UnbudgetedStorageFaultOrdering ==
+    [][~(SpDoubleFault /\ ~StorageFaultsBudgeted
+         /\ \E holder \in Procs : holder # lockHolder /\ pc[holder] = "new"
+             /\ ENABLED BeginAttach(holder))]_spvars
+
 Witness_AWriterWaits ==
     ~(\E writer \in Procs :
         pc[writer] = "waiting" /\ lockHolder \in Procs /\ lockHolder # writer)
@@ -1866,6 +1874,15 @@ Witness_ARecovererTerminatesDuringRecoveryStep ==
 
 \* Audience: internal. Publication work, including planning, cannot continue after a double fault.
 SpNoTransactionalAfterDoubleFault == [][~healthy => ~SpTransactionalStep]_spvars
+
+\* Audience: internal.
+\* A halted instance cannot start or continue staging, even if it had a replica in flight.
+HaltedInstancesDoNotStage ==
+    \A p \in Procs : pc[p] = "halted" =>
+        /\ ~ENABLED StageStart(p)
+        /\ ~ENABLED StageWrite(p)
+        /\ ~ENABLED StageSync(p)
+        /\ \A replica \in Blob, damaged \in BOOLEAN : ~ENABLED StageCopy(p, replica, damaged)
 
 \* Audience: internal.
 DoubleFaultRecoveryEnabled ==
@@ -2220,6 +2237,7 @@ ATransactionRejectsDigestMismatch ==
 Witness_ATransactionRejectsDigestMismatch ==
     [][~ATransactionRejectsDigestMismatch]_spvars
 
+\* Audience: internal.
 DigestPreconditionsNameVersions ==
     \A index \in DOMAIN prep : prep[index].precondition = "digest" => prep[index].expected \in Vers
 

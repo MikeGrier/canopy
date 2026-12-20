@@ -110,6 +110,7 @@ AttachmentMatchesTheProcess ==
         /\ pc[p] = "new" => att[p] = "off"
         /\ pc[p] \in {"exited", "terminated"} => att[p] = "off" /\ lease[p] = 0
         /\ pc[p] = "detached" => att[p] = "off"
+        /\ pc[p] = "halted" => att[p] = "off"
         /\ pc[p] \in LiveStates \ {"attaching", "converting", "convertingX",
                                   "detached", "detaching"}
               => att[p] \in {"attached", "uBody"}

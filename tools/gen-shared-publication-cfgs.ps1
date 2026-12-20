@@ -31,36 +31,34 @@ Get-ChildItem $spec -File -Filter 'SharedPublicationUnits*.cfg' | Where-Object {
     $_.BaseName -eq 'SharedPublicationUnitsCheck' -or $_.BaseName.StartsWith('SharedPublicationUnitsCheck-')
 } | Remove-Item
 
-# Configurations that take about a minute or more: the sweep keeps them out of the work-item loop.
-$milestoneTier = @('SharedPublication-ThreeDocs', 'SharedPublication-ThreeRequests',
-    'SharedPublication-ThreeWriters', 'SharedPublication-Mixed',
-    'SharedPublication', 'SharedPublication-HealthyTransactions',
-    'SharedPublication-SharedTransactions',
-    'SharedPublication-DirectoryDebt',
-    'SharedPublication-UnitMultiWriterTransaction',
-    'SharedPublication-NamespaceTransactions', 'SharedPublication-Repair',
+# Short milestone closures still run on the hosted sweep; larger publication closures are
+# evidence, run explicitly on a machine sized for them rather than on every push.
+$milestoneTier = @('SharedPublication-DirectoryDebt', 'SharedPublication-NamespaceTransactions',
+    'SharedPublication-Repair', 'SharedPublication-Scrub',
+    'SharedPublication-FaultFree-ReaderBesideWriter',
+    'SharedPublication-FaultFree-TwoWriters-WithReader',
+    'SharedPublication-OneTermination-ReaderBesideWriter',
+    'SharedPublication-OneTermination-TwoWriters-WithReader',
+    'SharedPublication-TwoTerminations-ReaderBesideWriter',
+    'SharedPublication-TwoTerminations-TwoWriters-WithReader',
+    'SharedPublication-DoubleFault-TwoWriters-OneDoc')
+$evidenceTier = @('SharedPublication', 'SharedPublication-ThreeDocs',
+    'SharedPublication-ThreeRequests', 'SharedPublication-ThreeWriters',
+    'SharedPublication-HealthyTransactions', 'SharedPublication-SharedTransactions',
+    'SharedPublication-UnitMultiWriterTransaction', 'SharedPublication-ReportedRepair',
     'SharedPublication-ReportedRepairOverflow',
     'SharedPublication-Witness-ARecoveryAppliesTheSecondTransactionSwap',
     'SharedPublication-FaultFree-TwoWriters-Transactions',
     'SharedPublication-FaultFree-TwoWriters-SingleDocIngest',
-    'SharedPublication-FaultFree-ReaderBesideWriter',
-    'SharedPublication-FaultFree-TwoWriters-WithReader',
     'SharedPublication-FaultFree-ThreeWriters-Transactions',
     'SharedPublication-OneTermination-TwoWriters-Transactions',
     'SharedPublication-OneTermination-TwoWriters-SingleDocIngest',
-    'SharedPublication-OneTermination-ReaderBesideWriter',
-    'SharedPublication-OneTermination-TwoWriters-WithReader',
     'SharedPublication-TwoTerminations-TwoWriters-Transactions',
     'SharedPublication-TwoTerminations-TwoWriters-SingleDocIngest',
-    'SharedPublication-TwoTerminations-ReaderBesideWriter',
-    'SharedPublication-TwoTerminations-TwoWriters-WithReader',
-    'SharedPublication-StalledClient-WritersAndRead',
-    'SharedPublication-StalledClient-Ingest',
     'SharedPublication-SingleFault-TwoWriters-Transactions',
     'SharedPublication-SingleFault-TwoWriters-SingleDocIngest',
     'SharedPublication-SingleCrash-TwoWriters-Transactions',
     'SharedPublication-SingleCrash-TwoWriters-SingleDocIngest',
-    'SharedPublication-DoubleFault-TwoWriters-OneDoc',
     'SharedPublication-DoubleFault-TwoWriters-Transactions',
     'SharedPublication-DoubleFault-TwoWriters-SingleDocIngest')
 
@@ -91,7 +89,7 @@ function Write-Config([string]$name, [string[]]$header, [string]$fix, [bool]$txn
     $lines = @('\* Copyright (c) Michael Grier.')
     foreach ($h in $header) { $lines += '\* ' + $h }
     if ($RawUnits -and $proofCovered -contains $baseName) { $lines += '\* Pair closure: proof-covered.' }
-    if ($RawUnits) { $lines += '\* Tier: evidence.' }
+    if ($RawUnits -or $evidenceTier -contains $baseName) { $lines += '\* Tier: evidence.' }
     elseif ($milestoneTier -contains $baseName) { $lines += '\* Tier: milestone.' }
     $flag = { param($b) if ($b) { 'TRUE' } else { 'FALSE' } }
     $lines += 'CONSTANTS'
@@ -223,6 +221,7 @@ if ($unitModel) {
         'TLC must report Witness_ABacklogIsLost violated.') -fix 'record' -txn $false -invariants @('SpTypeOK') -properties @('Witness_ABacklogIsLost') -procs 1 -docs 1 -requests 1 -terminations 0 -crashes 0 -maxDamages 1 -blobReplicas 2 -maxReads 1 -maxBacklog 2
 
     Write-Config 'SharedPublication-HealthyTransactions' @('Two writers transact without host or process loss: every invariant and property holds.') 'record' $true $all $props 'none' 2 2 2 0 0
+    Write-Config 'SharedPublication-Witness-UnbudgetedStorageFaultOrdering' @('TLC must report Witness_UnbudgetedStorageFaultOrdering violated.') 'record' $true @('SpTypeOK') @('Witness_UnbudgetedStorageFaultOrdering') 'none' 2 1 1 0 0 -constraint UnbudgetedStorageFaultOrderingFocus -reduced $true
     Write-Config 'SharedPublication-SharedTransactions' @('Shared coordination with transactions: every invariant and property holds.') 'record' $true $all $props 'none' 2 2 2 1 1 -shared $true
     Write-Config 'SharedPublication-UnitMultiWriterTransaction' @('Two transaction writers and two documents with recovery units: every invariant and property holds.') 'record' $true $all $props 'none' 2 2 1 1 1
     Write-Config 'SharedPublication-DirectoryDebt' @('Directory-debt units precede transaction recovery: every invariant and property holds.') 'record' $true $all $props 'none' 2 1 1 0 2 -directoryDebt 1
@@ -335,10 +334,10 @@ if ($unitModel) {
     Write-Config 'SharedPublication-SingleCrash-TwoWriters-Transactions' @('Two writers run two transactions with one host crash and zero storage faults: every invariant and property holds.', $termVacuousNote) 'record' $true $all $props 'none' 2 2 2 0 1 -maxStorageFaults 0 -budgetStorageFaults $true -multipliedRequests $false -publicationsFail $false -reduced $true -symmetric $true
     Write-Config 'SharedPublication-SingleCrash-TwoWriters-SingleDocIngest' @('Two writers make two single-document staged-ingest writes with one host crash and zero storage faults: every invariant and property holds.', $termVacuousNote) 'record' $true $ingestInvariants $ingestProperties 'content-ingest' 2 1 2 0 1 -blobReplicas 3 -maxStorageFaults 0 -budgetStorageFaults $true -multipliedRequests $false -publicationsFail $false -reduced $true -symmetric $true
 
-    $doubleFaultState = @('HaltedInstanceCanReopen', 'DoubleFaultRecoveryEnabled', 'DoubleFaultRepairEnabled', 'DoubleFaultScrubEnabled')
+    $doubleFaultState = @('AttachmentMatchesTheProcess', 'HaltedInstanceCanReopen', 'DoubleFaultRecoveryEnabled', 'DoubleFaultRepairEnabled', 'DoubleFaultScrubEnabled')
     $doubleFaultSteps = @('DoubleFaultMarkerTracksRecovery', 'RecoveryUnitFailureEndsOnlyItsInstance')
     $doubleFaultAll = $all + $doubleFaultState
-    $doubleFaultIngest = $ingestInvariants + $doubleFaultState
+    $doubleFaultIngest = $ingestInvariants + $doubleFaultState + @('HaltedInstancesDoNotStage')
     $doubleFaultProps = $props + $doubleFaultSteps
     $doubleFaultIngestProps = $ingestProperties + $doubleFaultSteps
     Write-Config 'SharedPublication-DoubleFault-OneClient-Transactions' @('One client runs a transaction with two budgeted storage faults and zero crashes: every invariant and property holds.') 'record' $true $doubleFaultAll $doubleFaultProps 'none' 1 2 1 0 0 -maxStorageFaults 2 -budgetStorageFaults $true -multipliedRequests $false -publicationsFail $false

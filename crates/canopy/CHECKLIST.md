@@ -32,6 +32,10 @@ Each item here names the event it waits on; it joins a milestone once that event
 
 ## M11 -- Conformance harness
 
+The checked entries below are historical. The model-first branch does not contain the generated
+trace corpus or Rust replay harness; it does not assert that conformance runs here. The separate
+implementation stream is queued as [model-to-code conformance](#model-to-code-conformance).
+
 - [x] **M11-1** (was `FM-3.1`) -- Export TLC behaviours as a JSON trace corpus: every timeline's replay, random walks of the protocol as built, and the named defects' counterexamples. -> [completed 2026-11-15](COMPLETED-CHECKLIST.md#m11-1)
 
 - [x] **M11-2** (was `FM-3.2`) -- The replay harness and `PointerPublication`'s bridge: every `PointerPublication` trace replays against `Store` on `MemFs` + `FaultyFs`, with the model refined to the store's commit-log handling. -> [completed 2026-11-15](COMPLETED-CHECKLIST.md#m11-2)
@@ -203,6 +207,10 @@ Completed; archived as [M19](COMPLETED-CHECKLIST.md#fault-state-reduction).
 
 Completed; archived as [M20](COMPLETED-CHECKLIST.md#rollback-failure-fenced).
 
+## M20R -- Publication model and tooling review fixes
+
+Completed; archived as [M20R](COMPLETED-CHECKLIST.md#publication-review-fixes).
+
 ## M20+ -- TLA futures
 
 Work on how the models are checked that waits until the milestones above are done.
@@ -222,3 +230,7 @@ Work on how the models are checked that waits until the milestones above are don
 
   Verify: a spec edit that removes a guard checked by no property yields a surviving mutant, and
   one checked by a property does not.
+
+## M21 -- Model-to-code conformance delivery
+
+- [ ] <a id="model-to-code-conformance"></a>**M21-1** -- Bring the generated trace corpus and Rust replay harness into the implementation stream, then prove current code conforms to the merged model. The model-first branch contains only the exporter and corpus manifest. The implementation branch `mikegrier/coord` has the historical corpus and harness; import or regenerate them there, reconcile any current model differences, and run the conformance suite. The [scope correction](COMPLETED-CHECKLIST.md#model-first-conformance-scope) records why the earlier completed entries do not establish this branch's readiness.

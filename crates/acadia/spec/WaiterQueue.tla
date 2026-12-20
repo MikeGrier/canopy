@@ -37,13 +37,14 @@ VARIABLES
     worker,
     disposition,
     due,
+    acquisition,
     sawTimeoutWhileWorkerWaits,
     sawUnclaimedReleased,
     sawClaimBeatsExpiry,
     sawTwoWaitersShareThread,
     sawNeverMeetsUnclaimedGrant
 
-vars == <<pc, modes, held, worker, disposition, due,
+vars == <<pc, modes, held, worker, disposition, due, acquisition,
          sawTimeoutWhileWorkerWaits, sawUnclaimedReleased,
          sawClaimBeatsExpiry, sawTwoWaitersShareThread, sawNeverMeetsUnclaimedGrant>>
 
@@ -76,6 +77,7 @@ Init ==
     /\ worker = "idle"
     /\ disposition = "none"
     /\ due = {}
+    /\ acquisition = [p \in Local |-> "none"]
     /\ sawTimeoutWhileWorkerWaits = FALSE
     /\ sawUnclaimedReleased = FALSE
     /\ sawClaimBeatsExpiry = FALSE
@@ -86,6 +88,7 @@ RequestLocal(p) ==
     /\ pc[p] = "idle"
     /\ pc' = Set(pc, p, "waiting")
     /\ modes' = Set(modes, p, QueueMode)
+    /\ acquisition' = Set(acquisition, p, "pending")
     /\ UNCHANGED <<held, worker, disposition, due,
                     sawTimeoutWhileWorkerWaits, sawUnclaimedReleased,
                     sawClaimBeatsExpiry, sawTwoWaitersShareThread, sawNeverMeetsUnclaimedGrant>>
@@ -95,7 +98,7 @@ RequestOther(mode) ==
     /\ pc[Other] = "idle"
     /\ pc' = Set(pc, Other, "waiting")
     /\ modes' = Set(modes, Other, mode)
-    /\ UNCHANGED <<held, worker, disposition, due,
+    /\ UNCHANGED <<held, worker, disposition, due, acquisition,
                     sawTimeoutWhileWorkerWaits, sawUnclaimedReleased,
                     sawClaimBeatsExpiry, sawTwoWaitersShareThread, sawNeverMeetsUnclaimedGrant>>
 
@@ -106,15 +109,25 @@ StartWorker ==
     /\ disposition' = "none"
     /\ sawTwoWaitersShareThread' =
         (sawTwoWaitersShareThread \/ Cardinality(Queue) = 2)
-    /\ UNCHANGED <<pc, modes, held, due, sawTimeoutWhileWorkerWaits,
+    /\ UNCHANGED <<pc, modes, held, due, acquisition, sawTimeoutWhileWorkerWaits,
                     sawUnclaimedReleased, sawClaimBeatsExpiry,
                     sawNeverMeetsUnclaimedGrant>>
 
+\* A queued request owns the next grant; a request that died while the worker waited can still
+\* produce it when no queued caller remains.
+PendingGrant ==
+    IF \E p \in Queue : acquisition[p] = "pending"
+    THEN CHOOSE p \in Queue : acquisition[p] = "pending" /\ IsFirst(p)
+    ELSE CHOOSE p \in Local : acquisition[p] = "pending"
+
+\* The kernel grant is the public stray hold; a waiting request can still claim it or expire.
 KernelGrant ==
     /\ worker = "waiting"
     /\ Compatible(QueueMode)
+    /\ \E p \in Local : acquisition[p] = "pending"
     /\ worker' = "grant"
     /\ disposition' = "pending"
+    /\ acquisition' = Set(acquisition, PendingGrant, "spent")
     /\ UNCHANGED <<pc, modes, held, due, sawTimeoutWhileWorkerWaits,
                     sawUnclaimedReleased, sawClaimBeatsExpiry,
                     sawTwoWaitersShareThread, sawNeverMeetsUnclaimedGrant>>
@@ -127,6 +140,9 @@ Claim(p) ==
     /\ worker' = "idle"
     /\ disposition' = IF Control = "claim-and-release" THEN "both" ELSE "claimed"
     /\ due' = IF Control = "timeout-holds" THEN due ELSE due \ {p}
+    \* The claimant spends its acquisition; a different queued caller still needs a later grant.
+    /\ acquisition' = [q \in Local |->
+          IF q = p THEN "spent" ELSE IF q \in Queue THEN "pending" ELSE acquisition[q]]
     /\ sawClaimBeatsExpiry' = (sawClaimBeatsExpiry \/ p \in due)
     /\ UNCHANGED <<modes, sawTimeoutWhileWorkerWaits,
                     sawUnclaimedReleased, sawTwoWaitersShareThread, sawNeverMeetsUnclaimedGrant>>
@@ -138,7 +154,7 @@ ReleaseUnclaimed ==
     /\ worker' = "idle"
     /\ disposition' = "released"
     /\ sawUnclaimedReleased' = TRUE
-    /\ UNCHANGED <<pc, modes, held, due, sawTimeoutWhileWorkerWaits,
+    /\ UNCHANGED <<pc, modes, held, due, acquisition, sawTimeoutWhileWorkerWaits,
                     sawClaimBeatsExpiry, sawTwoWaitersShareThread, sawNeverMeetsUnclaimedGrant>>
 
 DeadlineArrives(p) ==
@@ -146,7 +162,7 @@ DeadlineArrives(p) ==
     /\ due = {}
     /\ IsFirst(p)
     /\ due' = {p}
-    /\ UNCHANGED <<pc, modes, held, worker, disposition,
+    /\ UNCHANGED <<pc, modes, held, worker, disposition, acquisition,
                     sawTimeoutWhileWorkerWaits, sawUnclaimedReleased,
                     sawClaimBeatsExpiry, sawTwoWaitersShareThread, sawNeverMeetsUnclaimedGrant>>
 
@@ -157,7 +173,7 @@ Expire(p) ==
     /\ due' = {}
     /\ sawTimeoutWhileWorkerWaits' =
         (sawTimeoutWhileWorkerWaits \/ (worker = "waiting" /\ Queue \ {p} # {}))
-    /\ UNCHANGED <<modes, held, worker, disposition,
+    /\ UNCHANGED <<modes, held, worker, disposition, acquisition,
                     sawUnclaimedReleased, sawClaimBeatsExpiry,
                     sawTwoWaitersShareThread, sawNeverMeetsUnclaimedGrant>>
 
@@ -167,7 +183,7 @@ TimeoutHolds(p) ==
     /\ pc[p] = "held"
     /\ pc' = Set(pc, p, "timedout")
     /\ due' = {}
-    /\ UNCHANGED <<modes, held, worker, disposition,
+    /\ UNCHANGED <<modes, held, worker, disposition, acquisition,
                     sawTimeoutWhileWorkerWaits, sawUnclaimedReleased,
                     sawClaimBeatsExpiry, sawTwoWaitersShareThread, sawNeverMeetsUnclaimedGrant>>
 
@@ -182,7 +198,7 @@ RefuseNever ==
     /\ sawNeverMeetsUnclaimedGrant' =
         (sawNeverMeetsUnclaimedGrant
             \/ (VisiblyCompatible(QueueMode) /\ \E p \in Local : pc[p] = "timedout"))
-    /\ UNCHANGED <<held, worker, disposition, due,
+    /\ UNCHANGED <<held, worker, disposition, due, acquisition,
                     sawTimeoutWhileWorkerWaits, sawUnclaimedReleased,
                     sawClaimBeatsExpiry, sawTwoWaitersShareThread>>
 
@@ -191,7 +207,7 @@ GrantOther ==
     /\ Compatible(modes[Other])
     /\ pc' = Set(pc, Other, "held")
     /\ held' = Set(held, Other, TRUE)
-    /\ UNCHANGED <<modes, worker, disposition, due,
+    /\ UNCHANGED <<modes, worker, disposition, due, acquisition,
                     sawTimeoutWhileWorkerWaits, sawUnclaimedReleased,
                     sawClaimBeatsExpiry, sawTwoWaitersShareThread, sawNeverMeetsUnclaimedGrant>>
 
@@ -202,7 +218,7 @@ Release(p) ==
     /\ held' = Set(held, p, FALSE)
     /\ pc' = Set(pc, p, "finished")
     /\ due' = due \ {p}
-    /\ UNCHANGED <<modes, worker, disposition,
+    /\ UNCHANGED <<modes, worker, disposition, acquisition,
                     sawTimeoutWhileWorkerWaits, sawUnclaimedReleased,
                     sawClaimBeatsExpiry, sawTwoWaitersShareThread, sawNeverMeetsUnclaimedGrant>>
 
@@ -212,7 +228,7 @@ Die(p) ==
     /\ pc' = Set(pc, p, "dead")
     /\ held' = Set(held, p, FALSE)
     /\ due' = due \ {p}
-    /\ UNCHANGED <<modes, worker, disposition,
+    /\ UNCHANGED <<modes, worker, disposition, acquisition,
                     sawTimeoutWhileWorkerWaits, sawUnclaimedReleased,
                     sawClaimBeatsExpiry, sawTwoWaitersShareThread, sawNeverMeetsUnclaimedGrant>>
 
@@ -241,6 +257,8 @@ TypeOK ==
     /\ worker \in WorkerStates
     /\ disposition \in Dispositions
     /\ due \subseteq Local
+    /\ acquisition \in [Local -> {"none", "pending", "spent"}]
+    /\ \A p \in Local : pc[p] = "waiting" => acquisition[p] = "pending" \/ worker = "grant"
     /\ \A p \in Procs : held[p] => pc[p] \in {"held", "timedout"}
     /\ due = {}
        \/ \E p \in Local :
@@ -282,18 +300,22 @@ ProjectedModes == [p \in ModelProcs |->
 ProjectedStray ==
     IF worker = "grant" /\ Control # "hide-stray" THEN QueueMode ELSE "none"
 
+ProjectedAcquisition == [p \in ModelProcs |->
+    IF p \in Local THEN acquisition[p] ELSE "none"]
+
 Bounded == INSTANCE BoundedLock WITH
     Procs <- ModelProcs,
     Bounded <- Local,
     pc <- ProjectedPc,
     modes <- ProjectedModes,
-    stray <- ProjectedStray
+    stray <- ProjectedStray,
+    acquisition <- ProjectedAcquisition
 
 \* Audience: internal. Every mechanism behaviour is one public BoundedLock step under a
 \* projection that hides the worker and the claim slot.
 BoundedLockRefined ==
     /\ Bounded!Init
-    /\ [][Bounded!Next]_<<ProjectedPc, ProjectedModes, ProjectedStray>>
+    /\ [][Bounded!Next]_<<ProjectedPc, ProjectedModes, ProjectedStray, ProjectedAcquisition>>
 
 \* Audience: client. Every bounded waiter either acquires or ends. Shows through: the bounded
 \* lock call returns or its guarded work enters.
@@ -311,6 +333,11 @@ Witness_AWaiterTimesOutWhileTheWorkerWaits == ~sawTimeoutWhileWorkerWaits
 Witness_AnUnclaimedGrantIsReleased == ~sawUnclaimedReleased
 Witness_AClaimBeatsItsExpiry == ~sawClaimBeatsExpiry
 Witness_TwoWaitersShareOneThread == ~sawTwoWaitersShareThread
+
+Witness_AWaitingAcquisitionSurvivesAnotherClaim ==
+    [][~(\E p, q \in Local :
+        p # q /\ acquisition[p] = "spent" /\ pc[p] = "waiting"
+        /\ Claim(q) /\ acquisition'[p] = "pending")]_vars
 \* After a bounded wait times out, a call in the same process that will not wait, asking when no
 \* hold it could see is left, is refused by the worker's grant.
 Witness_ANonWaitingCallMeetsAnUnclaimedGrant == ~sawNeverMeetsUnclaimedGrant

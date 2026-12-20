@@ -4,7 +4,8 @@
 # specs, their configurations and scenario tables, the tools, or this workflow, which pins TLC --
 # and on demand, so an idle repository runs nothing. A burst of pushes is collapsed: one run at a
 # time per branch, and a newer pending run replaces an older one of the same branch, so the run that
-# starts covers that branch's newest commit.
+# starts covers that branch's newest commit. Multi-hour publication closures are evidence, not part
+# of this hosted sweep; run them explicitly on a machine sized for them.
 name: TLA+ sweep
 
 on:
@@ -53,6 +54,48 @@ jobs:
             throw "tla2tools.jar has digest $hash, not the pinned one from $($pinned.DownloadUrl)"
           }
 
+      - name: Install the pinned Apalache
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:USERPROFILE '.apalache\0.63.0'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $zip = Join-Path $dir 'apalache-0.63.0.zip'
+          $url = 'https://github.com/apalache-mc/apalache/releases/download/v0.63.0/apalache-0.63.0.zip'
+          Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing
+          $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
+          if ($hash -ne '5DCD53DFE118FA5B1433AE74C6B350937C88A01AA2AA4C4CC0F052FE4C63E21D') {
+            throw "Apalache archive has digest $hash, not the pinned one from $url"
+          }
+          Expand-Archive -LiteralPath $zip -DestinationPath $dir -Force
+
+      - name: Timeline replay generator
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File tools/check-gen-timeline-replays.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pwsh -NoProfile -File tools/gen-timeline-replays.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git --no-pager diff --exit-code -- crates/canopy/spec/Replay*.tla crates/canopy/spec/Replay*.cfg
+          if ($LASTEXITCODE -ne 0) { throw 'Generated timeline replay artifacts differ from the repository' }
+          $untracked = @(git ls-files --others --exclude-standard -- crates/canopy/spec/Replay*.tla crates/canopy/spec/Replay*.cfg)
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($untracked.Count -gt 0) { throw "Untracked generated timeline replay artifacts: $($untracked -join ', ')" }
+
+      - name: Trace corpus export failure preservation
+        shell: pwsh
+        run: pwsh -NoProfile -File tools/check-export-trace-corpus.ps1
+
+      - name: TLC profile summaries and resumable runs
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File tools/check-tlc-profile-summary.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pwsh -NoProfile -File tools/check-run-tlc-resumable.ps1
+
+      - name: Quotient theorem obligations (Apalache and TLC)
+        shell: pwsh
+        run: pwsh -NoProfile -File tools/check-quotient-obligations.ps1 -HeapGB 4
+
       - name: Probes, then the sweep
         shell: pwsh
         run: |
@@ -79,4 +122,6 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: tlc-output
-          path: .scratch/tlc/*.out
+          path: |
+            .scratch/tlc/*.out
+            .scratch/apalache/*.out

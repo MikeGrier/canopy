@@ -53,17 +53,6 @@ function Assert-MeasurementPassed([string]$originalOutcome, [string]$reducedOutc
     }
 }
 
-if ($SelfTest) {
-    Assert-MeasurementPassed 'PASS' 'PASS' 0 0 'self-test'
-    foreach ($case in @(@('Broken', 'Broken', 12, 12), @('PASS', 'PASS', 1, 0), @('PASS', 'PASS', 0, 1))) {
-        $refused = $false
-        try { Assert-MeasurementPassed $case[0] $case[1] $case[2] $case[3] 'self-test' } catch { $refused = $true }
-        if (-not $refused) { throw "Measurement incorrectly accepted $($case -join ',')" }
-    }
-    Write-Output 'measurement gate rejects equal violations and unsuccessful runner exits'
-    exit 0
-}
-
 function Write-RelationConfig([string]$source, [string]$destination, [bool]$reduced) {
     $text = [IO.File]::ReadAllText($source)
     $specification = [regex]::Matches($text, '(?m)^SPECIFICATION\s+(\w+)\s*$')
@@ -92,11 +81,37 @@ function Assert-MeasurementScenario([string]$path) {
     if ($text -notmatch '(?m)^\s*Procs\s*=\s*\{\s*1\s*,\s*2\s*\}') {
         throw "The reduction measurement must use two writers: $path"
     }
-    foreach ($budget in @('MaxTerminations', 'MaxCrashes', 'MaxDamages')) {
+    foreach ($budget in @('MaxTerminations', 'MaxCrashes', 'MaxDamages', 'MaxStorageFaults')) {
         if ($text -notmatch "(?m)^\s*$budget\s*=\s*0\s*$") {
             throw "The reduction measurement must spend no $budget budget: $path"
         }
     }
+    foreach ($setting in @('StorageFaultsBudgeted')) {
+        if ($text -notmatch "(?m)^\s*$setting\s*=\s*TRUE\s*$") {
+            throw "The reduction measurement must enable ${setting}: $path"
+        }
+    }
+    if ($text -notmatch '(?m)^\s*PublicationsFail\s*=\s*FALSE\s*$' -or
+        $text -notmatch '(?m)^\s*Control\s*=\s*"none"\s*$') {
+        throw "The reduction measurement must disable publication failures and double-fault controls: $path"
+    }
+}
+
+if ($SelfTest) {
+    Assert-MeasurementPassed 'PASS' 'PASS' 0 0 'self-test'
+    foreach ($case in @(@('Broken', 'Broken', 12, 12), @('PASS', 'PASS', 1, 0), @('PASS', 'PASS', 0, 1))) {
+        $refused = $false
+        try { Assert-MeasurementPassed $case[0] $case[1] $case[2] $case[3] 'self-test' } catch { $refused = $true }
+        if (-not $refused) { throw "Measurement incorrectly accepted $($case -join ',')" }
+    }
+    $faultFree = Join-Path $specDir 'SharedPublicationCheck-FaultFree-TwoWriters-Transactions.cfg'
+    Assert-MeasurementScenario $faultFree
+    $unbudgeted = Join-Path $specDir 'SharedPublicationCheck-HealthyTransactions.cfg'
+    $refused = $false
+    try { Assert-MeasurementScenario $unbudgeted } catch { $refused = $true }
+    if (-not $refused) { throw 'Measurement incorrectly accepted the unbudgeted HealthyTransactions scenario' }
+    Write-Output 'measurement gate rejects equal violations, unsuccessful exits and unbudgeted scenarios'
+    exit 0
 }
 
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
@@ -122,10 +137,10 @@ if ($List) {
 if ($MeasurementDepth -lt 0) { throw "-MeasurementDepth must be non-negative: $MeasurementDepth" }
 # Validate and generate both measurement inputs before starting the sweep. The current two-writer
 # scenario may itself name either relation; the generated files explicitly name each side.
-$measurementSource = Join-Path $specDir 'SharedPublicationCheck-HealthyTransactions.cfg'
+$measurementSource = Join-Path $specDir 'SharedPublicationCheck-FaultFree-TwoWriters-Transactions.cfg'
 Assert-MeasurementScenario $measurementSource
-$measurement = Join-Path $outDir 'Original-SharedPublicationCheck-HealthyTransactions.cfg'
-$reduced = Join-Path $outDir 'Reduced-SharedPublicationCheck-HealthyTransactions.cfg'
+$measurement = Join-Path $outDir 'Original-SharedPublicationCheck-FaultFree-TwoWriters-Transactions.cfg'
+$reduced = Join-Path $outDir 'Reduced-SharedPublicationCheck-FaultFree-TwoWriters-Transactions.cfg'
 Write-RelationConfig $measurementSource $measurement $false
 Write-ReducedConfig $measurementSource $reduced
 Assert-MeasurementScenario $measurement

@@ -70,6 +70,9 @@ and its state files under `.scratch/tlc/states`, suppresses TLC's generated trac
 spec so nothing is written beside the spec, and exits with TLC's code: `0` when every
 invariant and property holds, non-zero otherwise (`12` for a safety violation). A spec check
 is therefore a gate like `cargo test`.
+[tools/run-tlc-resumable.ps1](../../tools/run-tlc-resumable.ps1) isolates fresh runs under
+`.scratch/tlc/states/<config-name>/<run>`; TLC's `-cleanup` can therefore delete only that
+configuration's own state. Resume reads the exact checkpoint named in that run's log.
 `-Depth N` stops the breadth-first search at TLC's depth N -- behaviours of at most N states, the
 initial state counting as depth 1 -- and reports the distinct states within it. TLC's own `-depth`
 bounds only simulation, so the bound is a state constraint on `TLCGet("level")`, conjoined with the
@@ -104,7 +107,11 @@ and its settings -- to `.scratch/tlc/profile/<config>/stamp.json`.
 [tools/tlc-profile-summary.ps1](../../tools/tlc-profile-summary.ps1) extracts the stamp, one
 progress row per depth, the latest complete action-coverage report and the samples from a
 completed, stopped or still-running log; `-OutputPath tlc-results/profiles/<config>.md` writes the
-summary to be committed, and the samples stay under `.scratch/`.
+summary to be committed, and the samples stay under `.scratch/`. Completion duration is copied
+as TLC prints it, including multiword times. Run
+[tools/check-tlc-profile-summary.ps1](../../tools/check-tlc-profile-summary.ps1) for its parser
+regressions and [tools/check-run-tlc-resumable.ps1](../../tools/check-run-tlc-resumable.ps1) for
+checkpoint and sampling behavior.
 
 **Typecheck or bounded-model-check a spec** with
 [tools/run-apalache.ps1](../../tools/run-apalache.ps1):
@@ -126,9 +133,12 @@ The second-process publication reduction has two checked drivers:
 runs the decomposed Apalache obligation and its external-order and endpoint mutations, and
 [tools/check-second-process-reduction.ps1](../../tools/check-second-process-reduction.ps1)
 runs the reduced TLC relation against every selected `SharedPublicationCheck` configuration and
-measures the reduction on `HealthyTransactions`, generating explicit original and reduced inputs
-from the same two-writer scenario, which has no fault budget for it to wait out: at
-`-MeasurementDepth` (20 by default), or as closures with `-MeasurementDepth 0`.
+measures the reduction on `FaultFree-TwoWriters-Transactions`, generating explicit original and
+reduced inputs from the same two-writer scenario, which budgets storage faults at zero and disables
+publication failures, so it has no fault budget for it to wait out: at
+`-MeasurementDepth` (20 by default), or as closures with `-MeasurementDepth 0`. The exact
+reduction leaves observable storage-fault and double-fault scenarios unreduced, including after
+a budgeted fault has been spent; fault-free configurations retain the ordering reduction.
 
 The complete quotient theorem gate is
 [tools/check-quotient-obligations.ps1](../../tools/check-quotient-obligations.ps1). It checks
@@ -140,7 +150,10 @@ multi-day positive raw closures.
 The quotient induction gate uses
 [tools/check-quotient-inductive.ps1](../../tools/check-quotient-inductive.ps1). By default it
 checks initiation and arbitrary consecution in the maximum-dimension Apalache skeleton and
-requires its generation-leading control to fail. `-FullModel` additionally attempts the exact
+requires its generation-leading control to fail. The TLA+ sweep installs Apalache and runs the
+complete quotient obligations gate, which includes induction, renaming and irrelevance; the
+Apalache-only skeletons are excluded from TLC discovery because their unbounded arithmetic is not
+a TLC closure. `-FullModel` additionally attempts the exact
 90-variable publication predicates, and is intentionally opt-in because their inlining exceeds
 24 GB on the current host.
 
@@ -205,13 +218,14 @@ configuration is a new table entry.
 it was read from.
 
 **Traces are exported.** [tools/export-trace-corpus.ps1](../../tools/export-trace-corpus.ps1) writes
-the trace corpus the replay harness runs against the code, `crates/canopy/tests/traces/`, from
-TLC: every timeline's replay, random walks of the configurations
-[corpus.psd1](../../crates/canopy/spec/corpus.psd1) lists, and the counterexamples it names. Re-run it
-whenever a spec, a scenario table or the corpus table changes, and commit what it writes; run whole
-it deletes the corpus files nothing wrote, and `-Filter '<Spec>/<name>'` exports a part. A full run
-takes several minutes, so start it in a terminal of its own and run nothing else there until it
-ends.
+the trace corpus for the Rust replay harness, `crates/canopy/tests/traces/`, from TLC: every
+timeline's replay, random walks of the configurations [corpus.psd1](../../crates/canopy/spec/corpus.psd1)
+lists, and the counterexamples it names. The model-first branch contains the exporter and manifest,
+not the generated corpus or Rust harness; the implementation stream owns their delivery and replay.
+Re-run the exporter when the spec, scenario tables or corpus table change. A successful whole run
+removes stale outputs; a failed run preserves prior evidence. `-Filter '<Spec>/<name>'` exports a
+part. A full run takes several minutes, so start it in a terminal of its own and run nothing else
+there until it ends.
 
 [tools/check-run-tlc-all.ps1](../../tools/check-run-tlc-all.ps1) checks that the sweep can fail, and
 is run when the sweep tool changes. [tools/trace-summary.ps1](../../tools/trace-summary.ps1) prints a

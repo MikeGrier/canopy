@@ -19,7 +19,10 @@ foreach ($component in @('canopy', 'acadia')) {
         }
     } else {
         foreach ($spec in Get-ChildItem -LiteralPath $specDir -Filter '*.tla' | Sort-Object Name) {
-            if ($component -eq 'canopy' -and $spec.Name -eq 'SharedPublication.tla') { continue }
+            # SharedPublication is covered by its checked counterpart; quotient skeletons run in Apalache.
+            if ($component -eq 'canopy' -and $spec.Name -in @(
+                'SharedPublication.tla', 'QuotientInductive.tla', 'QuotientOverApproximation.tla',
+                'QuotientRenaming.tla', 'QuotientIrrelevance.tla')) { continue }
             if ((Test-Path -LiteralPath (Join-Path $specDir "$($spec.BaseName).cfg")) -or
                 @(Get-ChildItem -LiteralPath $specDir -Filter "$($spec.BaseName)-*.cfg").Count -gt 0) {
                 [IO.Path]::GetRelativePath($repoRoot, $spec.FullName).Replace('\', '/')

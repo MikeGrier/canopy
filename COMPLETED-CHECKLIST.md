@@ -223,3 +223,47 @@ formal model, queued as `FM-2.1`/`FM-2.2` in [crates/canopy/CHECKLIST.md](crates
 - [x] **RV8-5** (E5) -- `OsFs::read_at` refuses a directory before considering the range.
 - [x] **RV8-6** (E6) -- The duplicate-target commit-log test reaches the duplicate check, with a
   distinct-target control.
+
+## Moved 2026-12-19 -- Model review gate fixes
+
+### M3 -- Model review gate fixes
+
+- [x] <a id="model-replay-cleanup"></a><a id="model-1"></a>**MODEL-1** -- Remove replay configs when their timeline table is deleted and verify regeneration is repeatable.
+- [x] <a id="model-reattach-probe"></a><a id="model-2"></a>**MODEL-2** -- Keep the reattachment probe aligned with detached and halted eligibility and verify its intended mutation.
+- [x] <a id="model-inductive-gate"></a><a id="model-3"></a>**MODEL-3** -- Run quotient induction through its dedicated Apalache gate in CI, without silently skipping it in TLC discovery.
+
+## Moved 2026-12-19 -- Complete model gates
+
+### M3 -- Model gate fixes
+
+- [x] <a id="waiter-acquisition-projection"></a><a id="gate-1"></a>**GATE-1** -- Project bounded waiter acquisitions into BoundedLock and verify both refinement configurations.
+- [x] <a id="complete-quotient-ci"></a><a id="gate-2"></a>**GATE-2** -- Run all quotient theorem obligations in CI and validate the workflow gate.
+
+## Moved 2026-12-19 -- Model review follow-up
+
+### M3 -- Model review follow-up
+
+- [x] <a id="replay-artifacts-ci"></a><a id="follow-1"></a>**FOLLOW-1** -- Regenerate repository replay artifacts in CI and reject tracked or untracked differences.
+- [x] <a id="fault-witness-reduction"></a><a id="follow-2"></a>**FOLLOW-2** -- Keep exact reduction from hiding observable storage-fault and double-fault witnesses; validate all three regressions.
+
+## Moved 2026-12-19 -- Resumable TLC isolation
+
+### M3 -- Resumable TLC isolation
+
+- [x] <a id="resumable-state-isolation"></a><a id="tlc-state-1"></a>**TLC-STATE-1** -- Isolate fresh resumable runs by configuration and verify a second run cannot delete the first run's checkpoint.
+
+## Moved 2026-12-20 -- Trace evidence integrity
+
+### M3 -- Trace evidence integrity
+
+- [x] <a id="trace-export-preservation"></a><a id="trace-1"></a>**TRACE-1** -- Preserve prior corpus evidence on failed exports and qualify model-first conformance claims; queue the separate implementation delivery.
+- [x] <a id="trace-simulation-staging"></a><a id="trace-2"></a>**TRACE-2** -- Keep simulation action state separate from staged writes and verify a real simulation export.
+
+## Moved 2026-12-20 -- Model review corrections
+
+### M3 -- Model review corrections
+
+- [x] <a id="unbudgeted-reduction"></a><a id="fix-1"></a>**FIX-1** -- Keep unbudgeted storage-fault configurations unreduced and measure reduction on a fault-free two-writer scenario.
+- [x] <a id="swap-type-annotations"></a><a id="fix-2"></a>**FIX-2** -- Add staged-swap type information and pass Apalache typechecking.
+- [x] <a id="aborted-shards"></a><a id="fix-3"></a>**FIX-3** -- Remove the five aborted pair-gate shards from the model branch.
+- [x] <a id="audience-tags"></a><a id="fix-4"></a>**FIX-4** -- Tag the two checked properties and pass the audience-tag gate.

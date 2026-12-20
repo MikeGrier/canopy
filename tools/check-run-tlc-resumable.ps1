@@ -22,13 +22,22 @@ function Assert-True([bool]$Condition, [string]$Message) {
     if (-not $Condition) { throw "ASSERTION FAILED: $Message" }
 }
 
+function Get-RunLog([string]$path) {
+    if (-not (Test-Path -LiteralPath $path)) { return '' }
+    try {
+        $stream = [IO.FileStream]::new($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+        try { return ([IO.StreamReader]::new($stream)).ReadToEnd() } finally { $stream.Dispose() }
+    } catch { return '' }
+}
+
 # --- Part 1: Profile sampling wrapper (constraint-admitted, strictly one sample per distinct count) ---
 Write-Host '1. Testing profile sampling wrapper and manifest/stamp creation...'
 $profileOut = Join-Path $work 'profile-run'
 $spSpec = Join-Path $repoRoot 'crates\canopy\spec\SharedPublicationCheck.tla'
 $spCfg = Join-Path $repoRoot 'crates\canopy\spec\SharedPublicationCheck-FaultFree-OneClient-Transactions.cfg'
 
-& pwsh -NoProfile -File $runner -Spec $spSpec -Config $spCfg -Workers 4 -HeapGB 4 `
+# A single worker observes every exact sampling multiple; overlapping checkpoint runs below still use two.
+& pwsh -NoProfile -File $runner -Spec $spSpec -Config $spCfg -Workers 1 -HeapGB 4 `
     -Profile -ProfileInstruments sampling -ProfileEvery 100 -OutDir $profileOut -Jar $Jar *> $null
 Assert-True ($LASTEXITCODE -eq 0) "profiled run exited $LASTEXITCODE (expected 0)"
 
@@ -38,6 +47,7 @@ Assert-True (Test-Path -LiteralPath $manifestPath) "manifest missing at $manifes
 $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
 Assert-True ([bool]$manifest.profile) 'manifest.profile should be true'
 Assert-True ($manifest.profileEvery -eq 100) "manifest.profileEvery=$($manifest.profileEvery)"
+Assert-True ($manifest.stateRoot -eq (Join-Path $profileOut 'states/SharedPublicationCheck-FaultFree-OneClient-Transactions')) 'profile manifest has no isolated state root'
 Assert-True (Test-Path -LiteralPath $manifest.stampPath) "stamp missing at $($manifest.stampPath)"
 Assert-True ($manifest.version -eq 2 -and $manifest.effectiveInputs.spec -and $manifest.effectiveInputs.config) 'effective input hashes missing from profile manifest'
 Assert-True ($manifest.effectiveInputs.modules.PSObject.Properties.Name -contains 'Coordination.tla') 'copied dependency missing from effective module hashes'
@@ -50,7 +60,7 @@ foreach ($target in @(
     $saved = [IO.File]::ReadAllText($target.Path)
     try {
         [IO.File]::WriteAllText($target.Path, $saved + "`n\* edited`n", $utf8)
-        $refusal = @(& pwsh -NoProfile -File $runner -Spec $spSpec -Config $spCfg -Resume -Workers 4 -HeapGB 4 `
+        $refusal = @(& pwsh -NoProfile -File $runner -Spec $spSpec -Config $spCfg -Resume -Workers 1 -HeapGB 4 `
             -Profile -ProfileInstruments sampling -ProfileEvery 100 -OutDir $profileOut -Jar $Jar 2>&1)
         Assert-True ($LASTEXITCODE -eq 2) "modified effective input should fail with exit 2, got $LASTEXITCODE"
         Assert-True (($refusal -join "`n") -like "*$($target.Message)*") "effective input mismatch was not reported for $($target.Path)"
@@ -122,6 +132,8 @@ CHECK_DEADLOCK FALSE
 '@
 [IO.File]::WriteAllText($toyTla, ($tlaContent -replace "`r`n", "`n") + "`n", $utf8)
 [IO.File]::WriteAllText($toyCfg, ($cfgContent -replace "`r`n", "`n") + "`n", $utf8)
+$otherCfg = Join-Path $toyDir 'ResumableToyOther.cfg'
+[IO.File]::WriteAllText($otherCfg, ($cfgContent -replace 'Limit = 9', 'Limit = 5' -replace "`r`n", "`n") + "`n", $utf8)
 
 # Start run-tlc-resumable in the background with -CheckpointMinutes 1 and stop it as soon as
 # the first checkpoint completes (so we test a genuine TLC checkpoint and recovery).
@@ -136,27 +148,47 @@ $proc = Start-Process pwsh -ArgumentList @(
 $checkpointDone = $false
 $deadline = [DateTime]::UtcNow.AddSeconds(120)
 while ([DateTime]::UtcNow -lt $deadline) {
-    if (Test-Path -LiteralPath $toyLog) {
-        $text = ''
-        try {
-            $fs = [IO.FileStream]::new($toyLog, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
-            try { $text = ([IO.StreamReader]::new($fs)).ReadToEnd() } finally { $fs.Dispose() }
-        } catch {}
-        if ($text -match 'Checkpointing completed at ') {
-            $checkpointDone = $true
-            break
-        }
+    $text = Get-RunLog $toyLog
+    if ($text -match 'Checkpointing completed at ') {
+        $checkpointDone = $true
+        break
     }
     if ($proc.HasExited) { break }
     Start-Sleep -Milliseconds 500
 }
 
-if (-not $proc.HasExited) {
-    $proc.Kill($true)
-    $proc.WaitForExit()
-}
 Assert-True $checkpointDone 'TLC did not complete a checkpoint within 120s (try raising Limit)'
-Write-Host '   Captured completed checkpoint and stopped TLC.'
+Assert-True (-not $proc.HasExited) 'first configuration exited before the concurrent start'
+$firstLog = Get-RunLog $toyLog
+$firstCheckpoint = [regex]::Matches($firstLog, '(?m)^Checkpointing of run (.+)$') | Select-Object -Last 1
+$firstRunDir = $firstCheckpoint.Groups[1].Value.Trim()
+$firstManifest = Get-Content -LiteralPath (Join-Path $toyOut 'ResumableToy.manifest.json') -Raw | ConvertFrom-Json
+Assert-True ($firstManifest.stateRoot -eq (Join-Path $toyOut 'states/ResumableToy')) 'first manifest has no isolated state root'
+Assert-True ($firstRunDir.StartsWith($firstManifest.stateRoot)) "first checkpoint is outside its configuration root: $firstRunDir"
+
+$otherLog = Join-Path $toyOut 'ResumableToyOther.out'
+$other = Start-Process pwsh -ArgumentList @(
+    '-NoProfile', '-File', $runner,
+    '-Spec', $toyTla, '-Config', $otherCfg,
+    '-Workers', '2', '-HeapGB', '2', '-CheckpointMinutes', '1',
+    '-OutDir', $toyOut, '-Jar', $Jar
+) -NoNewWindow -PassThru
+try {
+    $otherStarted = $false
+    $deadline = [DateTime]::UtcNow.AddSeconds(120)
+    while ([DateTime]::UtcNow -lt $deadline) {
+        if ((Get-RunLog $otherLog) -match 'Finished computing initial states') { $otherStarted = $true; break }
+        if ($other.HasExited) { break }
+        Start-Sleep -Milliseconds 500
+    }
+    Assert-True $otherStarted 'second configuration did not start in the same output directory'
+    if (-not $proc.HasExited) { $proc.Kill($true); $proc.WaitForExit() }
+    Assert-True ((Test-Path -LiteralPath (Join-Path $firstRunDir 'queue.chkpt')) -and
+                 (Test-Path -LiteralPath (Join-Path $firstRunDir 'settings.chkpt'))) 'starting another configuration deleted the first checkpoint'
+    $otherManifest = Get-Content -LiteralPath (Join-Path $toyOut 'ResumableToyOther.manifest.json') -Raw | ConvertFrom-Json
+    Assert-True ($otherManifest.stateRoot -eq (Join-Path $toyOut 'states/ResumableToyOther') -and
+                 $otherManifest.stateRoot -ne $firstManifest.stateRoot) 'configurations share a cleanup root'
+    Write-Host '   PASS: concurrent configurations retain separate state roots and the first checkpoint.'
 
 # 2a. Interrupted checkpoint must be refused (exit 2).
 $savedLog = [IO.File]::ReadAllText($toyLog)
@@ -200,5 +232,15 @@ Assert-True ($finalLog -match 'Model checking completed\. No error has been foun
 $toyManifest = Get-Content -LiteralPath (Join-Path $toyOut 'ResumableToy.manifest.json') -Raw | ConvertFrom-Json
 Assert-True (@($toyManifest.resumes).Count -eq 1) "expected 1 resume entry, got $(@($toyManifest.resumes).Count)"
 Write-Host '   PASS: valid resume completed cleanly with provenance recorded.'
+
+    if (-not $other.HasExited) { $other.WaitForExit(300000) | Out-Null }
+    Assert-True $other.HasExited 'second configuration did not finish'
+    Assert-True ($other.ExitCode -eq 0) "second configuration exited $($other.ExitCode)"
+    Assert-True ((Get-RunLog $otherLog) -match 'Model checking completed\. No error has been found\.') 'second configuration did not complete cleanly'
+    Write-Host '   PASS: overlapping configuration completed cleanly in the same output directory.'
+} finally {
+    if (-not $proc.HasExited) { $proc.Kill($true); $proc.WaitForExit() }
+    if (-not $other.HasExited) { $other.Kill($true); $other.WaitForExit() }
+}
 
 Write-Host 'ALL RESUMABLE-RUNNER AND SAMPLING CHECKS PASSED.'

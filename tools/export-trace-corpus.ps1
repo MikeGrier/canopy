@@ -46,7 +46,8 @@
 # timeline's steps are named from its table. A simulation keeps the longest of Walks random walks
 # of TLC's simulation mode for each seed. TLC runs single-worker, so a run is reproducible, and
 # files are written with LF endings and only when their text changes, so re-exporting changes no
-# file when neither the specs nor the tables changed. With no -Filter, a corpus file nothing wrote is deleted.
+# file when neither the specs nor the tables changed. With no -Filter, a corpus file nothing wrote is
+# deleted only after every selected behaviour exports successfully.
 #
 # Requires a JDK (11+) on PATH and tla2tools.jar; see the "TLA+ / TLC" section of
 # .github/instructions/tla.instructions.md for the pinned versions.
@@ -54,15 +55,18 @@
 [CmdletBinding()]
 param(
     [string]$Filter = '*',
+    [string]$SpecDirectory = (Join-Path (Split-Path -Parent $PSScriptRoot) 'crates/canopy/spec'),
+    [string]$CorpusDirectory = (Join-Path (Split-Path -Parent $PSScriptRoot) 'crates/canopy/tests/traces'),
+    [string]$WorkDirectory = (Join-Path (Split-Path -Parent $PSScriptRoot) '.scratch/tlc/corpus'),
     [string]$Jar = (Join-Path $env:USERPROFILE '.tla\1.8.0\tla2tools.jar')
 )
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
-$specDir = Join-Path $repoRoot 'crates/canopy/spec'
+$specDir = $SpecDirectory
 $tableRoot = Join-Path $specDir 'timelines'
-$corpusDir = Join-Path $repoRoot 'crates/canopy/tests/traces'
-$workDir = Join-Path $repoRoot '.scratch/tlc/corpus'
+$corpusDir = $CorpusDirectory
+$workDir = $WorkDirectory
 
 if (-not (Test-Path -LiteralPath $Jar)) {
     Write-Error "tla2tools.jar not found at $Jar; see .github/instructions/tla.instructions.md"
@@ -83,14 +87,35 @@ function Test-Selected([string]$name) {
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 $written = 0
 $produced = @{}
+$pendingWrites = @{}
 function Write-Generated([string]$path, [string]$text) {
     $text = $text.Replace("`r`n", "`n")
-    $script:produced[[IO.Path]::GetFullPath($path)] = $true
+    $fullPath = [IO.Path]::GetFullPath($path)
+    $script:produced[$fullPath] = $true
     if ((Test-Path -LiteralPath $path) -and [IO.File]::ReadAllText($path).Replace("`r`n", "`n") -eq $text) { return }
-    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $path) | Out-Null
-    [IO.File]::WriteAllText($path, $text, $utf8)
-    $script:written++
-    "wrote $([IO.Path]::GetRelativePath($repoRoot, $path))"
+    $script:pendingWrites[$fullPath] = $text
+}
+
+function Publish-Generated {
+    $staged = @{}
+    try {
+        foreach ($path in $script:pendingWrites.Keys) {
+            $directory = Split-Path -Parent $path
+            New-Item -ItemType Directory -Force -Path $directory | Out-Null
+            $temporary = Join-Path $directory ('.' + [IO.Path]::GetFileName($path) + '.' + [guid]::NewGuid().ToString('N') + '.tmp')
+            $staged[$path] = $temporary
+            [IO.File]::WriteAllText($temporary, $script:pendingWrites[$path], $utf8)
+        }
+        foreach ($path in $staged.Keys) {
+            Move-Item -LiteralPath $staged[$path] -Destination $path -Force
+            $script:written++
+            "wrote $([IO.Path]::GetRelativePath($repoRoot, $path))"
+        }
+    } finally {
+        foreach ($temporary in $staged.Values) {
+            if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary -Force }
+        }
+    }
 }
 
 # JSON with object keys in ordinal order and no whitespace, so equal values have equal text.
@@ -397,24 +422,24 @@ foreach ($sim in @($corpus.Simulations)) {
 
         # TLC writes each state as a conjunction of x = value, a variable to a line; a state after the
         # first becomes an action by priming each variable, since TLC does not evaluate a primed
-        # conjunction of equalities as an assignment.
+        # conjunction of equalities as an assignment. TLC omits the conjunction marker for a single variable.
         $body = @()
         $steps = @()
-        $pending = $null
+        $pendingAction = $null
         $primed = $false
         foreach ($line in $best.Lines) {
             if ($line -match '^-+ MODULE ' -or $line -match '^=+\s*$') { continue }
             if ($line -match '^\\\* <(.+?) line (\d+), col \d+ to line \d+, col \d+ of module (\w+)>') {
-                $pending = [pscustomobject]@{ Action = $Matches[1]; At = "$($Matches[3]):$($Matches[2])" }
+                $pendingAction = [pscustomobject]@{ Action = $Matches[1]; At = "$($Matches[3]):$($Matches[2])" }
                 continue
             }
             if ($line -match '^STATE_(\d+) ==') {
                 $primed = [int]$Matches[1] -gt 1
                 if ($primed) {
-                    $steps += [pscustomobject]@{ Step = "#$($steps.Count + 1)"; Action = $pending.Action; At = $pending.At; Omitted = $false }
+                    $steps += [pscustomobject]@{ Step = "#$($steps.Count + 1)"; Action = $pendingAction.Action; At = $pendingAction.At; Omitted = $false }
                 }
             }
-            elseif ($primed -and $line -match '^(\s*/\\\s+\w+) = ') {
+            elseif ($primed -and $line -match '^(\s*(?:/\\\s*)?\w+) = ') {
                 $line = $Matches[1] + "' = " + $line.Substring($Matches[0].Length)
             }
             $body += $line
@@ -485,6 +510,12 @@ foreach ($cex in @($corpus.Counterexamples)) {
     Write-Corpus (Join-Path $corpusDir "$spec/$name.json") $header $trace.States $steps @()
 }
 
+if ($problems.Count -gt 0) {
+    foreach ($problem in $problems) { Write-Error $problem -ErrorAction Continue }
+    exit 1
+}
+
+Publish-Generated
 if ($patterns.Count -eq 1 -and $patterns[0] -eq '*' -and (Test-Path -LiteralPath $corpusDir)) {
     foreach ($file in @(Get-ChildItem -LiteralPath $corpusDir -Recurse -Filter '*.json')) {
         if (-not $produced.ContainsKey($file.FullName)) {
@@ -494,8 +525,4 @@ if ($patterns.Count -eq 1 -and $patterns[0] -eq '*' -and (Test-Path -LiteralPath
     }
 }
 
-if ($problems.Count -gt 0) {
-    foreach ($problem in $problems) { Write-Error $problem -ErrorAction Continue }
-    exit 1
-}
 "exported; $written file(s) changed"

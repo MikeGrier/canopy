@@ -218,12 +218,12 @@ function Write-Module {
             $rName = $raw -replace '^SplitAction', 'SplitReducedQuotientAction'
             $lines += ''
             $lines += "$rName =="
-            $lines += "    $qName /\ ~(SpHolderDocumentTransition /\ SpWaitingProcessCanStep /\ ~ObservableExternalWorkRemains) /\ ~NonCanonicalStageReplicaStep"
+            $lines += "    $qName /\ SpReductionAdmissible"
         }
         $lines += ''
         $lines += 'SplitReducedQuotientNext =='
         foreach ($name in $Names) { $lines += "    \/ $($name -replace '^SplitAction', 'SplitReducedQuotientAction')" }
-        $lines += '    \/ (SpDoubleFault /\ SpStepFrame /\ ~IsRecoveryRequest)'
+        $lines += '    \/ (SpDoubleFault /\ SpStepFrame /\ ~IsRecoveryRequest /\ SpReductionAdmissible)'
         $lines += '    \/ \E holder \in Procs : RecoveryRequest(holder)'
         $lines += 'SplitReducedQuotientSpec == SpInit /\ [][SplitReducedQuotientNext]_spvars'
     }

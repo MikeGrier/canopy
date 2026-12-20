@@ -2998,10 +2998,10 @@ is restored before the publication starts and the same failure leaves `B, A, A`.
 > below remains the historical record of the saved-run behavior, not the current completion
 > path. Its replay now ends where that unit exposes the unfinished durable work.
 
-Status: `[verified]`, the shortest trace of
-`SharedPublication-Control-RecoveryLeavesTheDocumentsRecordUnit.cfg`, in which recovery does no work
-on the documents. The pointer replicas of document 1 are written `[1, 2, 3]`, and all three hold
-version `0`.
+Status: `[verified]`, the shortest historical trace of the retired recovery control, in which
+recovery does no work on the documents. The control and its configuration are no longer generated
+or run; the current model selects units from durable state. The pointer replicas of document 1
+are written `[1, 2, 3]`, and all three hold version `0`.
 
 | Step | Actor | Event | Durable effect |
 |---|---|---|---|
@@ -5016,19 +5016,23 @@ tracked by the native-wait item[^g-2], with rationale in
 
 ## The trace corpus, 2026-11-15
 
-The behaviours the replay harness runs against the code are checked in under `tests/traces/<Spec>/`,
-one JSON file per behaviour, written from TLC by
-[export-trace-corpus.ps1](../../tools/export-trace-corpus.ps1)[^m11-1]. Rationale is in
+[export-trace-corpus.ps1](../../tools/export-trace-corpus.ps1) generates one JSON file per behaviour
+under `tests/traces/<Spec>/` from TLC[^m11-1]. The model-first branch contains the exporter and
+[corpus.psd1](spec/corpus.psd1), but not the generated corpus or Rust replay harness; it does not
+claim that model-to-code conformance is currently runnable here. The implementation stream owns
+bringing those artifacts forward and proving the replay. See the open
+[model-to-code conformance item](CHECKLIST.md#model-to-code-conformance) and the
+[scope correction](COMPLETED-CHECKLIST.md#model-first-conformance-scope). Rationale is in
 [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#trace-corpus).
 
 - **What it holds.** Every timeline's replay, so that the timelines in this file are replayed
   against the code as well as the model; random walks of the configurations of the protocol as
   built that [corpus.psd1](spec/corpus.psd1) lists, for breadth; and the error trace of each
   configuration that reproduces a named defect.
-- **It is generated, never edited.** A run writes a file only when its text changes and, run
-  whole, deletes what nothing wrote, so a diff in the corpus is a change in what the model allows
-  or in what the tables ask for. TLC runs single-worker, so every behaviour is reproduced from the
-  spec, its configuration and, for a walk, its seed.
+- **It is generated, never edited.** A run writes a file only when its text changes; a successful
+  whole run deletes what nothing produced. A failed run preserves prior evidence. A diff in the
+  corpus is a change in what the model allows or in what the tables ask for. TLC runs single-worker,
+  so every behaviour is reproduced from the spec, its configuration and, for a walk, its seed.
 - **The format is ours, not TLC's.** A file names its spec, the configuration it was read from and
   that configuration's constants, its origin, the step at which the code as built is expected to
   leave it (`departs`), the initial state, and each action: its step id, its TLA+ text, its
@@ -6205,11 +6209,21 @@ The directory debt is one unit because the durable record does not durably ident
 progress. Collection settles every ended transaction and resets the log before it releases the
 unit, so the next phase cannot repeatedly collect an ended transaction without a durable marker.
 A unit that leaves its phase's durable work in place is not progress: the next acquisition selects
-the same phase again. The `RecoveryLeavesTheDocumentsRecordUnit` control now witnesses that refusal
-and T27 ends at it rather than reaching a completion that stale saved progress used to permit.
-The old unit-control no-guard negative control is obsolete: stateless selection has no
-process-local unit-control state to disable. The writer-refusal witness remains, restated on the
-recoverer's `told` state between units rather than the old `idle` state after a remembered run.
+the same phase again. The historical recovery control that omitted this work was retired: it is
+not a current configuration or a current refusal witness. T27 ends at the unfinished durable work
+rather than reaching a completion that stale saved progress used to permit. The old unit-control
+no-guard negative control is also obsolete: stateless selection has no process-local unit-control
+state to disable. The current empty-root negative control is
+`SharedPublicationCheck-Control-RecoveryContinuesAfterEmpty.cfg`; the writer-refusal witness
+remains, restated on the recoverer's `told` state between units rather than the old `idle` state
+after a remembered run.
+
+The default hosted sweep runs the publication item and short milestone tiers. Closures that take
+hours or require large heaps stay in the evidence tier; checked runs remain selectable with
+`tools/run-tlc-all.ps1 -Spec crates/canopy/spec/SharedPublicationCheck.tla -Tier evidence -Filter
+'<configuration>'` on a machine sized for them. The raw publication family remains evidence.
+The short reader-beside-writer and one-document double-fault milestones still run by default.
+The 5-million-state reported-repair closure is evidence; the smaller scrub remains a milestone.
 
 ## <a id="an-io-error-inside-a-recovery-unit-ends-the-instance"></a>An I/O error inside a recovery unit ends the instance, 2026-12-08
 
@@ -6299,6 +6313,10 @@ failed reported repair (`ReportedRepairFails`). The budget is the publication co
 own failures and its configurations are unchanged, and the composition reaches the coordination
 failures only through its wrappers. A configuration that does not budget storage faults keeps
 today's behaviour and state count.
+
+A failed rollback collection detaches the halted instance and releases its attachment tiers;
+it cannot start or continue staging while halted, even if a staging replica was in flight.
+Reopening attaches as a new instance; it does not require recovery to restore the marker first.
 
 Three neighbouring things stay outside this budget, each with its own switch. A failure of the
 count's opening or closing publication stays under `PublicationsFail` (engineer's choice). A client

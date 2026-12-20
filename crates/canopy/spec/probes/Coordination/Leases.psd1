@@ -183,7 +183,7 @@ Leases(p) == (IF rphase[p] # "none" THEN 1 ELSE 0)
             Expect    = 'passes'
             Def       = 'BeginAttach'
             Old = @'
-    /\ pc[p] \in {"new", "detached"}
+    /\ pc[p] \in {"new", "detached", "halted"}
 '@
             New = @'
     /\ pc[p] = "new"

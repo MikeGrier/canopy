@@ -51,6 +51,24 @@
 '@
         }
         @{
+            Name     = 'rollback-collection-double-fault-keeps-attachment'
+            Base     = 'SharedPublication-DoubleFault-OneClient-SingleDocIngest'
+            Kind     = 'INVARIANTS'
+            Property = 'AttachmentMatchesTheProcess'
+            Def      = 'RbCollFails'
+            Old = '    /\ att'' = Set(att, holder, "off")'
+            New = '    /\ att'' = att'
+        }
+        @{
+            Name     = 'rollback-collection-double-fault-keeps-staging-enabled'
+            Base     = 'SharedPublication-DoubleFault-OneClient-SingleDocIngest'
+            Kind     = 'INVARIANTS'
+            Property = 'HaltedInstancesDoNotStage'
+            Def      = 'RbCollFails'
+            Old = '    /\ att'' = Set(att, holder, "off")'
+            New = '    /\ att'' = att'
+        }
+        @{
             Name     = 'double-fault-publication-transactional-gate-disabled'
             Base     = 'SharedPublication-Witness-DoubleFaultRecoveryCompletes'
             Kind     = 'PROPERTIES'

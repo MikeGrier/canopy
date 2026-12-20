@@ -3574,3 +3574,59 @@ Both one-client baselines and the narrow two-writer handover passed. Two-writer 
 at 10,095,900 distinct states (depth 165, 27m 35s); staged ingest passed at 85,963,004 distinct
 states (depth 154, 5h 36m for the resumed run). The first ingest attempt exhausted Z-drive space;
 its completed checkpoint was resumed on C. The generated configurations were verified to match.
+
+## <a id="model-first-conformance-scope"></a>Scope correction 2026-12-20 -- Model-first branch and conformance delivery
+
+The M11 completion entries describe historical exporter and Rust replay-harness work. They do not
+assert that those deliverables are present in the model-first branch `mikegrier/tla-model-first`.
+That branch contains the exporter and corpus manifest, not `tests/traces/` or
+`src/tests/conformance/`. The implementation branch `mikegrier/coord` contains the historical
+corpus and harness. The separate implementation stream must bring them forward and prove current
+model-to-code conformance; it is queued as [M21-1](CHECKLIST.md#model-to-code-conformance). This
+correction qualifies the historical claims without rewriting them.
+
+## Moved 2026-12-20 -- <a id="publication-review-fixes"></a>M20R -- Publication model and tooling review fixes
+
+Fixes from the 2026-12-20 review of the model-first branch. The decisions are recorded in
+[DESIGN-NOTES.md](DESIGN-NOTES.md#a-recovery-step-chooses-from-durable-state) (the retired control
+and the hosted tiers) and [DESIGN-NOTES.md](DESIGN-NOTES.md#storage-faults-are-budgeted) (a failed
+rollback collection detaches).
+
+### <a id="retire-obsolete-recovery-control"></a><a id="m20r-1"></a>M20R-1 -- The obsolete recovery-leaves-the-documents configurations are removed. *(completed 2026-12-20)*
+
+The raw and checked `Control-RecoveryLeavesTheDocumentsRecordUnit` configurations were no longer
+generated, named removed constants and a removed witness, and the checked one was milestone-tier,
+so the default sweep would have failed TLC with exit 151. Both are deleted, the spec header no
+longer lists the retired `PubControl` value, and T27 and the durable-step decision describe the
+control as retired. Regenerating both families recreates neither; the current empty-root control
+`Control-RecoveryContinuesAfterEmpty` comes out as required.
+
+### <a id="hosted-publication-sweep-tiers"></a><a id="m20r-2"></a>M20R-2 -- Publication closures beyond hosted capacity are evidence. *(completed 2026-12-20)*
+
+The generator tags 23 checked publication closures as `Tier: evidence`: the two- and three-writer
+transaction, ingest, termination, fault and crash closures, `HealthyTransactions`, the
+three-dimension baselines and `ReportedRepair` among them. Eleven short closures, `Scrub`
+included, stay milestone. The hosted sweep selects 109 checked publication configurations; the
+110 it selected before `ReportedRepair` moved all passed locally. The workflow header names the
+on-demand path.
+
+### <a id="rollback-collection-halt-detaches"></a><a id="m20r-3"></a>M20R-3 -- A failed rollback collection detaches its halted handle. *(completed 2026-12-20)*
+
+`RbCollFails` now turns the holder's attachment off, as the other halting failures do, so a halted
+instance can neither keep staging content nor jump from attached to waiting for the gate when it
+reopens. `AttachmentMatchesTheProcess` requires a halted process to be detached, and the new
+`HaltedInstancesDoNotStage` checks that staging is disabled; both are in the budgeted double-fault
+configurations. Two new mutants that restore the old frame are caught, all 13 publication probes
+are caught, and Apalache typechecks the chain.
+
+### <a id="deterministic-profile-sampling"></a><a id="m20r-4"></a>M20R-4 -- The resumable profile sampling check is deterministic. *(completed 2026-12-20)*
+
+The sampling part of `check-run-tlc-resumable.ps1` runs one worker, which observes every exact
+multiple of the sampling interval; it produced 14 samples. The overlapping-checkpoint part still
+runs two workers. The TLA+ sweep workflow now runs this check.
+
+### <a id="profile-finish-duration"></a><a id="m20r-5"></a>M20R-5 -- Profile summaries keep multiword completion durations. *(completed 2026-12-20)*
+
+`tlc-profile-summary.ps1` captures durations such as `01min 58s` and `06h 15min`. The new
+`check-tlc-profile-summary.ps1` covers seconds, minutes, hours, the latest of several completions
+and an incomplete log, and the workflow runs it. Committed summaries were not regenerated.

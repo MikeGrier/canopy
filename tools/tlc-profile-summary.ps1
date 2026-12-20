@@ -121,7 +121,7 @@ $final = if ($finalMatches.Count -gt 0) { $finalMatches[$finalMatches.Count - 1]
 $searchDepthMatches = [regex]::Matches($text, '(?m)^The depth of the complete state graph search is (?<depth>\d+)\.$')
 $searchDepth = if ($searchDepthMatches.Count -gt 0) { $searchDepthMatches[$searchDepthMatches.Count - 1] } else { [regex]::Match('', 'a^') }
 $started = [regex]::Match($text, '(?m)^Starting\.\.\. \((?<at>[^)]+)\)$')
-$finishedMatches = [regex]::Matches($text, '(?m)^Finished in (?<took>\S+) at \((?<at>[^)]+)\)$')
+$finishedMatches = [regex]::Matches($text, '(?m)^Finished in (?<took>.+?) at \((?<at>[^)]+)\)$')
 $finished = if ($finishedMatches.Count -gt 0) { $finishedMatches[$finishedMatches.Count - 1] } else { [regex]::Match('', 'a^') }
 $runLine = [regex]::Match($text, '(?m)^Running breadth-first search Model-Checking with (?<rest>.*)$')
 

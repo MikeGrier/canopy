@@ -42,10 +42,18 @@ SpHolderDocumentTransition ==
 SpWaitingProcessCanStep ==
     \E holder \in Procs : ENABLED SpWaitingProcessLocal(holder)
 
+\* An unbudgeted fault is unlimited, not disabled; faults can change recovery and later writes.
+ObservableStorageFaultWorkRemains ==
+    \/ ~StorageFaultsBudgeted \/ MaxStorageFaults > 0
+    \/ ~healthy
+    \/ Control \in {"double-faults", "double-fault-continues", "double-fault-transactional",
+                    "double-fault-journal", "double-fault-sweep"}
+
 \* External events observe the intermediate ordering, so a live fault budget keeps the
 \* original relation until those choices are spent.
 ObservableExternalWorkRemains ==
     terminations < MaxTerminations \/ crashes < MaxCrashes \/ damages < MaxDamages
+    \/ ObservableStorageFaultWorkRemains
 
 \* When no replica damage is budgeted, Blob replicas are symmetric: canonicalize
 \* StageCopy and StageTopUp to fill the lowest-indexed missing replica first.
@@ -62,11 +70,15 @@ NonCanonicalStageReplicaStep ==
 \* Canonicalize commute-safe orders: finish a waiting process's local input before the
 \* holder's next publication step, and fill symmetric staged replicas in index order.
 \* SpNext stays unchanged as the side-by-side oracle.
+SpReductionAdmissible ==
+    IF ObservableStorageFaultWorkRemains THEN TRUE
+    ELSE /\ ~(SpHolderDocumentTransition /\ SpWaitingProcessCanStep
+               /\ ~ObservableExternalWorkRemains)
+         /\ ~NonCanonicalStageReplicaStep
+
 SpReducedNext ==
     /\ SpNext
-    /\ ~(SpHolderDocumentTransition /\ SpWaitingProcessCanStep
-         /\ ~ObservableExternalWorkRemains)
-    /\ ~NonCanonicalStageReplicaStep
+    /\ SpReductionAdmissible
 
 SpReducedSpec == SpInit /\ [][SpReducedNext]_spvars
 
@@ -105,7 +117,7 @@ RankedVersions(versions) == {VersionRank(version) : version \in versions}
 BlobClass(versions) ==
     <<RankedVersions(versions \cap NamedVersions), versions \ NamedVersions # {}>>
 
-\* @type: (Seq({doc: Int, ver: Int, effect: Str, precondition: Str, expected: Int})) => (Int -> {doc: Int, ver: Int, effect: Str, precondition: Str, expected: Int});
+\* @type: (Seq({doc: Int, ver: Int, effect: Str, precondition: Str, expected: Int, fromStage: Bool})) => (Int -> {doc: Int, ver: Int, effect: Str, precondition: Str, expected: Int, fromStage: Bool});
 RankedSwaps(swaps) ==
     [index \in DOMAIN swaps |->
         [doc |-> swaps[index].doc,

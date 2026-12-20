@@ -60,7 +60,7 @@ Request(p, mode) ==
     /\ acquisition' = IF p \in Bounded THEN Set(acquisition, p, "pending") ELSE acquisition
     /\ UNCHANGED stray
 
-\* A bounded waiter may be granted by taking over a stray hold of its own mode.
+\* A bounded waiter may take over a stray hold; other waiting requests still need their own grant.
 Grant(p) ==
     /\ pc[p] = "waiting"
     /\ pc' = Set(pc, p, "held")
@@ -69,7 +69,11 @@ Grant(p) ==
           /\ stray = modes[p]
           /\ CompatibleBesideStray(modes[p])
           /\ stray' = None
-    /\ acquisition' = IF p \in Bounded THEN Set(acquisition, p, "spent") ELSE acquisition
+    /\ acquisition' = [q \in Procs |->
+          IF q = p /\ p \in Bounded THEN "spent"
+          ELSE IF stray # None /\ stray' = None /\ q \in Bounded
+                  /\ pc[q] = "waiting" /\ acquisition[q] = "spent"
+          THEN "pending" ELSE acquisition[q]]
     /\ UNCHANGED modes
 
 \* A call that will not wait is refused only by a hold its mode conflicts with.
@@ -134,6 +138,7 @@ TypeOK ==
 StrayHasARequest ==
     stray # None => \E p \in Bounded : acquisition[p] # "none"
 
+\* Audience: internal.
 StrayRequiresPendingAcquisition ==
     [][(stray = None /\ stray' # None) =>
         \E p \in Bounded : acquisition[p] = "pending"]_vars

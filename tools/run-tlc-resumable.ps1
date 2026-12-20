@@ -12,7 +12,7 @@
 # A fresh run writes:
 #   - TLC output to <OutDir>/<config-name>.out (default .scratch/tlc/<config-name>.out)
 #   - Recovery manifest to <OutDir>/<config-name>.manifest.json
-#   - State/checkpoint files under <OutDir>/states/<run>
+#   - State/checkpoint files under <OutDir>/states/<config-name>/<run>; each configuration owns its cleanup root
 #   - When -Profile is set, generated profile module + stamp.json under <OutDir>/profile/<config-name>/
 #
 # -Resume validates the recovery manifest against the current model, config, profile inputs,
@@ -88,6 +88,7 @@ $originalConfigPath = (Resolve-Path -LiteralPath $Config).Path
 $name = [IO.Path]::GetFileNameWithoutExtension($originalConfigPath)
 $outFile = Join-Path $outDirPath "$name.out"
 $manifestFile = Join-Path $outDirPath "$name.manifest.json"
+$stateRoot = Join-Path $outDirPath "states\$name"
 $utf8 = New-Object Text.UTF8Encoding($false)
 
 function Get-EffectiveInputs([string]$spec, [string]$config) {
@@ -336,6 +337,7 @@ if ($Resume) {
         effectiveSpecPath = $effectiveSpecPath
         effectiveConfigPath = $effectiveConfigPath
         effectiveInputs = (Get-EffectiveInputs $effectiveSpecPath $effectiveConfigPath)
+        stateRoot = $stateRoot
         stampPath = $stampPath
         outFile = $outFile
         startedAtUtc = [DateTimeOffset]::UtcNow.ToString('o')
@@ -346,7 +348,7 @@ if ($Resume) {
 
     Remove-Item -LiteralPath $outFile -ErrorAction SilentlyContinue
     $tlcArgs = @('-config', $effectiveConfigPath, '-workers', $Workers, '-checkpoint', $CheckpointMinutes,
-        '-cleanup', '-noGenerateSpecTE', '-metadir', (Join-Path $outDirPath 'states'))
+        '-cleanup', '-noGenerateSpecTE', '-metadir', $stateRoot)
     if ($effectiveProfile -and $effectiveInstruments -in @('all', 'coverage')) {
         $tlcArgs += @('-coverage', $effectiveCoverageMinutes)
     }
