@@ -14,6 +14,7 @@
 #   - Recovery manifest to <OutDir>/<config-name>.manifest.json
 #   - State/checkpoint files under <OutDir>/states/<config-name>/<run>; each configuration owns its cleanup root
 #   - When -Profile is set, generated profile module + stamp.json under <OutDir>/profile/<config-name>/
+#   - A fresh run without -Profile has a new identifier, so it cannot inherit the preceding stamp
 #
 # -Resume validates the recovery manifest against the current model, config, profile inputs,
 # TLC jar, JDK, and checkpoint settings, refusing with exit code 2 after any incompatible change
@@ -88,6 +89,7 @@ $originalSpecPath = (Resolve-Path -LiteralPath $Spec).Path
 $originalConfigPath = (Resolve-Path -LiteralPath $Config).Path
 $name = [IO.Path]::GetFileNameWithoutExtension($originalConfigPath)
 $outFile = Join-Path $outDirPath "$name.out"
+$defaultStampPath = Get-TlcProfileStampPath $outDirPath $name
 $manifestFile = Join-Path $outDirPath "$name.manifest.json"
 $stateRoot = Join-Path $outDirPath "states\$name"
 $utf8 = New-Object Text.UTF8Encoding($false)
@@ -308,7 +310,7 @@ if ($Resume) {
             Join-Path $profileRoot 'SharedPublicationCheckSplit.tla'
         }
         $effectiveConfigPath = Join-Path $profileRoot ([IO.Path]::GetFileName($originalConfigPath))
-        $stampPath = Join-Path $profileRoot 'stamp.json'
+        $stampPath = $defaultStampPath
         $stamp = [ordered]@{
             runId = $runId
             config = $configRel
@@ -329,8 +331,6 @@ if ($Resume) {
             startedAtUtc = [DateTimeOffset]::UtcNow.ToString('o')
             resumes = @()
         }
-        $stampJson = ($stamp | ConvertTo-Json -Depth 6) -replace "`r`n", "`n"
-        [IO.File]::WriteAllText($stampPath, "$stampJson`n", $utf8)
     }
 
     $manifest = [ordered]@{
@@ -360,6 +360,10 @@ if ($Resume) {
     $manifestJson = ($manifest | ConvertTo-Json -Depth 6) -replace "`r`n", "`n"
     [IO.File]::WriteAllText($manifestFile, "$manifestJson`n", $utf8)
 
+    if ($effectiveProfile) {
+        $stampJson = ($stamp | ConvertTo-Json -Depth 6) -replace "`r`n", "`n"
+        [IO.File]::WriteAllText($stampPath, "$stampJson`n", $utf8)
+    }
     Remove-Item -LiteralPath $outFile -ErrorAction SilentlyContinue
     Write-TlcRunMarker $outFile $runId $false
     $tlcArgs = @('-config', $effectiveConfigPath, '-workers', $Workers, '-checkpoint', $CheckpointMinutes,

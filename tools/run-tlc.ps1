@@ -121,6 +121,7 @@ $name = [System.IO.Path]::GetFileNameWithoutExtension($Config)
 $outFile = Join-Path $outDir "$name.out"
 $runId = [guid]::NewGuid().ToString()
 $stopped = $false
+$stampPath = Get-TlcProfileStampPath $outDir $name
 
 $specPath = (Resolve-Path -LiteralPath $Spec).Path
 $configPath = (Resolve-Path -LiteralPath $Config).Path
@@ -169,8 +170,6 @@ if ($Profile) {
         coverageMinutes = $CoverageMinutes
         startedAtUtc = [DateTimeOffset]::UtcNow.ToString('o')
     }
-    $stampJson = ($stamp | ConvertTo-Json) -replace "`r`n", "`n"
-    [IO.File]::WriteAllText((Join-Path $profileRoot 'stamp.json'), "$stampJson`n", (New-Object Text.UTF8Encoding($false)))
 }
 
 # TLC's own -depth bounds only simulation; a breadth-first run ignores it. The bound is therefore a
@@ -204,6 +203,11 @@ if ($Depth -gt 0 -and -not $Simulate) {
     $tlcLibrary = $specDir
     $specPath = Join-Path $depthRoot "$boundModule.tla"
     $configPath = $boundConfig
+}
+
+if ($Profile) {
+    $stampJson = ($stamp | ConvertTo-Json) -replace "`r`n", "`n"
+    [IO.File]::WriteAllText($stampPath, "$stampJson`n", (New-Object Text.UTF8Encoding($false)))
 }
 
 # The marker precedes TLC's output in both ordinary and timed runs, including when profiling is off.

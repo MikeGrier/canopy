@@ -2,7 +2,8 @@
 #
 # tools/check-run-tlc-resumable.ps1 -- verify run-tlc-resumable.ps1 (start, interrupted checkpoint,
 # incompatible-change rejection, successful resume) and the profile sampling wrapper (constraint-
-# admitted states only, strictly one sample per distinct count).
+# admitted states only, strictly one sample per distinct count). A fresh unprofiled run cannot
+# inherit the preceding stamp; a resume retains the log and its stamp.
 
 [CmdletBinding()]
 param(
@@ -13,6 +14,7 @@ $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $runner = Join-Path $PSScriptRoot 'run-tlc-resumable.ps1'
 $summarizer = Join-Path $PSScriptRoot 'tlc-profile-summary.ps1'
+. (Join-Path $PSScriptRoot 'lib/Tlc.ps1')
 $work = Join-Path $repoRoot '.scratch\tlc\check-resumable'
 if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $work | Out-Null
@@ -92,6 +94,21 @@ foreach ($b in $blocks) {
     Assert-True ([int]$Matches.writes -le 1 -and [int]$Matches.ord -le 1) "sample distinct=$d violated WritesBounded (writes=$($Matches.writes), ord=$($Matches.ord))"
 }
 Write-Host "   PASS: $($blocks.Count) unique constraint-admitted samples verified."
+
+$summary = [IO.File]::ReadAllText($summaryPath)
+Assert-True ($summary.Contains($manifest.modelFingerprint)) 'profile summary did not use its stamp'
+& pwsh -NoProfile -File $runner -Spec $spSpec -Config $spCfg -Workers 1 -HeapGB 4 `
+    -OutDir $profileOut -Jar $Jar *> $null
+Assert-True ($LASTEXITCODE -eq 0) "fresh unprofiled run exited $LASTEXITCODE (expected 0)"
+Assert-True (Test-Path -LiteralPath $manifest.stampPath) 'the preceding stamp was removed before its identity could be checked'
+$newId = Get-TlcLogRunId ([IO.File]::ReadAllText($outPath))
+Assert-True ($newId -and $newId -ne $manifest.runId) 'fresh unprofiled run reused the prior identity'
+& pwsh -NoProfile -File $summarizer -InputPath $outPath -OutputPath $summaryPath `
+    -SamplesPath $samplesPath *> $null
+Assert-True ($LASTEXITCODE -eq 0) "tlc-profile-summary exited $LASTEXITCODE"
+$summary = [IO.File]::ReadAllText($summaryPath)
+Assert-True ($summary.Contains('_ignored: the stamp has no matching run identifier in this log_') -and -not $summary.Contains('Model fingerprint:') -and -not $summary.Contains('JDK:')) 'fresh unprofiled run reported the old profile stamp'
+Write-Host '   PASS: fresh unprofiled replacement rejected the prior stamp.'
 
 # --- Part 2: Start, real checkpoint, stop, interrupted-checkpoint refusal, incompatible-change refusals, resume ---
 Write-Host '2. Testing real TLC checkpoint, interrupted-checkpoint refusal, manifest rejections, and resume...'

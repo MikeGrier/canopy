@@ -103,7 +103,9 @@ liveness. A time-limited run writes its output to the log only and prints the ta
 Breadth-first search finds shallow defects that simulation can miss for half an hour, and
 simulation reaches depths breadth-first never will, so a hunt runs both.
 
-`-Profile` runs a publication configuration through the generated action-split relation. It adds
+`-Profile` runs a publication configuration through the generated action-split relation. The
+runner passes the `SharedPublication.tla` beside the requested spec to the generator, so an
+alternate model directory supplies both the executed model and the fingerprint. It adds
 TLC coverage and an always-true sampled-view invariant; `-ProfileInstruments coverage|sampling|all`
 selects one instrument, `-CoverageMinutes N` sets the coverage interval, and `-ProfileEvery K`
 sets the sample interval. The splitter reads `SharedPublication.tla` beside the requested spec
@@ -113,10 +115,11 @@ stamp records the same identifier, model fingerprint, TLC and JDK, and settings 
 [tools/tlc-profile-summary.ps1](../../tools/tlc-profile-summary.ps1) extracts the stamp, one
 progress row per depth, the latest complete action-coverage report and the samples from a
 completed, stopped or still-running log; `-OutputPath tlc-results/profiles/<config>.md` writes the
-summary to be committed, and the samples stay under `.scratch/`. A stamp without the log's
-identifier is ignored and reported: a non-profile rerun cannot attribute an earlier run's
-provenance to its log. Older unmarked logs can still be summarized without a stamp. Completion
-duration is copied as TLC prints it, including multiword times. Run
+summary to be committed, and the samples stay under `.scratch/`. The adjacent stamp is preferred;
+pass `-StampPath` when copying a log elsewhere. A stamp without the log's identifier is ignored
+and reported: a non-profile rerun cannot attribute an earlier run's provenance to its log. Older
+unmarked logs can still be summarized without a stamp. Completion duration is copied as TLC prints
+it, including multiword times. Run
 [tools/check-tlc-profile-summary.ps1](../../tools/check-tlc-profile-summary.ps1) for its parser
 regressions, [tools/check-tlc-profile-inputs.ps1](../../tools/check-tlc-profile-inputs.ps1) for
 alternate model and stamp regressions, and

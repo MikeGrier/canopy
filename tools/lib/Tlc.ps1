@@ -35,6 +35,11 @@ function Get-TlcLogRunId([string]$text) {
     return $null
 }
 
+# The stamp is looked up beside its log; the run identifier still decides whether it belongs to it.
+function Get-TlcProfileStampPath([string]$outDir, [string]$name) {
+    return Join-Path $outDir "profile\$name\stamp.json"
+}
+
 # The outcome TLC's output records: PASS, the name of the first violated invariant or
 # property, DEADLOCK when it found a state with no successor, STOPPED when run-tlc.ps1 stopped it
 # at its time limit with none reported, NO-OUTPUT when TLC never wrote one, or OTHER for anything

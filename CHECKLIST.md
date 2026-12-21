@@ -27,3 +27,5 @@
   [concurrent_read.rs](crates/canopy/tests/concurrent_read.rs) (what a failed settle "used to"
   produce). A grep for *no longer*, *previously*, *used to*, *now* in comments finds
   candidates; most hits describe runtime state and stay.
+- [x] **TLC-1** -- Reject stale profile stamps when a fresh run replaces its log.
+- [x] **TLC-2** -- Profile and fingerprint the requested publication model in both TLC runners.

@@ -13,6 +13,7 @@
 # row per search depth and only the latest complete coverage report, so a multi-day log
 # summarizes to a file of bounded size. The samples go to a separate file that stays under
 # .scratch/. A stamp without the log's run identifier is ignored, not attributed to that log.
+# The adjacent stamp is preferred; use -StampPath when summarizing a log copied elsewhere.
 
 [CmdletBinding()]
 param(
@@ -38,9 +39,9 @@ New-Item -ItemType Directory -Force -Path $profileDir | Out-Null
 if (-not $OutputPath) { $OutputPath = Join-Path $profileDir "$name-summary.md" }
 if (-not $SamplesPath) { $SamplesPath = Join-Path $profileDir "$name-samples.txt" }
 if (-not $StampPath) {
-    $adjacentStamp = Join-Path (Split-Path -Parent $inputFull) "profile\$name\stamp.json"
+    $adjacentStamp = Get-TlcProfileStampPath (Split-Path -Parent $inputFull) $name
     $StampPath = if (Test-Path -LiteralPath $adjacentStamp) { $adjacentStamp }
-                 else { Join-Path $repoRoot ".scratch\tlc\profile\$name\stamp.json" }
+                 else { Get-TlcProfileStampPath (Join-Path $repoRoot '.scratch\tlc') $name }
 }
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent ([IO.Path]::GetFullPath($OutputPath))) | Out-Null
 
