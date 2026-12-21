@@ -1,6 +1,6 @@
 // Copyright (c) Michael Grier.
 
-//! Deterministic fault injection over any [`Vfs`] (VFS-4, D55/D56).
+//! Deterministic fault injection over any [`Vfs`] (D55, D56).
 //!
 //! [`FaultyFs`] wraps another [`Vfs`] (in practice the in-memory mock
 //! [`MemFs`](crate::mem::MemFs)) and makes chosen operations on chosen paths
@@ -27,12 +27,14 @@
 //!   **rename** failure on the respective rule. A `Fail` on a mutating operation
 //!   performs nothing, so nothing is persisted (a failed `fsync` therefore does
 //!   not advance durability).
-//! - [`Fault::ShortWrite`] -- on a `Write`/`Append`, persist only a prefix of
+//! - [`Fault::ShortWrite`] -- on a `Write`/`Append`/`CopyFile`, persist only a prefix of
 //!   the bytes and then return `WriteZero`, modeling a torn write that leaves the
 //!   file partially updated.
 //! - [`Fault::Corrupt`] -- on a `Read`, return the real bytes with a
 //!   [`Corruption`] applied (a flipped byte, a truncation, or a full
-//!   replacement), modeling silent data corruption that a hard error would not.
+//!   replacement), modeling silent data corruption that a hard error would not;
+//!   on a `CopyFile`, write the source's bytes with it applied and report success,
+//!   modeling a copy that went wrong without saying so.
 //! - [`Fault::Observe`] -- leave the operation alone and instead record it into
 //!   a [`FaultLog`] and/or run an action while it is in flight (D107). This is
 //!   the one effect that is not a failure.
@@ -57,7 +59,6 @@
 //! that moment. The gate composes with [`When`] rather than replacing it, so
 //! "open the gate, then fail exactly once" is a gate plus [`When::Once`].
 
-use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -65,11 +66,16 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::{
     DirEntry, LockMode, LockSpan, Metadata, Vfs, VfsError, VfsErrorKind, VfsLock, VfsResult,
+    validate_path_components,
 };
+
+#[cfg(test)]
+mod tests;
 
 /// Which [`Vfs`] operation a [`FaultPolicy`] rule intercepts.
 ///
-/// A [`FaultOp::Rename`] rule matches on the operation's **source** path.
+/// A [`FaultOp::Rename`] rule matches on the operation's **source** path, and a
+/// [`FaultOp::CopyFile`] rule on its **destination**, the file the copy writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FaultOp {
     Read,
@@ -79,6 +85,7 @@ pub enum FaultOp {
     Truncate,
     Fsync,
     Rename,
+    CopyFile,
     RemoveFile,
     CreateDir,
     CreateDirAll,
@@ -89,8 +96,41 @@ pub enum FaultOp {
     LockExclusive,
     TryLock,
     Lock,
+    LockUntil,
     PublishNew,
     OpenOutput,
+    /// [`Vfs::boot_identity`], which names no path; a rule for it is matched against the empty
+    /// path.
+    BootIdentity,
+}
+
+impl FaultOp {
+    fn as_str(self) -> &'static str {
+        match self {
+            FaultOp::Read => "read",
+            FaultOp::ReadAt => "read_at",
+            FaultOp::Write => "write",
+            FaultOp::Append => "append",
+            FaultOp::Truncate => "truncate",
+            FaultOp::Fsync => "fsync",
+            FaultOp::Rename => "rename",
+            FaultOp::CopyFile => "copy_file",
+            FaultOp::RemoveFile => "remove_file",
+            FaultOp::CreateDir => "create_dir",
+            FaultOp::CreateDirAll => "create_dir_all",
+            FaultOp::RemoveDir => "remove_dir",
+            FaultOp::RemoveDirAll => "remove_dir_all",
+            FaultOp::ReadDir => "read_dir",
+            FaultOp::Metadata => "metadata",
+            FaultOp::LockExclusive => "lock_exclusive",
+            FaultOp::TryLock => "try_lock",
+            FaultOp::Lock => "lock",
+            FaultOp::LockUntil => "lock_until",
+            FaultOp::PublishNew => "publish_new",
+            FaultOp::OpenOutput => "open_output",
+            FaultOp::BootIdentity => "boot_identity",
+        }
+    }
 }
 
 /// A caller-supplied path test, for what [`PathMatcher`]'s vocabulary does not
@@ -116,18 +156,18 @@ pub type PathPredicate = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
 pub enum PathMatcher {
     /// Matches one path exactly (the default, and what [`FaultPolicy::inject`]
     /// builds).
-    Exact(Vec<OsString>),
-    /// Matches any path whose **final component** is this name, whatever
+    Exact(Option<Vec<String>>),
+    /// Matches any path whose **final component** is this UTF-8 name, whatever
     /// directory it sits in.
-    FileName(OsString),
-    /// Matches any path whose **final component starts with** this string, which
+    FileName(String),
+    /// Matches any path whose **final component starts with** this UTF-8 string, which
     /// is how a rule names a file written under a generated suffix -- a staging
     /// temp, a nonce, a rotation counter.
-    FileNamePrefix(OsString),
-    /// Matches any path that **contains** this component anywhere, which is how
+    FileNamePrefix(String),
+    /// Matches any path that **contains** this UTF-8 component anywhere, which is how
     /// a rule names everything under a directory whose full path it does not
     /// know.
-    HasComponent(OsString),
+    HasComponent(String),
     /// Matches whatever the caller's test accepts.
     Predicate(PathPredicate),
 }
@@ -141,20 +181,20 @@ impl PathMatcher {
 
     /// Matches any path whose final component is `name`.
     #[must_use]
-    pub fn file_name(name: impl AsRef<OsStr>) -> Self {
-        PathMatcher::FileName(name.as_ref().to_os_string())
+    pub fn file_name(name: impl Into<String>) -> Self {
+        PathMatcher::FileName(name.into())
     }
 
     /// Matches any path whose final component starts with `prefix`.
     #[must_use]
-    pub fn file_name_prefix(prefix: impl AsRef<OsStr>) -> Self {
-        PathMatcher::FileNamePrefix(prefix.as_ref().to_os_string())
+    pub fn file_name_prefix(prefix: impl Into<String>) -> Self {
+        PathMatcher::FileNamePrefix(prefix.into())
     }
 
     /// Matches any path containing the component `name`.
     #[must_use]
-    pub fn has_component(name: impl AsRef<OsStr>) -> Self {
-        PathMatcher::HasComponent(name.as_ref().to_os_string())
+    pub fn has_component(name: impl Into<String>) -> Self {
+        PathMatcher::HasComponent(name.into())
     }
 
     /// Matches any path `test` accepts, for what the variants above cannot say.
@@ -167,13 +207,18 @@ impl PathMatcher {
     #[must_use]
     pub fn matches(&self, path: &Path) -> bool {
         match self {
-            PathMatcher::Exact(parts) => normalize(path) == *parts,
-            PathMatcher::FileName(name) => normalize(path).last() == Some(name),
-            PathMatcher::FileNamePrefix(prefix) => normalize(path).last().is_some_and(|name| {
-                name.as_encoded_bytes()
-                    .starts_with(prefix.as_encoded_bytes())
-            }),
-            PathMatcher::HasComponent(name) => normalize(path).iter().any(|part| part == name),
+            PathMatcher::Exact(Some(parts)) => normalize(path).as_ref() == Some(parts),
+            PathMatcher::Exact(None) => false,
+            PathMatcher::FileName(name) => {
+                normalize(path).as_ref().and_then(|parts| parts.last()) == Some(name)
+            }
+            PathMatcher::FileNamePrefix(prefix) => normalize(path)
+                .as_ref()
+                .and_then(|parts| parts.last())
+                .is_some_and(|name| name.starts_with(prefix)),
+            PathMatcher::HasComponent(name) => normalize(path)
+                .as_ref()
+                .is_some_and(|parts| parts.iter().any(|part| part == name)),
             PathMatcher::Predicate(test) => test(path),
         }
     }
@@ -406,13 +451,14 @@ pub enum Fault {
     /// Return this error instead of performing the operation; nothing is
     /// persisted.
     Fail(VfsErrorKind),
-    /// On a write/append, persist only the first `persist` bytes and then return
+    /// On a write/append/copy, persist only the first `persist` bytes and then return
     /// `WriteZero` (a torn write).
     ShortWrite {
         /// How many leading bytes to actually persist.
         persist: usize,
     },
-    /// On a read, apply this [`Corruption`] to the returned bytes.
+    /// On a read, apply this [`Corruption`] to the returned bytes; on a copy, to
+    /// the bytes written, with the copy reported successful.
     Corrupt(Corruption),
     /// Leave the operation alone and instead observe it: record it, run an
     /// action while it is in flight, or both.
@@ -481,7 +527,6 @@ struct Rule {
     gate: Option<FaultGate>,
     when: When,
     fault: Fault,
-    matched: u32,
 }
 
 impl Rule {
@@ -569,7 +614,6 @@ impl FaultPolicy {
             gate,
             when,
             fault,
-            matched: 0,
         });
         self
     }
@@ -584,15 +628,22 @@ impl FaultPolicy {
 #[derive(Debug)]
 pub struct FaultyFs<V> {
     inner: V,
-    rules: Mutex<Vec<Rule>>,
+    rules: Vec<Rule>,
+    /// How many calls each rule has applied to, by its index in `rules`.
+    matched: Arc<Mutex<Vec<u32>>>,
+    #[cfg(test)]
+    panic_on_drop: AtomicBool,
 }
 
-impl<V> FaultyFs<V> {
+impl<V: Vfs> FaultyFs<V> {
     /// Wraps `inner`, injecting the faults in `policy`.
     pub fn new(inner: V, policy: FaultPolicy) -> Self {
         Self {
             inner,
-            rules: Mutex::new(policy.rules),
+            matched: Arc::new(Mutex::new(vec![0; policy.rules.len()])),
+            rules: policy.rules,
+            #[cfg(test)]
+            panic_on_drop: AtomicBool::new(false),
         }
     }
 
@@ -601,10 +652,15 @@ impl<V> FaultyFs<V> {
         &self.inner
     }
 
-    /// Locks the rule state, recovering the guard on poison (D56: poisoning is
+    #[cfg(test)]
+    pub(crate) fn panic_when_dropped(&self) {
+        self.panic_on_drop.store(true, Ordering::Release);
+    }
+
+    /// Locks the rules' call counts, recovering the guard on poison (D56: poisoning is
     /// not a fault to propagate).
-    fn rule_state(&self) -> MutexGuard<'_, Vec<Rule>> {
-        self.rules.lock().unwrap_or_else(PoisonError::into_inner)
+    fn matched(&self) -> MutexGuard<'_, Vec<u32>> {
+        self.matched.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Returns the [`Fault`] to apply to this call, if the first rule applying
@@ -614,28 +670,56 @@ impl<V> FaultyFs<V> {
     /// observation and reports no fault, so the operation proceeds unchanged.
     /// The rule state is **unlocked** before the observation runs, so an action
     /// that re-enters this same decorator does not deadlock.
-    fn check(&self, op: FaultOp, path: &Path) -> Option<Fault> {
-        match self.select(op, path) {
+    fn check(&self, op: FaultOp, path: &Path) -> VfsResult<Option<&Fault>> {
+        self.inner.check_process(op.as_str(), path)?;
+        let selected = self.select(op, path);
+        let mut fire = false;
+        self.inner.commit_process(op.as_str(), path, &mut || {
+            if let Some((index, rule)) = selected {
+                let mut matched = self.matched();
+                fire = should_fire(rule.when, matched[index]);
+                matched[index] = matched[index].saturating_add(1);
+            }
+        })?;
+        let fault = selected.and_then(|(_, rule)| fire.then_some(&rule.fault));
+        Ok(match fault {
             Some(Fault::Observe(observation)) => {
                 observation.observe(op, path);
                 None
             }
             other => other,
-        }
+        })
     }
 
-    /// Picks the fault the policy scripts for this call, holding the rule state
-    /// only for as long as the decision takes.
-    fn select(&self, op: FaultOp, path: &Path) -> Option<Fault> {
-        let mut rules = self.rule_state();
-        for rule in rules.iter_mut() {
-            if rule.applies(op, path) {
-                let fire = should_fire(rule.when, rule.matched);
-                rule.matched = rule.matched.saturating_add(1);
-                return if fire { Some(rule.fault.clone()) } else { None };
-            }
+    /// Picks the rule this policy scripts for this call. Matchers run with nothing locked, since a
+    /// predicate may use this decorator; the caller checks liveness again before consuming it.
+    fn select(&self, op: FaultOp, path: &Path) -> Option<(usize, &Rule)> {
+        let index = self.rules.iter().position(|rule| rule.applies(op, path))?;
+        Some((index, &self.rules[index]))
+    }
+}
+
+impl FaultyFs<crate::MemFs> {
+    /// Restarts the wrapped in-memory filesystem while retaining this decorator's rules and
+    /// deterministic call counts. The returned decorator is the successor process view.
+    #[must_use]
+    pub fn simulate_restart(&self) -> Self {
+        Self {
+            inner: self.inner.simulate_restart(),
+            rules: self.rules.clone(),
+            matched: Arc::clone(&self.matched),
+            #[cfg(test)]
+            panic_on_drop: AtomicBool::new(self.panic_on_drop.load(Ordering::Acquire)),
         }
-        None
+    }
+}
+
+#[cfg(test)]
+impl<V> Drop for FaultyFs<V> {
+    fn drop(&mut self) {
+        if self.panic_on_drop.load(Ordering::Acquire) {
+            panic!("FaultyFs destructor stopped");
+        }
     }
 }
 
@@ -646,13 +730,14 @@ fn should_fire(when: When, matched: u32) -> bool {
         When::Always => true,
         When::Once => matched == 0,
         When::Times(n) => matched < n,
-        When::OnCall(k) => matched.saturating_add(1) == k,
+        // The count saturates, so a call past the last countable one is no call `k` names.
+        When::OnCall(k) => matched.checked_add(1) == Some(k),
     }
 }
 
 /// Normalizes a path to its named components under the single implicit root,
 /// matching how paths are compared against rule targets.
-fn normalize(path: &Path) -> Vec<OsString> {
+fn normalize(path: &Path) -> Option<Vec<String>> {
     let mut parts = Vec::new();
     for comp in path.components() {
         match comp {
@@ -660,10 +745,10 @@ fn normalize(path: &Path) -> Vec<OsString> {
             Component::ParentDir => {
                 parts.pop();
             }
-            Component::Normal(s) => parts.push(s.to_os_string()),
+            Component::Normal(name) => parts.push(name.to_str()?.to_owned()),
         }
     }
-    parts
+    Some(parts)
 }
 
 /// Builds the [`VfsError`] returned for an injected failure.
@@ -686,32 +771,49 @@ fn apply_corruption(mut bytes: Vec<u8>, corruption: &Corruption) -> Vec<u8> {
 }
 
 impl<V: Vfs> Vfs for FaultyFs<V> {
+    fn check_process(&self, op: &'static str, path: &Path) -> VfsResult<()> {
+        self.inner.check_process(op, path)
+    }
+
+    fn commit_process(
+        &self,
+        op: &'static str,
+        path: &Path,
+        commit: &mut dyn FnMut(),
+    ) -> VfsResult<()> {
+        self.inner.commit_process(op, path, commit)
+    }
+
     fn read(&self, path: &Path) -> VfsResult<Vec<u8>> {
-        match self.check(FaultOp::Read, path) {
-            Some(Fault::Fail(kind)) => Err(fault_err(kind, "read", path)),
+        match self.check(FaultOp::Read, path)? {
+            Some(Fault::Fail(kind)) => Err(fault_err(*kind, "read", path)),
             Some(Fault::Corrupt(corruption)) => {
-                Ok(apply_corruption(self.inner.read(path)?, &corruption))
+                Ok(apply_corruption(self.inner.read(path)?, corruption))
             }
             _ => self.inner.read(path),
         }
     }
 
     fn read_at(&self, path: &Path, offset: u64, len: usize) -> VfsResult<Vec<u8>> {
-        match self.check(FaultOp::ReadAt, path) {
-            Some(Fault::Fail(kind)) => Err(fault_err(kind, "read_at", path)),
-            Some(Fault::Corrupt(corruption)) => Ok(apply_corruption(
-                self.inner.read_at(path, offset, len)?,
-                &corruption,
-            )),
+        match self.check(FaultOp::ReadAt, path)? {
+            Some(Fault::Fail(kind)) => Err(fault_err(*kind, "read_at", path)),
+            Some(Fault::Corrupt(Corruption::Replace(replacement))) => {
+                let read = self.inner.read_at(path, offset, len)?;
+                Ok(replacement[..replacement.len().min(read.len())].to_vec())
+            }
+            Some(Fault::Corrupt(corruption)) => {
+                let read = self.inner.read_at(path, offset, len)?;
+                Ok(apply_corruption(read, corruption))
+            }
             _ => self.inner.read_at(path, offset, len),
         }
     }
 
     fn write(&self, path: &Path, contents: &[u8]) -> VfsResult<()> {
-        match self.check(FaultOp::Write, path) {
-            Some(Fault::Fail(kind)) => Err(fault_err(kind, "write", path)),
+        match self.check(FaultOp::Write, path)? {
+            Some(Fault::Fail(kind)) => Err(fault_err(*kind, "write", path)),
             Some(Fault::ShortWrite { persist }) => {
-                let n = persist.min(contents.len());
+                let n = (*persist).min(contents.len());
                 self.inner.write(path, &contents[..n])?;
                 Err(fault_err(VfsErrorKind::WriteZero, "write", path))
             }
@@ -720,10 +822,10 @@ impl<V: Vfs> Vfs for FaultyFs<V> {
     }
 
     fn append(&self, path: &Path, contents: &[u8]) -> VfsResult<()> {
-        match self.check(FaultOp::Append, path) {
-            Some(Fault::Fail(kind)) => Err(fault_err(kind, "append", path)),
+        match self.check(FaultOp::Append, path)? {
+            Some(Fault::Fail(kind)) => Err(fault_err(*kind, "append", path)),
             Some(Fault::ShortWrite { persist }) => {
-                let n = persist.min(contents.len());
+                let n = (*persist).min(contents.len());
                 self.inner.append(path, &contents[..n])?;
                 Err(fault_err(VfsErrorKind::WriteZero, "append", path))
             }
@@ -732,71 +834,97 @@ impl<V: Vfs> Vfs for FaultyFs<V> {
     }
 
     fn truncate(&self, path: &Path, len: u64) -> VfsResult<()> {
-        match self.check(FaultOp::Truncate, path) {
-            Some(Fault::Fail(kind)) => Err(fault_err(kind, "truncate", path)),
+        match self.check(FaultOp::Truncate, path)? {
+            Some(Fault::Fail(kind)) => Err(fault_err(*kind, "truncate", path)),
             _ => self.inner.truncate(path, len),
         }
     }
 
     fn fsync(&self, path: &Path) -> VfsResult<()> {
-        match self.check(FaultOp::Fsync, path) {
-            Some(Fault::Fail(kind)) => Err(fault_err(kind, "fsync", path)),
+        match self.check(FaultOp::Fsync, path)? {
+            Some(Fault::Fail(kind)) => Err(fault_err(*kind, "fsync", path)),
             _ => self.inner.fsync(path),
         }
     }
 
     fn rename(&self, from: &Path, to: &Path) -> VfsResult<()> {
-        match self.check(FaultOp::Rename, from) {
-            Some(Fault::Fail(kind)) => Err(fault_err(kind, "rename", from)),
+        validate_path_components(from, "rename")?;
+        validate_path_components(to, "rename")?;
+        match self.check(FaultOp::Rename, from)? {
+            Some(Fault::Fail(kind)) => Err(fault_err(*kind, "rename", from)),
             _ => self.inner.rename(from, to),
         }
     }
 
+    // Forwarded explicitly for the same reason as `lock_exclusive`: the default would turn the
+    // wrapped backend's offloaded copy into a chunked one. A fault that writes reads the whole
+    // source, which a test's in-memory files afford.
+    fn copy_file(&self, from: &Path, to: &Path) -> VfsResult<u64> {
+        validate_path_components(from, "copy_file")?;
+        validate_path_components(to, "copy_file")?;
+        match self.check(FaultOp::CopyFile, to)? {
+            Some(Fault::Fail(kind)) => Err(fault_err(*kind, "copy_file", to)),
+            Some(Fault::ShortWrite { persist }) => {
+                let bytes = self.inner.read(from)?;
+                let n = (*persist).min(bytes.len());
+                self.inner.write(to, &bytes[..n])?;
+                Err(fault_err(VfsErrorKind::WriteZero, "copy_file", to))
+            }
+            Some(Fault::Corrupt(corruption)) => {
+                let bytes = self.inner.read(from)?;
+                let copied = bytes.len() as u64;
+                self.inner.write(to, &apply_corruption(bytes, corruption))?;
+                Ok(copied)
+            }
+            _ => self.inner.copy_file(from, to),
+        }
+    }
+
     fn remove_file(&self, path: &Path) -> VfsResult<()> {
-        match self.check(FaultOp::RemoveFile, path) {
-            Some(Fault::Fail(kind)) => Err(fault_err(kind, "remove_file", path)),
+        match self.check(FaultOp::RemoveFile, path)? {
+            Some(Fault::Fail(kind)) => Err(fault_err(*kind, "remove_file", path)),
             _ => self.inner.remove_file(path),
         }
     }
 
     fn create_dir(&self, path: &Path) -> VfsResult<()> {
-        match self.check(FaultOp::CreateDir, path) {
-            Some(Fault::Fail(kind)) => Err(fault_err(kind, "create_dir", path)),
+        match self.check(FaultOp::CreateDir, path)? {
+            Some(Fault::Fail(kind)) => Err(fault_err(*kind, "create_dir", path)),
             _ => self.inner.create_dir(path),
         }
     }
 
     fn create_dir_all(&self, path: &Path) -> VfsResult<()> {
-        match self.check(FaultOp::CreateDirAll, path) {
-            Some(Fault::Fail(kind)) => Err(fault_err(kind, "create_dir_all", path)),
+        match self.check(FaultOp::CreateDirAll, path)? {
+            Some(Fault::Fail(kind)) => Err(fault_err(*kind, "create_dir_all", path)),
             _ => self.inner.create_dir_all(path),
         }
     }
 
     fn remove_dir(&self, path: &Path) -> VfsResult<()> {
-        match self.check(FaultOp::RemoveDir, path) {
-            Some(Fault::Fail(kind)) => Err(fault_err(kind, "remove_dir", path)),
+        match self.check(FaultOp::RemoveDir, path)? {
+            Some(Fault::Fail(kind)) => Err(fault_err(*kind, "remove_dir", path)),
             _ => self.inner.remove_dir(path),
         }
     }
 
     fn remove_dir_all(&self, path: &Path) -> VfsResult<()> {
-        match self.check(FaultOp::RemoveDirAll, path) {
-            Some(Fault::Fail(kind)) => Err(fault_err(kind, "remove_dir_all", path)),
+        match self.check(FaultOp::RemoveDirAll, path)? {
+            Some(Fault::Fail(kind)) => Err(fault_err(*kind, "remove_dir_all", path)),
             _ => self.inner.remove_dir_all(path),
         }
     }
 
     fn read_dir(&self, path: &Path) -> VfsResult<Vec<DirEntry>> {
-        match self.check(FaultOp::ReadDir, path) {
-            Some(Fault::Fail(kind)) => Err(fault_err(kind, "read_dir", path)),
+        match self.check(FaultOp::ReadDir, path)? {
+            Some(Fault::Fail(kind)) => Err(fault_err(*kind, "read_dir", path)),
             _ => self.inner.read_dir(path),
         }
     }
 
     fn metadata(&self, path: &Path) -> VfsResult<Metadata> {
-        match self.check(FaultOp::Metadata, path) {
-            Some(Fault::Fail(kind)) => Err(fault_err(kind, "metadata", path)),
+        match self.check(FaultOp::Metadata, path)? {
+            Some(Fault::Fail(kind)) => Err(fault_err(*kind, "metadata", path)),
             _ => self.inner.metadata(path),
         }
     }
@@ -805,16 +933,16 @@ impl<V: Vfs> Vfs for FaultyFs<V> {
     // `Unsupported`, which would silently downgrade a wrapped backend that does
     // support exclusion.
     fn lock_exclusive(&self, path: &Path) -> VfsResult<Box<dyn VfsLock>> {
-        match self.check(FaultOp::LockExclusive, path) {
-            Some(Fault::Fail(kind)) => Err(fault_err(kind, "lock_exclusive", path)),
+        match self.check(FaultOp::LockExclusive, path)? {
+            Some(Fault::Fail(kind)) => Err(fault_err(*kind, "lock_exclusive", path)),
             _ => self.inner.lock_exclusive(path),
         }
     }
 
     // Forwarded explicitly for the same reason as `lock_exclusive`.
     fn try_lock(&self, path: &Path, mode: LockMode, span: LockSpan) -> VfsResult<Box<dyn VfsLock>> {
-        match self.check(FaultOp::TryLock, path) {
-            Some(Fault::Fail(kind)) => Err(fault_err(kind, "try_lock", path)),
+        match self.check(FaultOp::TryLock, path)? {
+            Some(Fault::Fail(kind)) => Err(fault_err(*kind, "try_lock", path)),
             _ => self.inner.try_lock(path, mode, span),
         }
     }
@@ -822,17 +950,42 @@ impl<V: Vfs> Vfs for FaultyFs<V> {
     // Forwarded explicitly for the same reason as `lock_exclusive`. A failure is reported
     // before any wait.
     fn lock(&self, path: &Path, mode: LockMode, span: LockSpan) -> VfsResult<Box<dyn VfsLock>> {
-        match self.check(FaultOp::Lock, path) {
-            Some(Fault::Fail(kind)) => Err(fault_err(kind, "lock", path)),
+        match self.check(FaultOp::Lock, path)? {
+            Some(Fault::Fail(kind)) => Err(fault_err(*kind, "lock", path)),
             _ => self.inner.lock(path, mode, span),
+        }
+    }
+
+    fn lock_until(
+        &self,
+        path: &Path,
+        mode: LockMode,
+        span: LockSpan,
+        deadline: std::time::Instant,
+    ) -> VfsResult<Box<dyn VfsLock>> {
+        match self.check(FaultOp::LockUntil, path)? {
+            Some(Fault::Fail(kind)) => Err(fault_err(*kind, "lock_until", path)),
+            _ => self.inner.lock_until(path, mode, span, deadline),
+        }
+    }
+
+    fn lock_existing(
+        &self,
+        path: &Path,
+        mode: LockMode,
+        span: LockSpan,
+    ) -> VfsResult<Box<dyn VfsLock>> {
+        match self.check(FaultOp::Lock, path)? {
+            Some(Fault::Fail(kind)) => Err(fault_err(*kind, "lock_existing", path)),
+            _ => self.inner.lock_existing(path, mode, span),
         }
     }
 
     // Forwarded explicitly for the same reason as `lock_exclusive`. A failure publishes
     // nothing, as a failed publication does.
     fn publish_new(&self, path: &Path, contents: &[u8]) -> VfsResult<()> {
-        match self.check(FaultOp::PublishNew, path) {
-            Some(Fault::Fail(kind)) => Err(fault_err(kind, "publish_new", path)),
+        match self.check(FaultOp::PublishNew, path)? {
+            Some(Fault::Fail(kind)) => Err(fault_err(*kind, "publish_new", path)),
             _ => self.inner.publish_new(path, contents),
         }
     }
@@ -841,8 +994,8 @@ impl<V: Vfs> Vfs for FaultyFs<V> {
     // `Unsupported`. Only the open is intercepted -- the handle it returns is the
     // caller's, and a write made through it never comes back through this decorator.
     fn open_output(&self, path: &Path) -> VfsResult<std::fs::File> {
-        match self.check(FaultOp::OpenOutput, path) {
-            Some(Fault::Fail(kind)) => Err(fault_err(kind, "open_output", path)),
+        match self.check(FaultOp::OpenOutput, path)? {
+            Some(Fault::Fail(kind)) => Err(fault_err(*kind, "open_output", path)),
             _ => self.inner.open_output(path),
         }
     }
@@ -850,5 +1003,14 @@ impl<V: Vfs> Vfs for FaultyFs<V> {
     // What a wrapper is does not change what it wraps.
     fn is_os_filesystem(&self) -> bool {
         self.inner.is_os_filesystem()
+    }
+
+    // Forwarded explicitly for the same reason as `lock_exclusive`.
+    fn boot_identity(&self) -> VfsResult<Vec<u8>> {
+        let path = Path::new("");
+        match self.check(FaultOp::BootIdentity, path)? {
+            Some(Fault::Fail(kind)) => Err(fault_err(*kind, "boot_identity", path)),
+            _ => self.inner.boot_identity(),
+        }
     }
 }

@@ -1081,3 +1081,16 @@ snapshot is accepted, while a path whose refreshed listing still has no exact en
 native-alias error. Tests pin both the stale-snapshot exact-entry case and refusal of a control-name
 case alias. The concurrent-opener test passed 200 consecutive Linux runs through WSL, and the
 [resolved failure](RESOLVED-TEST-FAILURES.md) records the original evidence.
+
+## Moved 2026-12-21 -- A timed-out bounded wait on Linux holds nothing a caller can rely on
+
+### <a id="blw-1"></a>BLW-1 -- A bounded exclusion wait that times out on Linux leaves nothing the contract does not allow. *(completed 2026-12-21 14:46:20 -05:00)*
+
+The Linux failure of `tests::coord::exclusion::a_bounded_exclusion_wait_times_out_holding_nothing`
+was the case [DESIGN-NOTES.md](DESIGN-NOTES.md#a-timed-out-request-may-hold-for-no-caller) already
+decides: the `acadia-bounded-lock` worker's kernel request can take the lock after its caller timed
+out and hold it for no caller until it releases it, and the contract permits that brief stray hold.
+No code change was needed beyond importing acadia from `mikegrier/coord`'s uncommitted worktree,
+whose tests ask for a `Waiting::Wait` call to get in within a bound rather than an immediate
+`Waiting::Never` grant. The record is in
+[RESOLVED-TEST-FAILURES.md](RESOLVED-TEST-FAILURES.md).

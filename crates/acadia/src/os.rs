@@ -1,11 +1,12 @@
 // Copyright (c) Michael Grier.
 
-//! The real operating-system [`Vfs`] backend (VFS-2, D55).
+//! The real operating-system [`Vfs`] backend (D55).
 //!
 //! [`OsFs`] is a thin passthrough that implements the [`Vfs`] contract over
-//! `std::fs`. It is the *only* place in the whole workspace that touches
-//! `std::fs` directly; every other crate reaches the filesystem through the
-//! [`Vfs`] seam so it can be mocked and fault-injected (D55/D56).
+//! `std::fs`. Normal filesystem operations reach the OS through this backend so
+//! they can be mocked and fault-injected through [`Vfs`] (D55/D56). Native
+//! integrations may inspect an OS capability outside the seam, as the Windows
+//! count oplock does.
 //!
 //! Its single job beyond delegation is to translate `std::io::Error` into the
 //! Canopy-owned [`VfsError`] taxonomy: the OS reports errno-flavored
@@ -18,14 +19,54 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(windows)]
+use std::time::Instant;
 
 use crate::{
     DirEntry, FileType, LockMode, LockSpan, Metadata, Vfs, VfsError, VfsErrorKind, VfsLock,
-    VfsResult,
+    VfsResult, validate_path_components,
 };
 
 #[cfg(not(any(unix, windows)))]
 compile_error!("acadia's OsFs supports Unix and Windows targets only");
+
+mod copy;
+#[cfg(test)]
+mod tests;
+#[cfg(unix)]
+mod unix_wait;
+
+#[cfg(all(unix, test))]
+pub(crate) use unix_wait::Observation as UnixWaitObservation;
+
+#[cfg(all(unix, test))]
+pub(crate) fn observe_bounded_wait(
+    path: &Path,
+    mode: LockMode,
+    span: LockSpan,
+) -> Option<UnixWaitObservation> {
+    unix_wait::observe(path, mode, span)
+}
+
+#[cfg(all(unix, test))]
+pub(crate) fn before_next_bounded_claim(
+    path: &Path,
+    mode: LockMode,
+    span: LockSpan,
+    hook: impl Fn() + Send + Sync + 'static,
+) {
+    unix_wait::before_next_claim(path, mode, span, hook);
+}
+
+#[cfg(all(unix, test))]
+pub(crate) fn before_next_kernel_lock_wait(
+    path: &Path,
+    mode: LockMode,
+    span: LockSpan,
+    hook: impl Fn() + Send + Sync + 'static,
+) {
+    unix_wait::before_next_kernel_wait(path, mode, span, hook);
+}
 
 /// The real filesystem: a [`Vfs`] implemented as a thin passthrough over
 /// `std::fs`.
@@ -61,6 +102,9 @@ impl OsFs {
         OsFs
     }
 }
+
+/// The largest range `read_at` accepts into one owned buffer.
+const MAX_READ_AT_BYTES: u64 = 256 * 1024 * 1024;
 
 /// Maps a `std::io::ErrorKind` onto the Canopy-owned [`VfsErrorKind`] taxonomy.
 ///
@@ -172,6 +216,54 @@ fn release_unix_lock(file: &fs::File) {
     }
 }
 
+/// Opens or creates `path` without following a final symlink or reparse point, and refuses
+/// anything except a regular file. `exclusive_share` requests Windows handle exclusion.
+fn open_lock_file(
+    path: &Path,
+    exclusive_share: bool,
+    create: bool,
+    overlapped: bool,
+) -> io::Result<fs::File> {
+    let mut options = OpenOptions::new();
+    options
+        .read(true)
+        .write(true)
+        .create(create)
+        .truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let _ = exclusive_share;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_OVERLAPPED,
+        };
+
+        let mut flags = FILE_FLAG_OPEN_REPARSE_POINT;
+        if overlapped {
+            flags |= FILE_FLAG_OVERLAPPED;
+        }
+        options.custom_flags(flags);
+        if exclusive_share {
+            options.share_mode(0);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = overlapped;
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "lock path is not a regular file",
+        ));
+    }
+    Ok(file)
+}
+
 /// Opens `path` such that the returned handle holds an exclusive lock on it.
 ///
 /// Windows has no advisory-lock call to make here: the exclusion *is* the share
@@ -180,17 +272,7 @@ fn release_unix_lock(file: &fs::File) {
 /// operation and cannot race.
 #[cfg(windows)]
 fn open_exclusive(path: &Path) -> io::Result<fs::File> {
-    use std::os::windows::fs::OpenOptionsExt;
-
-    OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        // Never truncate: the handle is wanted for its exclusivity alone, and the
-        // file may be held by an owner whose bytes are none of our business.
-        .truncate(false)
-        .share_mode(0)
-        .open(path)
+    open_lock_file(path, true, true, false)
 }
 
 /// Opens `path` and takes a non-blocking exclusive `flock` on the handle.
@@ -202,12 +284,7 @@ fn open_exclusive(path: &Path) -> io::Result<fs::File> {
 fn open_exclusive(path: &Path) -> io::Result<fs::File> {
     use std::os::unix::io::AsRawFd;
 
-    let handle = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path)?;
+    let handle = open_lock_file(path, false, true, false)?;
     // SAFETY: `handle` owns a valid open descriptor for the duration of the call.
     if unsafe { libc::flock(handle.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         return Err(io::Error::last_os_error());
@@ -223,6 +300,8 @@ struct OsRangeLock {
     start: u64,
     #[cfg(windows)]
     len: u64,
+    #[cfg(windows)]
+    overlapped: bool,
 }
 
 impl VfsLock for OsRangeLock {}
@@ -232,7 +311,7 @@ impl Drop for OsRangeLock {
         // Windows releases a closed handle's locks only when the system gets to it, so a
         // successor taking the lock straight after the drop could still be refused.
         #[cfg(windows)]
-        let _ = unlock_range(&self.file, self.start, self.len);
+        let _ = unlock_range(&self.file, self.start, self.len, self.overlapped);
         #[cfg(unix)]
         release_unix_lock(&self.file);
     }
@@ -287,28 +366,149 @@ fn lock_range(file: &fs::File, mode: LockMode, start: u64, len: u64, wait: bool)
     }
 }
 
-/// Releases the lock [`lock_range`] took on `file`.
+/// Waits for `event`, without waking early, until it is signalled or `deadline` has passed.
 #[cfg(windows)]
-fn unlock_range(file: &fs::File, start: u64, len: u64) -> io::Result<()> {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::UnlockFileEx;
+fn wait_for_lock_event(event: &win_sync_sys::Event, deadline: Instant) -> io::Result<bool> {
+    use std::os::windows::io::AsHandle;
+    use std::time::Duration;
+    use win_sync_sys::{WaitOutcome, wait_for_single_object};
 
-    let mut overlapped = overlapped_at(start);
-    // SAFETY: as for `LockFileEx` in `lock_range`.
-    let unlocked = unsafe {
-        UnlockFileEx(
+    const LONGEST_WAIT: Duration = Duration::from_millis(u32::MAX as u64 - 1);
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Ok(false);
+        }
+        match wait_for_single_object(event.as_handle(), Some(remaining.min(LONGEST_WAIT)))? {
+            WaitOutcome::Signalled => return Ok(true),
+            WaitOutcome::TimedOut => {}
+            other => {
+                return Err(io::Error::other(format!(
+                    "a wait on a lock event ended as {other:?}"
+                )));
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn finish_overlapped_lock(
+    file: &fs::File,
+    overlapped: &mut windows_sys::Win32::System::IO::OVERLAPPED,
+) -> io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::IO::GetOverlappedResult;
+
+    let mut transferred = 0;
+    // SAFETY: the handle is live and the overlapped operation has been submitted; the call owns
+    // the same stack storage until the kernel reports the terminal result.
+    if unsafe {
+        GetOverlappedResult(
             file.as_raw_handle(),
+            overlapped,
+            &mut transferred,
+            true.into(),
+        )
+    } != 0
+    {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// Locks a range on an overlapped handle, returning false only when the deadline's cancel won.
+#[cfg(windows)]
+fn lock_range_until_before_cancel(
+    file: &fs::File,
+    mode: LockMode,
+    start: u64,
+    len: u64,
+    deadline: Instant,
+    before_cancel: impl FnOnce(&win_sync_sys::Event),
+) -> io::Result<bool> {
+    use std::os::windows::io::{AsHandle, AsRawHandle};
+    use win_sync_sys::ResetMode;
+    use windows_sys::Win32::Foundation::{
+        ERROR_IO_PENDING, ERROR_NOT_FOUND, ERROR_OPERATION_ABORTED,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{LOCKFILE_EXCLUSIVE_LOCK, LockFileEx};
+    use windows_sys::Win32::System::IO::CancelIoEx;
+
+    let event = win_sync_sys::Event::new(ResetMode::Manual, false)?;
+    let mut overlapped = overlapped_at(start);
+    overlapped.hEvent = event.as_handle().as_raw_handle();
+    let flags = if mode == LockMode::Exclusive {
+        LOCKFILE_EXCLUSIVE_LOCK
+    } else {
+        0
+    };
+    // SAFETY: the handle and OVERLAPPED, including its event, stay live until the submitted
+    // operation completes or is cancelled and completion has been observed.
+    let started = unsafe {
+        LockFileEx(
+            file.as_raw_handle(),
+            flags,
             0,
             len as u32,
             (len >> 32) as u32,
             &mut overlapped,
         )
     };
-    if unlocked == 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
+    if started != 0 {
+        return Ok(true);
     }
+    let submitted = io::Error::last_os_error();
+    if submitted.raw_os_error() != Some(ERROR_IO_PENDING as i32) {
+        return Err(submitted);
+    }
+    if wait_for_lock_event(&event, deadline)? {
+        finish_overlapped_lock(file, &mut overlapped)?;
+        return Ok(true);
+    }
+    before_cancel(&event);
+
+    // SAFETY: CancelIoEx targets exactly this outstanding request on this live handle.
+    let cancelled = unsafe { CancelIoEx(file.as_raw_handle(), &overlapped) };
+    let cancellation_error = if cancelled == 0 {
+        let error = io::Error::last_os_error();
+        (error.raw_os_error() != Some(ERROR_NOT_FOUND as i32)).then_some(error)
+    } else {
+        None
+    };
+    match finish_overlapped_lock(file, &mut overlapped) {
+        Ok(()) => Ok(true),
+        Err(error) if error.raw_os_error() == Some(ERROR_OPERATION_ABORTED as i32) => Ok(false),
+        Err(error) => Err(cancellation_error.unwrap_or(error)),
+    }
+}
+
+/// Releases the lock `file` holds.
+#[cfg(windows)]
+fn unlock_range(file: &fs::File, start: u64, len: u64, overlapped: bool) -> io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::ERROR_IO_PENDING;
+    use windows_sys::Win32::Storage::FileSystem::UnlockFileEx;
+
+    let mut operation = overlapped_at(start);
+    // SAFETY: the handle and operation stay live until this function observes completion.
+    let unlocked = unsafe {
+        UnlockFileEx(
+            file.as_raw_handle(),
+            0,
+            len as u32,
+            (len >> 32) as u32,
+            &mut operation,
+        )
+    };
+    if unlocked != 0 {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    if !overlapped || error.raw_os_error() != Some(ERROR_IO_PENDING as i32) {
+        return Err(error);
+    }
+    finish_overlapped_lock(file, &mut operation)
 }
 
 /// Takes an open-file-description lock on `len` bytes of `file` from `start`, waiting for a
@@ -328,8 +528,17 @@ fn lock_range(file: &fs::File, mode: LockMode, start: u64, len: u64, wait: bool)
         LockMode::Exclusive => libc::F_WRLCK,
     } as libc::c_short;
     lock.l_whence = libc::SEEK_SET as libc::c_short;
-    lock.l_start = start as libc::off_t;
-    lock.l_len = len as libc::off_t;
+    // `LockSpan` bounds a range to `i64::MAX`, which a 64-bit `off_t` holds; a narrower one refuses.
+    let offset = |value: u64| {
+        libc::off_t::try_from(value).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the range lies past what this platform's file offsets hold",
+            )
+        })
+    };
+    lock.l_start = offset(start)?;
+    lock.l_len = offset(len)?;
     let command = if wait {
         libc::F_OFD_SETLKW
     } else {
@@ -424,6 +633,7 @@ fn take_span_lock(
     mode: LockMode,
     span: LockSpan,
     wait: bool,
+    create: bool,
 ) -> VfsResult<Box<dyn VfsLock>> {
     let Some((start, end)) = span.bounds() else {
         return Err(VfsError::new(
@@ -433,13 +643,7 @@ fn take_span_lock(
         )
         .with_path(path));
     };
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path)
-        .map_err(|e| err(op, path, &e))?;
+    let file = open_lock_file(path, false, create, false).map_err(|e| err(op, path, &e))?;
     match lock_span(&file, mode, span, wait) {
         Ok(()) => {
             #[cfg(not(windows))]
@@ -450,6 +654,8 @@ fn take_span_lock(
                 start,
                 #[cfg(windows)]
                 len: end - start,
+                #[cfg(windows)]
+                overlapped: false,
             }))
         }
         Err(e) if is_lock_contention(&e) => {
@@ -459,12 +665,175 @@ fn take_span_lock(
     }
 }
 
+#[cfg(windows)]
+fn take_span_lock_until(
+    path: &Path,
+    mode: LockMode,
+    span: LockSpan,
+    deadline: Instant,
+) -> VfsResult<Box<dyn VfsLock>> {
+    take_span_lock_until_before_cancel(path, mode, span, deadline, |_| {})
+}
+
+#[cfg(all(windows, test))]
+pub(crate) fn lock_until_before_cancel(
+    path: &Path,
+    mode: LockMode,
+    span: LockSpan,
+    deadline: Instant,
+    before_cancel: impl FnOnce(&win_sync_sys::Event),
+) -> VfsResult<Box<dyn VfsLock>> {
+    take_span_lock_until_before_cancel(path, mode, span, deadline, before_cancel)
+}
+
+#[cfg(windows)]
+fn take_span_lock_until_before_cancel(
+    path: &Path,
+    mode: LockMode,
+    span: LockSpan,
+    deadline: Instant,
+    before_cancel: impl FnOnce(&win_sync_sys::Event),
+) -> VfsResult<Box<dyn VfsLock>> {
+    let Some((start, end)) = span.bounds() else {
+        return Err(VfsError::new(
+            VfsErrorKind::InvalidInput,
+            "lock_until",
+            "a range must be non-empty and end at or before LockSpan::MAX_END",
+        )
+        .with_path(path));
+    };
+    let file = open_lock_file(path, false, true, true).map_err(|e| err("lock_until", path, &e))?;
+    match lock_range_until_before_cancel(&file, mode, start, end - start, deadline, before_cancel) {
+        Ok(true) => Ok(Box::new(OsRangeLock {
+            file,
+            start,
+            len: end - start,
+            overlapped: true,
+        })),
+        Ok(false) => Err(VfsError::new(
+            VfsErrorKind::TimedOut,
+            "lock_until",
+            "the lock wait's deadline passed",
+        )
+        .with_path(path)),
+        Err(e) => Err(err("lock_until", path, &e)),
+    }
+}
+
+/// How many staging names a publication tries before giving up. A name is already taken only when
+/// a crashed process that had this one's process id left its staging sibling behind.
+const STAGING_ATTEMPTS: usize = 16;
+
+/// Publishes `contents` at `path` through the first staging sibling `next_staging` names that is
+/// free, trying at most [`STAGING_ATTEMPTS`] of them. A taken staging name is skipped, never
+/// removed: it may belong to a live process in another process-id namespace.
+fn publish_staged(
+    path: &Path,
+    contents: &[u8],
+    mut next_staging: impl FnMut() -> Option<PathBuf>,
+) -> VfsResult<()> {
+    let mut opened = None;
+    for _ in 0..STAGING_ATTEMPTS {
+        let Some(staging) = next_staging() else {
+            return Err(VfsError::new(
+                VfsErrorKind::InvalidInput,
+                "publish_new",
+                "the path names no file",
+            )
+            .with_path(path));
+        };
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&staging)
+        {
+            Ok(file) => {
+                opened = Some((file, staging));
+                break;
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(err("publish_new", path, &e)),
+        }
+    }
+    // Not `AlreadyExists`: that would claim the target is taken.
+    let Some((mut file, staging)) = opened else {
+        return Err(VfsError::new(
+            VfsErrorKind::Other,
+            "publish_new",
+            "every staging name tried was taken",
+        )
+        .with_path(path));
+    };
+    let staged = file.write_all(contents).and_then(|()| file.sync_all());
+    drop(file);
+    let published = staged.and_then(|()| place_without_replacing(&staging, path));
+    if published.is_err() {
+        let _ = fs::remove_file(&staging);
+    }
+    published.map_err(|e| err("publish_new", path, &e))
+}
+
+/// Gives the staged file the name `path`, failing where anything has that name.
+///
+/// A hard link, which a replacing rename would not be, and then the staging name's removal: until
+/// it goes the file has two names, which `publish_new` promises it does not, so a failure to
+/// remove it fails the publication.
+#[cfg(not(windows))]
+fn place_without_replacing(staging: &Path, path: &Path) -> io::Result<()> {
+    fs::hard_link(staging, path)?;
+    fs::remove_file(staging)
+}
+
+/// Gives the staged file the name `path`, failing where anything has that name.
+///
+/// A move without `MOVEFILE_REPLACE_EXISTING`, not a hard link: Windows refuses for a while to
+/// remove the last name of a file whose other name was removed while an outside opener (a scanner
+/// of new files) still held it, so a linked-then-unlinked file could not be replaced by a rename.
+#[cfg(windows)]
+fn place_without_replacing(staging: &Path, path: &Path) -> io::Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+
+    let (from, to) = (wide_path(staging)?, wide_path(path)?);
+    // SAFETY: both are NUL-terminated wide strings that outlive the call.
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// `path` made absolute as a NUL-terminated wide string for a Win32 call that takes a name, with
+/// the long-path prefix when it is longer than `MAX_PATH`.
+#[cfg(windows)]
+fn wide_path(path: &Path) -> io::Result<Vec<u16>> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::{Component, Prefix};
+    use windows_sys::Win32::Foundation::MAX_PATH;
+
+    let absolute = std::path::absolute(path)?;
+    let mut units: Vec<_> = absolute.as_os_str().encode_wide().chain(Some(0)).collect();
+    if units.len() > MAX_PATH as usize
+        && let Some(Component::Prefix(prefix)) = absolute.components().next()
+    {
+        match prefix.kind() {
+            Prefix::Disk(_) => {
+                units.splice(..0, r"\\?\".encode_utf16());
+            }
+            Prefix::UNC(_, _) => {
+                units.splice(..2, r"\\?\UNC\".encode_utf16());
+            }
+            _ => {}
+        }
+    }
+    Ok(units)
+}
+
 /// A sibling of `path` to stage a publication in, unique to this process and call.
 fn publishing_path(path: &Path) -> Option<PathBuf> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let mut name: OsString = path.file_name()?.to_os_string();
     name.push(format!(
-        ".publishing.{}-{}",
+        "{}{}-{}",
+        crate::PUBLISHING_INFIX,
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
@@ -529,13 +898,26 @@ fn is_contention(e: &io::Error) -> bool {
     }
 }
 
+/// The error of a file operation on `path`: Windows refuses to open or remove a directory as a
+/// file with access denied, which the contract reports as [`VfsErrorKind::IsADirectory`].
+fn file_op_err(op: &'static str, path: &Path, e: &io::Error) -> VfsError {
+    if e.kind() == io::ErrorKind::PermissionDenied
+        && fs::metadata(path).is_ok_and(|metadata| metadata.is_dir())
+    {
+        return VfsError::new(VfsErrorKind::IsADirectory, op, "is a directory").with_path(path);
+    }
+    err(op, path, e)
+}
+
 impl Vfs for OsFs {
     fn read(&self, path: &Path) -> VfsResult<Vec<u8>> {
-        fs::read(path).map_err(|e| err("read", path, &e))
+        validate_path_components(path, "read")?;
+        fs::read(path).map_err(|e| file_op_err("read", path, &e))
     }
 
     fn read_at(&self, path: &Path, offset: u64, len: usize) -> VfsResult<Vec<u8>> {
-        let file = fs::File::open(path).map_err(|e| err("read_at", path, &e))?;
+        validate_path_components(path, "read_at")?;
+        let file = fs::File::open(path).map_err(|e| file_op_err("read_at", path, &e))?;
         let metadata = file.metadata().map_err(|e| err("read_at", path, &e))?;
         // Unix opens a directory for reading; checked before the range so an empty or
         // past-the-end read cannot succeed on one.
@@ -551,7 +933,21 @@ impl Vfs for OsFs {
         let wanted = file_len
             .saturating_sub(offset)
             .min(u64::try_from(len).unwrap_or(u64::MAX));
-        let mut bytes = vec![0u8; usize::try_from(wanted).unwrap_or(0)];
+        let no_room = || {
+            VfsError::new(
+                VfsErrorKind::StorageFull,
+                "read_at",
+                "the range is larger than memory can hold",
+            )
+            .with_path(path)
+        };
+        if wanted > MAX_READ_AT_BYTES {
+            return Err(no_room());
+        }
+        let wanted = usize::try_from(wanted).map_err(|_| no_room())?;
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(wanted).map_err(|_| no_room())?;
+        bytes.resize(wanted, 0);
         let mut filled = 0usize;
         while filled < bytes.len() {
             let read = read_positioned(&file, &mut bytes[filled..], offset + filled as u64)
@@ -567,10 +963,12 @@ impl Vfs for OsFs {
     }
 
     fn write(&self, path: &Path, contents: &[u8]) -> VfsResult<()> {
+        validate_path_components(path, "write")?;
         fs::write(path, contents).map_err(|e| err("write", path, &e))
     }
 
     fn append(&self, path: &Path, contents: &[u8]) -> VfsResult<()> {
+        validate_path_components(path, "append")?;
         let mut file = OpenOptions::new()
             .create(true)
             .append(true)
@@ -581,6 +979,7 @@ impl Vfs for OsFs {
     }
 
     fn truncate(&self, path: &Path, len: u64) -> VfsResult<()> {
+        validate_path_components(path, "truncate")?;
         let file = OpenOptions::new()
             .write(true)
             .open(path)
@@ -589,6 +988,7 @@ impl Vfs for OsFs {
     }
 
     fn fsync(&self, path: &Path) -> VfsResult<()> {
+        validate_path_components(path, "fsync")?;
         let meta = fs::metadata(path).map_err(|e| err("fsync", path, &e))?;
         if meta.is_dir() {
             open_dir_for_sync(path)
@@ -608,36 +1008,58 @@ impl Vfs for OsFs {
     }
 
     fn rename(&self, from: &Path, to: &Path) -> VfsResult<()> {
+        validate_path_components(from, "rename")?;
+        validate_path_components(to, "rename")?;
         fs::rename(from, to).map_err(|e| err("rename", from, &e))
     }
 
+    fn copy_file(&self, from: &Path, to: &Path) -> VfsResult<u64> {
+        validate_path_components(from, "copy_file")?;
+        validate_path_components(to, "copy_file")?;
+        copy::copy_file(from, to).map(|(copied, _)| copied)
+    }
+
     fn remove_file(&self, path: &Path) -> VfsResult<()> {
-        fs::remove_file(path).map_err(|e| err("remove_file", path, &e))
+        validate_path_components(path, "remove_file")?;
+        fs::remove_file(path).map_err(|e| file_op_err("remove_file", path, &e))
     }
 
     fn create_dir(&self, path: &Path) -> VfsResult<()> {
+        validate_path_components(path, "create_dir")?;
         fs::create_dir(path).map_err(|e| err("create_dir", path, &e))
     }
 
     fn create_dir_all(&self, path: &Path) -> VfsResult<()> {
+        validate_path_components(path, "create_dir_all")?;
         fs::create_dir_all(path).map_err(|e| err("create_dir_all", path, &e))
     }
 
     fn remove_dir(&self, path: &Path) -> VfsResult<()> {
+        validate_path_components(path, "remove_dir")?;
         fs::remove_dir(path).map_err(|e| err("remove_dir", path, &e))
     }
 
     fn remove_dir_all(&self, path: &Path) -> VfsResult<()> {
+        validate_path_components(path, "remove_dir_all")?;
         fs::remove_dir_all(path).map_err(|e| err("remove_dir_all", path, &e))
     }
 
     fn read_dir(&self, path: &Path) -> VfsResult<Vec<DirEntry>> {
+        validate_path_components(path, "read_dir")?;
         let mut entries = Vec::new();
         for entry in fs::read_dir(path).map_err(|e| err("read_dir", path, &e))? {
             let entry = entry.map_err(|e| err("read_dir", path, &e))?;
             let file_type = file_type_of(entry.file_type().map_err(|e| err("read_dir", path, &e))?);
+            let file_name = entry.file_name().into_string().map_err(|_| {
+                VfsError::new(
+                    VfsErrorKind::InvalidInput,
+                    "read_dir",
+                    "a directory entry is not valid UTF-8",
+                )
+                .with_path(path)
+            })?;
             entries.push(DirEntry {
-                file_name: entry.file_name(),
+                file_name,
                 file_type,
             });
         }
@@ -645,14 +1067,22 @@ impl Vfs for OsFs {
     }
 
     fn metadata(&self, path: &Path) -> VfsResult<Metadata> {
+        validate_path_components(path, "metadata")?;
         let meta = fs::metadata(path).map_err(|e| err("metadata", path, &e))?;
+        let file_type = file_type_of(meta.file_type());
         Ok(Metadata {
-            file_type: file_type_of(meta.file_type()),
-            len: meta.len(),
+            file_type,
+            // The platform's size of a directory is its own bookkeeping, not a length.
+            len: if file_type == FileType::Dir {
+                0
+            } else {
+                meta.len()
+            },
         })
     }
 
     fn lock_exclusive(&self, path: &Path) -> VfsResult<Box<dyn VfsLock>> {
+        validate_path_components(path, "lock_exclusive")?;
         match open_exclusive(path) {
             Ok(handle) => Ok(Box::new(OsLock { handle })),
             Err(e) if is_contention(&e) => {
@@ -666,40 +1096,64 @@ impl Vfs for OsFs {
     }
 
     fn try_lock(&self, path: &Path, mode: LockMode, span: LockSpan) -> VfsResult<Box<dyn VfsLock>> {
-        take_span_lock(path, "try_lock", mode, span, false)
+        validate_path_components(path, "try_lock")?;
+        take_span_lock(path, "try_lock", mode, span, false, true)
     }
 
     fn lock(&self, path: &Path, mode: LockMode, span: LockSpan) -> VfsResult<Box<dyn VfsLock>> {
-        take_span_lock(path, "lock", mode, span, true)
+        validate_path_components(path, "lock")?;
+        take_span_lock(path, "lock", mode, span, true, true)
+    }
+
+    #[cfg(windows)]
+    fn lock_until(
+        &self,
+        path: &Path,
+        mode: LockMode,
+        span: LockSpan,
+        deadline: Instant,
+    ) -> VfsResult<Box<dyn VfsLock>> {
+        validate_path_components(path, "lock_until")?;
+        take_span_lock_until(path, mode, span, deadline)
+    }
+
+    #[cfg(unix)]
+    fn lock_until(
+        &self,
+        path: &Path,
+        mode: LockMode,
+        span: LockSpan,
+        deadline: std::time::Instant,
+    ) -> VfsResult<Box<dyn VfsLock>> {
+        validate_path_components(path, "lock_until")?;
+        unix_wait::lock_until(path, mode, span, deadline)
+    }
+
+    fn lock_existing(
+        &self,
+        path: &Path,
+        mode: LockMode,
+        span: LockSpan,
+    ) -> VfsResult<Box<dyn VfsLock>> {
+        validate_path_components(path, "lock_existing")?;
+        take_span_lock(path, "lock_existing", mode, span, true, false)
     }
 
     fn publish_new(&self, path: &Path, contents: &[u8]) -> VfsResult<()> {
-        let Some(staging) = publishing_path(path) else {
-            return Err(VfsError::new(
-                VfsErrorKind::InvalidInput,
-                "publish_new",
-                "the path names no file",
-            )
-            .with_path(path));
-        };
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&staging)
-            .map_err(|e| err("publish_new", path, &e))?;
-        let staged = file.write_all(contents).and_then(|()| file.sync_all());
-        drop(file);
-        // A hard link fails where anything has the name, which a replacing rename would not.
-        let published = staged.and_then(|()| fs::hard_link(&staging, path));
-        let _ = fs::remove_file(&staging);
-        published.map_err(|e| err("publish_new", path, &e))
+        validate_path_components(path, "publish_new")?;
+        publish_staged(path, contents, || publishing_path(path))
     }
 
     fn is_os_filesystem(&self) -> bool {
         true
     }
 
+    fn boot_identity(&self) -> VfsResult<Vec<u8>> {
+        boot_identity()
+    }
+
     fn open_output(&self, path: &Path) -> VfsResult<fs::File> {
+        validate_path_components(path, "open_output")?;
         // `std`'s default share mode on Windows already admits concurrent readers
         // and Unix imposes none, so a tailing reader can open the file meanwhile.
         OpenOptions::new()
@@ -709,4 +1163,39 @@ impl Vfs for OsFs {
             .open(path)
             .map_err(|e| err("open_output", path, &e))
     }
+}
+
+/// The identity the kernel generates for each boot.
+#[cfg(target_os = "linux")]
+fn boot_identity() -> VfsResult<Vec<u8>> {
+    const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
+    let mut id = fs::read(BOOT_ID).map_err(|e| err("boot_identity", Path::new(BOOT_ID), &e))?;
+    id.truncate(id.trim_ascii_end().len());
+    Ok(id)
+}
+
+/// The boot sequence number the kernel keeps in `KUSER_SHARED_DATA`, which it advances at every
+/// boot.
+#[cfg(windows)]
+fn boot_identity() -> VfsResult<Vec<u8>> {
+    use windows_sys::Wdk::System::SystemServices::KUSER_SHARED_DATA;
+    /// Where the kernel maps `KUSER_SHARED_DATA` in every user-mode process
+    /// (`MM_SHARED_USER_DATA_VA`).
+    const SHARED_USER_DATA: usize = 0x7FFE_0000;
+    let boot_id: *const u32 = std::ptr::with_exposed_provenance(
+        SHARED_USER_DATA + std::mem::offset_of!(KUSER_SHARED_DATA, BootId),
+    );
+    // SAFETY: the kernel maps the shared data read-only at this address in every user-mode process
+    // for the process's whole life, and `BootId` is an aligned `u32` within it.
+    let boot_id = unsafe { boot_id.read_volatile() };
+    Ok(boot_id.to_le_bytes().to_vec())
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+fn boot_identity() -> VfsResult<Vec<u8>> {
+    Err(VfsError::new(
+        VfsErrorKind::Unsupported,
+        "boot_identity",
+        "this platform offers no boot identity",
+    ))
 }

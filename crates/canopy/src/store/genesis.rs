@@ -79,10 +79,10 @@ impl Store {
                 if name == MARKER_NAME {
                     return Err(StoreError::AlreadyInitialized { root: root.clone() });
                 }
-                if !name.to_string_lossy().starts_with('.') {
+                if !name.starts_with('.') {
                     return Err(StoreError::NotEmpty {
                         root: root.clone(),
-                        entry: name,
+                        entry: name.into(),
                     });
                 }
             }

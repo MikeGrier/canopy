@@ -4,6 +4,7 @@
 //! The store's error vocabulary and its conversions from the layers below.
 
 use super::*;
+use std::ffi::OsString;
 
 /// A failure from a [`Store`] layout operation ([`Store::init`] / [`Store::open`]).
 #[derive(Debug)]

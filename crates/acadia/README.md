@@ -11,6 +11,10 @@ under [`canopy`](https://crates.io/crates/canopy).
 
 ## The contract
 
+- **UTF-8 logical components.** Every normal component of a VFS path is valid UTF-8;
+  directory entries are returned as `String`. A non-UTF-8 input component or native directory
+  entry is refused as `InvalidInput`, never lossy-converted. Physical roots remain backend
+  configuration, and Acadia intentionally does not impose Canopy's narrower name grammar.
 - **Path-oriented and object-safe.** Every operation names a path and returns an
   owned result, so a `Vfs` works as `Arc<dyn Vfs>` and can be shared across threads.
 - **Errors are values.** Every fallible operation returns `VfsResult<T>`. Failures
@@ -18,11 +22,13 @@ under [`canopy`](https://crates.io/crates/canopy).
   `NotFound`), never as a panic.
 - **Durability is explicit.** `write`, `append`, and `truncate` change contents but
   promise nothing about durability; bytes are durable only once `fsync` returns.
-- **Rename is atomic, not durable.** `rename` replaces the destination atomically,
-  and the rename itself becomes durable only after the containing directory is
-  `fsync`'d.
+- **Rename is atomic, not durable.** `rename` replaces the destination atomically.
+  The destination parent must be `fsync`'d to make the new name durable; a
+  cross-directory move also requires the source parent to be synced to make the old
+  name's removal durable.
 - **Exclusive locks are owned.** `lock_exclusive` returns a guard whose lifetime is
-  the lock, so the OS releases it if the owning process dies.
+  the lock. Process death releases it once no inherited Unix open-description remains;
+  callers that fork must close or `exec` away descriptors inherited by the child.
 - **Range locks never wait.** `try_lock` takes a shared or exclusive lock on a whole
   file or a byte range, refuses a conflict at once with `Locked`, and is released when
   its guard drops or its process dies. Every guard is its own holder. Keep data out of
@@ -44,7 +50,7 @@ platform's own wait, without lowering it.
 | Type | Purpose |
 |---|---|
 | `OsFs` | Passthrough to the operating system; it maps `std::io::Error` onto `VfsErrorKind`. |
-| `MemFs` | A complete in-memory filesystem with separate *live* and *durable* states. `fsync` of a file makes its bytes durable; `fsync` of a directory makes its entries durable. `simulate_crash` discards everything not yet durable. `another_process` gives a second simulated process over the same tree, and `abandon` releases a process's locks as its death would. |
+| `MemFs` | A complete in-memory filesystem with separate *live* and *durable* states. `fsync` of a file makes its bytes durable; `fsync` of a directory makes its entries durable. `simulate_crash` ends this process view and discards everything not yet durable; `simulate_restart` also returns a distinct successor view. `another_process` gives a second simulated process over the same tree, and `abandon` releases a process's locks as its death would. |
 | `FaultyFs<V>` | Wraps any backend and applies a `FaultPolicy`: fail an operation, tear a write, corrupt a read, or observe a call, on chosen paths at chosen moments. No randomness -- every fault fires on a declared schedule. |
 
 `read_root` additionally provides `ReadRoot`/`OsReadRoot`, read access anchored to a
@@ -63,16 +69,16 @@ let file = dir.join("record");
 fs.create_dir_all(dir).unwrap();
 fs.fsync(dir).unwrap(); // make the directory itself durable
 
-// Written but not yet durable: a crash loses it.
+// Written but not yet durable: a crash loses it. The old view is ended.
 fs.write(&file, b"v1").unwrap();
-fs.simulate_crash();
+let fs = fs.simulate_restart();
 assert!(!fs.exists(&file).unwrap());
 
 // Durable once the file and its directory entry are fsync'd.
 fs.write(&file, b"v1").unwrap();
 fs.fsync(&file).unwrap();
 fs.fsync(dir).unwrap();
-fs.simulate_crash();
+let fs = fs.simulate_restart();
 assert_eq!(fs.read(&file).unwrap(), b"v1");
 
 // Scripted fault: the first fsync of `record` fails.
@@ -91,6 +97,37 @@ Faults can also target paths by pattern (`FaultPolicy::inject_matching` with a
 `PathMatcher`) and be held back until the test opens a `FaultGate`
 (`FaultPolicy::inject_gated`), so setup runs clean and only the operation under test
 fails.
+
+## Coordination Implementations
+
+`coord::file::FileFactory` and `coord::shared::SharedFactory` implement the same creation,
+admission, ownership, recovery, count and notification contract. Choose a factory explicitly
+through the storage engine's coordination option; a root's reservation records its implementation
+identity, and opening through a different implementation is refused rather than silently sharing
+incompatible locks. The file-based backend remains the default and an independently supported
+baseline.
+
+The shared implementation uses aligned atomic words in an unnamed file-backed mapping on local
+Windows/Linux filesystems, and owned atomic storage with the same epoch rules for MemFs. Per-
+participant liveness proves whether an epoch can still be trusted; last-participant loss or an
+unrecognized boot requires explicit recovery. Writer holds and attachment/registry resources
+retain that epoch independently of the original participant borrow. Count sampling takes no
+writer lock, and one shared-backend poller per process provides bounded one-shot notices.
+
+The state and recovery contracts are in [DESIGN-NOTES.md](DESIGN-NOTES.md), with rationale in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md). Native process and raw coordination benchmarks are
+described in [README.md](../canopy-lock-holder/README.md#coordination-implementation-comparison).
+
+## Sealed Native Waits
+
+`EventSignal::sealed_wait_only` on Windows and `EventFdSignal::sealed_wait_only` on Linux lend
+owned wait capabilities whose raw targets cannot be extracted by safe code. Clones retain the
+same kernel object, waits preserve its level, and Debug hides its identity. Windows uses
+acadia's `SealedWaitOnlyEvent`, constructible only from `EventSignal`, so its manual-reset mode is
+part of the type's provenance; Linux uses `SealedWaitOnlyFd`, with `wait`, `watch` and opaque `wait_object`
+targets for `wait_native_any`. Custom Linux integration requires unsafe `as_waitable_fd` and must
+never read, write or otherwise mutate the signal through that descriptor or a duplicate.
+The existing unsealed owner APIs remain available as separate lower-layer capabilities.
 
 ## Platform notes
 

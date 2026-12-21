@@ -5,6 +5,7 @@
 //! schedule, and the D107 surface (matchers, gates, observation).
 
 use super::*;
+use crate::{LockMode, LockSpan};
 
 // ---------------------------------------------------------------------------
 // Fault injection -- every mode surfaces as the expected typed error, over the
@@ -103,6 +104,137 @@ fn fault_write_error_persists_nothing() {
 }
 
 #[test]
+fn an_ended_process_precedes_fault_matching_and_observation() {
+    let observed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let action = Arc::clone(&observed);
+    let policy = FaultPolicy::new()
+        .inject(FaultOp::Read, "/data/file", Fault::missing(), When::Always)
+        .inject(
+            FaultOp::Write,
+            "/data/file",
+            Fault::observe_with(move |_, _| action.store(true, Ordering::Release)),
+            When::Always,
+        );
+    let successor_policy = policy.clone();
+    let fs = faulty(policy);
+    let restarted = fs.inner().simulate_restart();
+
+    assert_kind(fs.read(Path::new("/data/file")), VfsErrorKind::ProcessEnded);
+    assert_kind(
+        fs.exists(Path::new("/data/file")),
+        VfsErrorKind::ProcessEnded,
+    );
+    assert_kind(
+        fs.write(Path::new("/data/file"), b"after"),
+        VfsErrorKind::ProcessEnded,
+    );
+    assert!(!observed.load(Ordering::Acquire));
+
+    let successor = FaultyFs::new(restarted, successor_policy);
+    successor.create_dir_all(Path::new("/data")).unwrap();
+    assert_kind(
+        successor.read(Path::new("/data/file")),
+        VfsErrorKind::NotFound,
+    );
+    successor
+        .write(Path::new("/data/file"), b"successor")
+        .unwrap();
+    assert!(observed.load(Ordering::Acquire));
+}
+
+#[test]
+fn a_paused_old_fault_predicate_cannot_cross_restart_or_consume_its_successor_rule() {
+    let mem = MemFs::new();
+    mem.create_dir_all(Path::new("/data")).unwrap();
+    mem.write(Path::new("/data/file"), b"durable").unwrap();
+    mem.fsync(Path::new("/data/file")).unwrap();
+    mem.fsync(Path::new("/data")).unwrap();
+
+    let (entered, predicate_entered) = std::sync::mpsc::channel();
+    let (resume, predicate_resumed) = std::sync::mpsc::channel();
+    let predicate_resumed = Arc::new(std::sync::Mutex::new(Some(predicate_resumed)));
+    let policy = FaultPolicy::new().inject_matching(
+        FaultOp::Read,
+        PathMatcher::predicate(move |_| {
+            if let Some(resume) = predicate_resumed.lock().unwrap().take() {
+                let _ = entered.send(());
+                let _ = resume.recv();
+            }
+            true
+        }),
+        Fault::missing(),
+        When::Once,
+    );
+    let old = Arc::new(FaultyFs::new(mem, policy));
+    let reading = Arc::clone(&old);
+    let worker = std::thread::spawn(move || reading.read(Path::new("/data/file")));
+    test_timers::mpsc::recv_timeout(&predicate_entered, std::time::Duration::from_secs(10))
+        .expect("the old predicate entered");
+    let successor = old.simulate_restart();
+    let _ = resume.send(());
+    assert_kind(worker.join().unwrap(), VfsErrorKind::ProcessEnded);
+    assert_kind(
+        successor.read(Path::new("/data/file")),
+        VfsErrorKind::NotFound,
+    );
+    assert_eq!(successor.read(Path::new("/data/file")).unwrap(), b"durable");
+}
+
+#[test]
+fn fault_counter_commit_is_ordered_with_process_restart() {
+    let mem = MemFs::new();
+    mem.create_dir_all(Path::new("/data")).unwrap();
+    mem.write(Path::new("/data/file"), b"durable").unwrap();
+    mem.fsync(Path::new("/data/file")).unwrap();
+    mem.fsync(Path::new("/data")).unwrap();
+    let policy = FaultPolicy::new().inject(
+        FaultOp::Read,
+        "/data/file",
+        Fault::io_error(),
+        When::OnCall(2),
+    );
+    let old = Arc::new(FaultyFs::new(mem, policy));
+    assert_eq!(old.read(Path::new("/data/file")).unwrap(), b"durable");
+
+    let (entered, commit_entered) = std::sync::mpsc::channel();
+    let (resume, commit_resumed) = std::sync::mpsc::channel();
+    let commit_resumed = Arc::new(std::sync::Mutex::new(Some(commit_resumed)));
+    old.inner().after_lock_check(move || {
+        let Some(resume) = commit_resumed.lock().unwrap().take() else {
+            return;
+        };
+        let _ = entered.send(());
+        let _ = resume.recv();
+    });
+
+    let reading = Arc::clone(&old);
+    let reader = std::thread::spawn(move || reading.read(Path::new("/data/file")));
+    test_timers::mpsc::recv_timeout(&commit_entered, std::time::Duration::from_secs(10))
+        .expect("the old fault commit entered");
+
+    let restarting = Arc::clone(&old);
+    let (restart_started, started) = std::sync::mpsc::channel();
+    let (restart_done, restarted) = std::sync::mpsc::channel();
+    let restart = std::thread::spawn(move || {
+        let _ = restart_started.send(());
+        let _ = restart_done.send(restarting.simulate_restart());
+    });
+    test_timers::mpsc::recv_timeout(&started, std::time::Duration::from_secs(10))
+        .expect("restart started");
+    assert!(
+        test_timers::mpsc::recv_timeout(&restarted, std::time::Duration::from_millis(50)).is_err(),
+        "restart must wait for fault commitment"
+    );
+    let _ = resume.send(());
+
+    assert_kind(reader.join().unwrap(), VfsErrorKind::Other);
+    let successor = test_timers::mpsc::recv_timeout(&restarted, std::time::Duration::from_secs(10))
+        .expect("restart completed after fault commitment");
+    restart.join().unwrap();
+    assert_eq!(successor.read(Path::new("/data/file")).unwrap(), b"durable");
+}
+
+#[test]
 fn fault_fsync_failure_does_not_advance_durability() {
     let fs = faulty(FaultPolicy::new().inject(
         FaultOp::Fsync,
@@ -113,8 +245,8 @@ fn fault_fsync_failure_does_not_advance_durability() {
     fs.write(Path::new("/data/f"), b"payload").unwrap();
     assert_kind(fs.fsync(Path::new("/data/f")), VfsErrorKind::Other);
     // Durability never advanced, so a crash loses the write.
-    fs.inner().simulate_crash();
-    assert!(!fs.exists(Path::new("/data/f")).unwrap());
+    let restarted = fs.inner().simulate_restart();
+    assert!(!restarted.exists(Path::new("/data/f")).unwrap());
 }
 
 #[test]
@@ -197,12 +329,67 @@ fn on_both_faulty<S>(
     body(&FaultyFs::new(OsFs::new(), policy), &os_root, &state);
 }
 
+#[test]
+fn exact_match_requires_two_normalizable_paths() {
+    let valid = Path::new("target");
+    let invalid = valid.join(non_utf8_component());
+    let other = Path::new("other").join(non_utf8_component());
+    assert!(!PathMatcher::exact(&invalid).matches(&invalid));
+    assert!(!PathMatcher::exact(&invalid).matches(&other));
+    assert!(!PathMatcher::exact(&invalid).matches(valid));
+    assert!(!PathMatcher::exact(valid).matches(&invalid));
+    assert!(PathMatcher::exact(valid).matches(Path::new("dir/../target")));
+}
+
+fn non_utf8_component() -> std::ffi::OsString {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        std::ffi::OsString::from_vec(vec![0xFF])
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStringExt;
+        std::ffi::OsString::from_wide(&[0xD800])
+    }
+}
+
 /// Writes `payload` to `path`, creating parent directories as needed.
 fn seed(fs: &dyn Vfs, path: &Path, payload: &[u8]) {
     if let Some(parent) = path.parent() {
         fs.create_dir_all(parent).expect("create parent");
     }
     fs.write(path, payload).expect("seed file");
+}
+
+#[test]
+fn invalid_utf8_is_refused_before_a_fault_rule_fires() {
+    on_both_faulty(
+        "invalid-utf8-before-fault",
+        |_root| {
+            let policy = FaultPolicy::new()
+                .inject_matching(
+                    FaultOp::Write,
+                    PathMatcher::predicate(|_| true),
+                    Fault::io_error(),
+                    When::Always,
+                )
+                .inject_matching(
+                    FaultOp::Rename,
+                    PathMatcher::predicate(|_| true),
+                    Fault::io_error(),
+                    When::Always,
+                );
+            (policy, ())
+        },
+        |fs, root, ()| {
+            let invalid = root.join(non_utf8_component());
+            assert_kind(fs.write(&invalid, b"x"), VfsErrorKind::InvalidInput);
+
+            let valid = root.join("source");
+            assert_kind(fs.rename(&valid, &invalid), VfsErrorKind::InvalidInput);
+        },
+    );
 }
 
 #[test]
@@ -702,6 +889,27 @@ fn an_unacquirable_lock_is_injectable() {
     assert_eq!(refused.op(), "lock_exclusive");
 }
 
+#[test]
+fn an_unacquirable_bounded_lock_is_injectable() {
+    let fs = faulty(FaultPolicy::new().inject(
+        FaultOp::LockUntil,
+        "/data/.lock",
+        Fault::Fail(VfsErrorKind::TimedOut),
+        When::Always,
+    ));
+
+    let refused = fs
+        .lock_until(
+            Path::new("/data/.lock"),
+            LockMode::Exclusive,
+            LockSpan::File,
+            std::time::Instant::now(),
+        )
+        .expect_err("the injected fault ends the bounded wait");
+    assert_eq!(refused.kind(), VfsErrorKind::TimedOut);
+    assert_eq!(refused.op(), "lock_until");
+}
+
 /// The decorator forwards to the backend instead of inheriting the trait's
 /// `Unsupported` default -- a wrapper that silently downgraded a capable backend
 /// would make every wrapped store unlockable.
@@ -717,6 +925,16 @@ fn the_decorator_forwards_locking_to_its_backend() {
         .expect_err("and the backend's exclusion is visible through the wrapper");
     assert_eq!(refused.kind(), VfsErrorKind::Locked);
     drop(held);
+
+    let bounded = fs
+        .lock_until(
+            Path::new("/data/.lock"),
+            LockMode::Exclusive,
+            LockSpan::File,
+            std::time::Instant::now() + std::time::Duration::from_secs(1),
+        )
+        .expect("the wrapped MemFs implements bounded waits");
+    drop(bounded);
 }
 
 /// A rule for one path does not refuse another, so a test can fail exactly the
@@ -737,7 +955,7 @@ fn an_injected_lock_fault_is_confined_to_its_path() {
     );
 }
 
-/// The open of a child's output handle is injectable (`EO-17`). The stated reason
+/// The open of a child's output handle is injectable. The stated reason
 /// the open went *into* the `Vfs` is that it is the one place a handle is created,
 /// so it must be a place a test can make fail.
 #[test]
@@ -799,7 +1017,7 @@ fn an_observed_output_open_is_recorded_and_proceeds() {
 }
 
 /// The ranged read is injectable on its own, so a test can fail the tail of a growing file without
-/// failing a whole-file read of it (`EO-18`).
+/// failing a whole-file read of it.
 #[test]
 fn a_ranged_read_is_injectable_and_independent_of_the_whole_file_read() {
     let fs = faulty(FaultPolicy::new().inject(

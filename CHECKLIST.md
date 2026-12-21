@@ -29,3 +29,35 @@
   candidates; most hits describe runtime state and stay.
 - [x] **TLC-1** -- Reject stale profile stamps when a fresh run replaces its log.
 - [x] **TLC-2** -- Profile and fingerprint the requested publication model in both TLC runners.
+
+## M3 -- Bring the implementation forward from `mikegrier/coord`
+
+The implementation parked on `mikegrier/coord` is imported as a snapshot of that branch's current
+state, one crate at a time; its history is not carried. The current state is the branch's last
+commit plus its uncommitted worktree, saved as the stash `coord full worktree before
+mikegrier/tla-model-first` (`7873d3f`); the stash's tracked and untracked parts both count, and
+the later decisions `main`'s documents record are implemented only there. Design and model documents stay as `main`
+has them, since `main`'s are the later record. The final item hands off to
+[model-to-code conformance](crates/canopy/CHECKLIST.md#model-to-code-conformance).
+
+- [x] **IMP-1** -- Import acadia: the stash's `crates/acadia/src` and test-failure records, `coord`'s README,
+  its manifest merged with `main`'s dependency versions, and the workspace release profile's
+  `panic = "abort"` that [DESIGN-NOTES.md](crates/acadia/DESIGN-NOTES.md) "Three failures, two
+  events" already requires. `main`'s `canopy` and `canopy-lock-holder` must still build and pass
+  against it.
+
+## M3+ -- Import canopy from `mikegrier/coord`
+
+Parked: on 2026-12-21 the engineer chose to work on acadia before bringing canopy's implementation
+forward. The items graduate to a numbered milestone when that work resumes. Import from the stash
+named above, not the last commit: it changes most of canopy.
+
+- [ ] **IMP-2** -- Import canopy's store, transaction, session and recovery code and its tests,
+  without the trace corpus.
+
+- [ ] **IMP-3** -- Import `canopy-lock-holder`'s fixtures and contention tools, and
+  `tools/cargo-wsl`.
+
+- [ ] **IMP-4** -- Regenerate the trace corpus from `main`'s model and import the replay harness.
+  > **CROSS-COMPONENT HANDOFF:** next work is in component `crates/canopy` -> M21 -> `M21-1`
+  > (model-to-code conformance). See [crates/canopy/CHECKLIST.md](crates/canopy/CHECKLIST.md).

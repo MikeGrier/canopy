@@ -2,9 +2,8 @@
 
 //! `acadia` -- the filesystem seam under Canopy (D55).
 //!
-//! Identifiers such as `D55` or `VFS-2` in these docs name design decisions and work
-//! items in the project's design records; they are kept for traceability and are not
-//! needed to use the API.
+//! Identifiers such as `D55` in these docs name design decisions in the project's design
+//! records; they are kept for traceability and are not needed to use the API.
 //!
 //! This crate is the ground every other Canopy crate's storage stands on -- the one
 //! place where filesystem intent is *specified*, so that the rest of the system
@@ -22,6 +21,13 @@
 //! Four properties are load-bearing and are part of the contract, not an
 //! implementation accident:
 //!
+//! - **UTF-8 logical components, backend-native locators.** Every normal component of a path is
+//!   valid UTF-8, regardless of backend; a directory listing returns each component as `String`.
+//!   Prefixes and roots are physical locators owned by the backend or its caller, but they do not
+//!   relax the component rule. A backend-facing path with a non-UTF-8 component, or a directory
+//!   containing an entry that cannot cross this contract, is refused with
+//!   [`VfsErrorKind::InvalidInput`], never lossy-converted. Acadia does not impose Canopy's narrower
+//!   lowercase character grammar; it owns only the portable UTF-8 component boundary.
 //! - **Path-oriented, object-safe.** Every operation names a path and returns an
 //!   owned result, and there are no associated types, so a `Vfs` is usable as
 //!   `Arc<dyn Vfs>` and shareable across the async daemon and the single-writer
@@ -39,21 +45,29 @@
 //!   lets the store place the single commit point of its log protocol (D53)
 //!   exactly where it wants it.
 //! - **Rename is atomic, not durable.** [`Vfs::rename`] replaces the destination
-//!   atomically on the same filesystem; the *effect* of the rename is durable
-//!   only after the containing directory is [`fsync`](Vfs::fsync)'d.
+//!   atomically on the same filesystem. The new name is durable only after its parent is
+//!   [`fsync`](Vfs::fsync)'d; a cross-directory move also requires the source parent to be
+//!   synced to make removal of the old name durable.
 //!
-//! This file defines the contract (VFS-1). The real OS backend ([`OsFs`],
-//! VFS-2) and the in-memory mock ([`MemFs`], VFS-3) build on top of it; fault
-//! injection ([`FaultyFs`], VFS-4) layers over any backend, and the conformance
-//! suite (VFS-5) exercises both backends and the fault decorator against this
-//! contract.
+//! This file defines the contract. The real OS backend ([`OsFs`]) and the in-memory
+//! mock ([`MemFs`]) build on top of it; fault injection ([`FaultyFs`]) layers over any
+//! backend, and the conformance suite exercises both backends and the fault decorator
+//! against this contract.
+//!
+//! # Coordination
+//!
+//! [`coord`] is the crate's second layer, above the seam: the contract through
+//! which the participants on one store root -- threads and processes alike --
+//! decide who may act and when. It depends on the seam and on [`signal`]; nothing
+//! in them depends on it.
 
-use std::ffi::OsString;
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
+pub mod coord;
 pub mod fault;
 pub mod mem;
+mod names;
 pub mod os;
 pub mod read_root;
 pub mod signal;
@@ -70,13 +84,27 @@ pub use os::OsFs;
 pub use signal::LoomSignal;
 pub use signal::{CondvarSignal, PlatformSignal, Signal, Watch};
 #[cfg(target_os = "linux")]
-pub use signal::{EventFdSignal, wait_native};
+pub use signal::{EventFdSignal, SealedWaitObject, SealedWaitOnlyFd, wait_native, wait_native_any};
 #[cfg(windows)]
-pub use signal::{EventSignal, wait_native};
+pub use signal::{EventSignal, NativeEvent, SealedWaitOnlyEvent, wait_native, wait_sealed};
 /// The handle [`EventSignal::wait_only`] lends, named here so that a crate lending it on does not
 /// depend on `win-sync-sys` for the name.
 #[cfg(windows)]
 pub use win_sync_sys::WaitOnlyEvent;
+
+/// What separates a file's name from the suffix of the sibling [`Vfs::publish_new`] stages it in.
+/// Changing it changes which leftovers of a publication are recognised as the publication's.
+pub const PUBLISHING_INFIX: &str = ".publishing.";
+
+/// Whether `name` is a sibling that a publication of a file named `target` stages its bytes in:
+/// `target`, [`PUBLISHING_INFIX`] and a non-empty suffix. A crash can leave one behind, and it
+/// carries no meaning ([`Vfs::publish_new`]).
+pub fn is_publication_staging_of(name: &str, target: &str) -> bool {
+    name.as_bytes()
+        .strip_prefix(target.as_bytes())
+        .and_then(|rest| rest.strip_prefix(PUBLISHING_INFIX.as_bytes()))
+        .is_some_and(|suffix| !suffix.is_empty())
+}
 
 /// The result of a [`Vfs`] operation: success, or a [`VfsError`] value.
 pub type VfsResult<T> = Result<T, VfsError>;
@@ -122,6 +150,10 @@ pub enum VfsErrorKind {
     /// because the caller acts on it differently: nothing is misconfigured, and
     /// retrying later may well succeed.
     Locked,
+    /// A bounded lock wait ran out without acquiring the lock.
+    TimedOut,
+    /// The process view that issued the operation has ended and issues nothing more.
+    ProcessEnded,
     /// The backend does not support the requested operation.
     Unsupported,
     /// Any failure that does not map onto a more specific category above.
@@ -143,6 +175,8 @@ impl fmt::Display for VfsErrorKind {
             VfsErrorKind::StorageFull => "storage full",
             VfsErrorKind::Interrupted => "interrupted",
             VfsErrorKind::Locked => "held by another owner",
+            VfsErrorKind::TimedOut => "lock wait timed out",
+            VfsErrorKind::ProcessEnded => "process ended",
             VfsErrorKind::Unsupported => "unsupported operation",
             VfsErrorKind::Other => "other filesystem error",
         };
@@ -264,10 +298,34 @@ impl Metadata {
 /// and its type. `.` and `..` are never reported.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DirEntry {
-    /// The entry's file name -- the final path component only.
-    pub file_name: OsString,
+    /// The entry's UTF-8 file name -- the final path component only.
+    pub file_name: String,
     /// What kind of entry it is.
     pub file_type: FileType,
+}
+
+pub(crate) fn validate_path_components(path: &Path, op: &'static str) -> VfsResult<()> {
+    for component in path.components() {
+        if let Component::Normal(name) = component {
+            let Some(name) = name.to_str() else {
+                return Err(VfsError::new(
+                    VfsErrorKind::InvalidInput,
+                    op,
+                    "a path component is not valid UTF-8",
+                )
+                .with_path(path));
+            };
+            if name.as_bytes().contains(&0) {
+                return Err(VfsError::new(
+                    VfsErrorKind::InvalidInput,
+                    op,
+                    "a path component contains NUL",
+                )
+                .with_path(path));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A held exclusive lock, released when it is dropped (`D116`).
@@ -332,13 +390,43 @@ impl LockSpan {
 ///
 /// Implementors are shareable across threads (`Send + Sync`) so a single backend
 /// can be handed to the async daemon and the single-writer monitor at once;
-/// interior mutability, where a backend needs it, is the backend's concern.
+/// interior mutability, where a backend needs it, is the backend's concern. A process view that
+/// has ended issues nothing more: once its end returns, its waits end and every operation through
+/// it fails with [`VfsErrorKind::ProcessEnded`]. A host restart ends every process view.
 ///
 /// Unless stated otherwise, every operation requires the parent directory of
 /// `path` to already exist and fails with [`VfsErrorKind::NotFound`] if it does
 /// not; directories are created only by [`create_dir`](Vfs::create_dir) and
 /// [`create_dir_all`](Vfs::create_dir_all).
+///
+/// Every normal path component must be valid UTF-8 and contain no NUL. Decorators validate this
+/// before applying their own behavior, and a listing returns each final component as `String`.
+/// A foreign native entry is therefore an [`InvalidInput`](VfsErrorKind::InvalidInput) refusal of
+/// the listing, not a lossy filename conversion.
 pub trait Vfs: Send + Sync {
+    /// Refuses an operation through a process view that has ended.
+    ///
+    /// Backends whose process identity is meaningful override this; decorators call the wrapped
+    /// backend before selecting any behavior of their own. Other backends have no extra process
+    /// view state to check.
+    fn check_process(&self, op: &'static str, path: &Path) -> VfsResult<()> {
+        validate_path_components(path, op)
+    }
+
+    /// Runs `commit` as one process-liveness decision: a backend that can end process views keeps
+    /// restart ordered before or after the call. Arbitrary matching and user callbacks belong
+    /// outside this hook; only the state commit named by the operation belongs inside it.
+    fn commit_process(
+        &self,
+        op: &'static str,
+        path: &Path,
+        commit: &mut dyn FnMut(),
+    ) -> VfsResult<()> {
+        self.check_process(op, path)?;
+        commit();
+        Ok(())
+    }
+
     /// Reads the entire contents of the file at `path`.
     ///
     /// Fails with [`VfsErrorKind::NotFound`] if the file does not exist and
@@ -350,7 +438,8 @@ pub trait Vfs: Send + Sync {
     /// Returns fewer than `len` bytes when the file ends first, and an empty
     /// vector when `offset` is at or past the end: reaching the end is not an
     /// error. It never allocates for bytes the file does not have, so a caller may
-    /// pass a `len` larger than the file.
+    /// pass a `len` larger than the file. [`OsFs`] refuses a result larger than 256 MiB with
+    /// [`VfsErrorKind::StorageFull`] before reserving memory; larger reads must be made in chunks.
     ///
     /// This is the read of a file that is **still being written**: a reader
     /// following a growing output file asks for the next slice from where it left
@@ -398,9 +487,39 @@ pub trait Vfs: Send + Sync {
     /// `from` and `to` must be on the same filesystem (a cross-filesystem
     /// rename fails with [`VfsErrorKind::InvalidInput`]). The rename is atomic --
     /// an observer sees either the old or the new `to`, never a partial state --
-    /// but its effect is durable only after the containing directory is
-    /// [`fsync`](Vfs::fsync)'d. This is the store's stage-then-rename primitive.
+    /// but its effect is durable only after the affected parent directories are
+    /// [`fsync`](Vfs::fsync)'d: the destination parent names the new entry, and a different source
+    /// parent must also be synced to make removal of the old name durable. This is the store's
+    /// stage-then-rename primitive.
     fn rename(&self, from: &Path, to: &Path) -> VfsResult<()>;
+
+    /// Copies the whole contents of the file at `from` into the file at `to`, creating `to` if
+    /// absent and replacing its contents if present, and returns how many bytes it copied.
+    ///
+    /// **The destination's data is written as new data**, as [`write`](Vfs::write) would write
+    /// it: the copy never asks the filesystem to share the source's storage -- no reflink, block
+    /// clone or server-side copy that may clone. A copy is made to survive damage to its source,
+    /// and storage the two share is one copy. A backend copies without the bytes passing through
+    /// the process only where its platform guarantees that.
+    ///
+    /// Like `write`, the copy is durable only after `to` is [`fsync`](Vfs::fsync)'d, and a new
+    /// name only after its parent directory is; `from` is unchanged. A failure may leave `to`
+    /// absent, empty or holding any prefix of the source, so a caller treats a destination whose
+    /// copy failed as garbage.
+    ///
+    /// Fails with [`VfsErrorKind::NotFound`] if `from` does not exist and
+    /// [`VfsErrorKind::IsADirectory`] if it names a directory, leaving `to` untouched, and as
+    /// `write` fails for `to`. If `from` and `to` name the same file (including hard links), it
+    /// fails with [`VfsErrorKind::InvalidInput`] and leaves that file unchanged.
+    ///
+    /// The default implementation copies in bounded chunks through this backend's own
+    /// [`read_at`](Vfs::read_at), `write` and [`append`](Vfs::append), so every backend copies.
+    /// **A decorator must forward this explicitly**, for the reason given at
+    /// [`lock_exclusive`](Vfs::lock_exclusive): inheriting the default would turn a wrapped
+    /// backend's offloaded copy into a chunked one.
+    fn copy_file(&self, from: &Path, to: &Path) -> VfsResult<u64> {
+        copy_in_chunks(self, from, to)
+    }
 
     /// Removes the file at `path`.
     ///
@@ -437,12 +556,16 @@ pub trait Vfs: Send + Sync {
     /// [`VfsErrorKind::NotADirectory`] if `path` is not a directory.
     fn read_dir(&self, path: &Path) -> VfsResult<Vec<DirEntry>>;
 
-    /// Returns the [`Metadata`] for the entry at `path`.
+    /// Returns the [`Metadata`] of the referent of `path`, following a final symbolic link.
+    /// [`read_dir`](Vfs::read_dir) reports a link entry itself as [`FileType::Other`]. On Unix,
+    /// [`rename`](Vfs::rename) moves or replaces the final entry, and [`remove_file`](Vfs::remove_file)
+    /// unlinks it; neither operation mutates the final link's referent.
     ///
-    /// Fails with [`VfsErrorKind::NotFound`] if nothing exists at `path`.
+    /// Fails with [`VfsErrorKind::NotFound`] if `path` names nothing, including a link that leads
+    /// nowhere.
     fn metadata(&self, path: &Path) -> VfsResult<Metadata>;
 
-    /// Whether anything exists at `path`.
+    /// Whether `path` names anything, following symbolic links as [`metadata`](Vfs::metadata) does.
     ///
     /// A convenience over [`metadata`](Vfs::metadata): a
     /// [`VfsErrorKind::NotFound`] becomes `Ok(false)`; any other error still
@@ -456,8 +579,9 @@ pub trait Vfs: Send + Sync {
         }
     }
 
-    /// Takes an exclusive lock named by `path`, creating the file if absent, and
-    /// returns the guard that holds it (`D116`).
+    /// Takes an exclusive lock named by `path`, creating the regular file if absent, and
+    /// returns the guard that holds it (`D116`). An existing final component must be a regular
+    /// file; [`OsFs`] does not follow a final symlink or reparse point while opening it.
     ///
     /// The contract is **exclusion among openers of this filesystem**, not "a
     /// kernel lock". Each backend honours it at its own scope: [`OsFs`] excludes
@@ -472,8 +596,11 @@ pub trait Vfs: Send + Sync {
     /// misconfiguration -- two daemons pointed at one root -- into a hang, which
     /// is harder to diagnose than a refusal.
     ///
-    /// The lock is released when the returned guard is dropped, **and when the
-    /// owning process dies by any means**, which is the property the whole
+    /// The lock is released when the returned guard is dropped. The operating system also releases
+    /// it when the owning process dies and no other process retains an inherited descriptor for the
+    /// same open file description. On Unix a process must not `fork` while retaining this guard
+    /// unless every child closes or `exec`s away the inherited description; the kernel lock follows
+    /// the open description, not the Rust guard. This is the property the whole
     /// operation exists for. It follows that the file at `path` may outlive the
     /// lock: its existence carries no meaning and it must never be treated as a
     /// stale lock to reap. Only a live holder means anything.
@@ -489,16 +616,19 @@ pub trait Vfs: Send + Sync {
         .with_path(path))
     }
 
-    /// Takes a lock of `mode` on the `span` of the file at `path`, creating the file if absent
-    /// and never truncating it, and returns the guard that holds it.
+    /// Takes a lock of `mode` on the `span` of the regular file at `path`, creating it if absent
+    /// and never truncating it, and returns the guard that holds it. [`OsFs`] does not follow a
+    /// final symlink or reparse point while opening the path.
     ///
     /// The call **never waits**: a span that overlaps one another holder has in a conflicting
     /// mode -- either of the two exclusive -- fails at once with [`VfsErrorKind::Locked`].
     /// **Every guard is its own holder**, so two guards taken in one process, or on one thread,
     /// conflict exactly as guards in two processes do.
     ///
-    /// The lock is released when the guard is dropped and when its process dies by any means.
-    /// After a death the release is the operating system's, which on Windows may lag the
+    /// The lock is released when the guard is dropped. After process death the operating system
+    /// releases it once no retained inherited description keeps it alive; on Unix a forked child
+    /// must close or `exec` away inherited descriptions. A Windows process-death release may lag
+    /// the
     /// process's exit by a moment; a successor that must not fail on that lag retries.
     ///
     /// # A locked span holds no data
@@ -559,11 +689,56 @@ pub trait Vfs: Send + Sync {
         .with_path(path))
     }
 
+    /// Takes a lock as [`lock`](Vfs::lock) does, but returns
+    /// [`VfsErrorKind::TimedOut`] if the lock is not granted before `deadline`.
+    ///
+    /// The deadline is absolute and may already have passed. A backend may still grant an
+    /// immediately available lock; otherwise it must not wait past the deadline or return a guard.
+    /// A timed-out call holds nothing, but its request may outlive it: [`OsFs`] on Unix shares one
+    /// kernel wait among a process's bounded waiters, and a grant that arrives when none is left
+    /// holds the lock for no caller until it is released, at once. Another acquisition may meet
+    /// that brief hold as contention, as it may meet any holder.
+    /// A decorator must forward this explicitly, because the default reports
+    /// [`VfsErrorKind::Unsupported`].
+    fn lock_until(
+        &self,
+        path: &Path,
+        mode: LockMode,
+        span: LockSpan,
+        deadline: std::time::Instant,
+    ) -> VfsResult<Box<dyn VfsLock>> {
+        let _ = (mode, span, deadline);
+        Err(VfsError::new(
+            VfsErrorKind::Unsupported,
+            "lock_until",
+            "this backend offers no bounded lock waits",
+        )
+        .with_path(path))
+    }
+
+    /// Waits for `mode` on an existing regular file. Unlike [`lock`](Vfs::lock), this never
+    /// creates `path`; a missing final entry is [`VfsErrorKind::NotFound`].
+    fn lock_existing(
+        &self,
+        path: &Path,
+        mode: LockMode,
+        span: LockSpan,
+    ) -> VfsResult<Box<dyn VfsLock>> {
+        let _ = (mode, span);
+        Err(VfsError::new(
+            VfsErrorKind::Unsupported,
+            "lock_existing",
+            "this backend cannot lock an existing file without creating it",
+        )
+        .with_path(path))
+    }
+
     /// Creates the file at `path` holding exactly `contents`, if nothing is there.
     ///
     /// Anything already at `path` -- a file or a directory -- fails it with
     /// [`VfsErrorKind::AlreadyExists`] and changes nothing, so of any number of publishers
-    /// racing for one path exactly one succeeds.
+    /// racing for one path exactly one succeeds. Any other failure may leave the file published
+    /// whole, as a crash after its publication would.
     ///
     /// **The file is never visible incomplete, and a power loss leaves it complete or absent.**
     /// Its bytes are durable before its name appears. The name itself is durable once the
@@ -571,8 +746,12 @@ pub trait Vfs: Send + Sync {
     /// then a crash may lose it, but never leaves it holding less than `contents`.
     ///
     /// The bytes are staged in a sibling whose name is the file's name followed by
-    /// `.publishing.` and a suffix, removed whether the publication succeeds or fails. A crash
-    /// can leave one behind; it carries no meaning and may be removed.
+    /// [`PUBLISHING_INFIX`] and a suffix ([`is_publication_staging_of`]), removed whether the
+    /// publication succeeds or fails. A crash can leave one behind; it carries no meaning, may be
+    /// removed, and does not keep a later publication from succeeding.
+    ///
+    /// The published file has one name, so a [`rename`](Vfs::rename) may replace it as soon as
+    /// this returns.
     ///
     /// The default implementation reports [`VfsErrorKind::Unsupported`], and **a decorator must
     /// forward this explicitly**, for the reason given at [`lock_exclusive`](Vfs::lock_exclusive).
@@ -606,6 +785,7 @@ pub trait Vfs: Send + Sync {
     /// says so. **A decorator that wraps another `Vfs` must forward this
     /// explicitly**, for the reason given at [`lock_exclusive`](Vfs::lock_exclusive).
     fn open_output(&self, path: &Path) -> VfsResult<std::fs::File> {
+        self.check_process("open_output", path)?;
         Err(VfsError::new(VfsErrorKind::Unsupported, "open_output", {
             "this backend has no operating-system files to hand out"
         })
@@ -624,6 +804,59 @@ pub trait Vfs: Send + Sync {
     fn is_os_filesystem(&self) -> bool {
         false
     }
+
+    /// An identity of the current boot of the host this filesystem lives on: the same on every
+    /// call, from every process, while the host runs, and different once it has restarted.
+    ///
+    /// It is what lets state kept only in memory, or in files never synced, tell whether it has
+    /// survived: a restart loses such state, and the identity says one happened. [`OsFs`] reads
+    /// the identity the kernel generates at boot on Linux and the boot sequence number Windows
+    /// keeps in the data it shares with every process; [`MemFs`] counts its simulated crashes,
+    /// since [`MemFs::simulate_crash`] is its power loss.
+    ///
+    /// The default implementation reports [`VfsErrorKind::Unsupported`], as does [`OsFs`] on a
+    /// platform with no such identity, and **a decorator must forward this explicitly**, for the
+    /// reason given at [`lock_exclusive`](Vfs::lock_exclusive).
+    fn boot_identity(&self) -> VfsResult<Vec<u8>> {
+        Err(VfsError::new(
+            VfsErrorKind::Unsupported,
+            "boot_identity",
+            "this backend cannot identify a boot",
+        ))
+    }
+}
+
+/// The bytes a chunked copy moves at a time: large enough that the per-call cost of a backend's
+/// operations is small beside the bytes, small enough that a copy holds little memory.
+pub(crate) const COPY_CHUNK_BYTES: usize = 1024 * 1024;
+
+/// [`Vfs::copy_file`] in chunks through `vfs`'s own operations.
+///
+/// The first chunk is read before `to` is touched, so a missing or directory source fails with
+/// `to` as it was. `read_at` returns a short chunk only at the end of the file, which ends the copy.
+pub(crate) fn copy_in_chunks<V: Vfs + ?Sized>(vfs: &V, from: &Path, to: &Path) -> VfsResult<u64> {
+    let first = vfs.read_at(from, 0, COPY_CHUNK_BYTES)?;
+    if from == to {
+        return Err(VfsError::new(
+            VfsErrorKind::InvalidInput,
+            "copy_file",
+            "source and destination name the same file",
+        )
+        .with_path(to));
+    }
+    vfs.write(to, &first)?;
+    let mut copied = first.len() as u64;
+    let mut last = first.len();
+    while last == COPY_CHUNK_BYTES {
+        let chunk = vfs.read_at(from, copied, COPY_CHUNK_BYTES)?;
+        if chunk.is_empty() {
+            break;
+        }
+        vfs.append(to, &chunk)?;
+        copied += chunk.len() as u64;
+        last = chunk.len();
+    }
+    Ok(copied)
 }
 
 impl From<VfsError> for std::io::Error {

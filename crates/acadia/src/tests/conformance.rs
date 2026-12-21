@@ -2,13 +2,70 @@
 // Split from tests.rs at 0b1f7d4.
 
 //! The shared two-backend conformance suite, the error taxonomy, and the
-//! durability model (VFS-5).
+//! durability model.
 
 use super::*;
+use crate::{LockMode, LockSpan};
+use std::ffi::OsString;
 
 // ---------------------------------------------------------------------------
 // Shared conformance suite -- asserted identically on OsFs and MemFs.
 // ---------------------------------------------------------------------------
+
+fn non_utf8_component() -> OsString {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        OsString::from_vec(vec![0xFF])
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStringExt;
+        OsString::from_wide(&[0xD800])
+    }
+}
+
+#[test]
+fn a_path_component_must_be_utf8() {
+    on_both("non_utf8_component", |fs, root| {
+        let path = root.join(non_utf8_component());
+        assert_kind(
+            fs.write(&path, b"not a portable name"),
+            VfsErrorKind::InvalidInput,
+        );
+        assert!(!fs.exists(&path).unwrap_or(false));
+    });
+}
+
+#[test]
+fn a_path_component_must_not_contain_nul() {
+    on_both("nul_component", |fs, root| {
+        let path = root.join("not\0a-component");
+        assert_kind(
+            fs.write(&path, b"not a valid name"),
+            VfsErrorKind::InvalidInput,
+        );
+    });
+}
+
+#[test]
+fn process_commit_validates_its_path_before_running_the_callback() {
+    on_both("commit_component", |fs, root| {
+        let mut commits = 0;
+        for component in [non_utf8_component(), OsString::from("bad\0name")] {
+            for path in [root.join(&component), root.join(&component).join("leaf")] {
+                assert_kind(
+                    fs.commit_process("commit", &path, &mut || commits += 1),
+                    VfsErrorKind::InvalidInput,
+                );
+            }
+        }
+        assert_eq!(commits, 0);
+        fs.commit_process("commit", &root.join("valid"), &mut || commits += 1)
+            .unwrap();
+        assert_eq!(commits, 1);
+    });
+}
 
 #[test]
 fn write_then_read_roundtrips() {
@@ -56,6 +113,48 @@ fn truncate_grows_with_zeros_and_shrinks() {
 }
 
 #[test]
+fn a_mem_rename_between_two_names_of_one_file_changes_nothing() {
+    let fs = MemFs::new();
+    for dir in ["/p", "/q"] {
+        fs.create_dir_all(Path::new(dir)).unwrap();
+        fs.fsync(Path::new(dir)).unwrap();
+    }
+    let (a, b) = (Path::new("/p/a"), Path::new("/q/b"));
+    fs.write(a, b"one file").unwrap();
+    fs.fsync(a).unwrap();
+    fs.fsync(Path::new("/p")).unwrap();
+    fs.rename(a, b).unwrap();
+    fs.fsync(Path::new("/q")).unwrap();
+    let fs = fs.simulate_restart();
+    assert!(
+        fs.exists(a).unwrap() && fs.exists(b).unwrap(),
+        "the crash leaves both names of the file"
+    );
+    fs.rename(a, b).unwrap();
+    assert_eq!(fs.read(a).unwrap(), b"one file", "the source name is kept");
+    assert_eq!(fs.read(b).unwrap(), b"one file");
+    fs.fsync(Path::new("/p")).unwrap();
+    fs.fsync(Path::new("/q")).unwrap();
+    let fs = fs.simulate_restart();
+    assert_eq!(fs.read(a).unwrap(), b"one file");
+    assert_eq!(fs.read(b).unwrap(), b"one file");
+}
+
+#[test]
+fn a_mem_truncate_to_a_length_no_buffer_holds_is_refused_and_changes_nothing() {
+    let fs = MemFs::new();
+    let f = Path::new("f");
+    fs.write(f, b"hello").unwrap();
+    for len in [u64::MAX, u64::MAX / 2, isize::MAX as u64 + 1] {
+        let refused = fs.truncate(f, len).unwrap_err();
+        assert_eq!(refused.kind(), VfsErrorKind::InvalidInput, "{len}");
+        assert_eq!(fs.read(f).unwrap(), b"hello");
+    }
+    fs.truncate(f, 2).unwrap();
+    assert_eq!(fs.read(f).unwrap(), b"he");
+}
+
+#[test]
 fn create_dir_and_read_dir_lists_entries() {
     on_both("create_dir_and_read_dir_lists_entries", |fs, root| {
         let dir = root.join("d");
@@ -66,7 +165,7 @@ fn create_dir_and_read_dir_lists_entries() {
 
         let mut by_name = std::collections::BTreeMap::new();
         for e in fs.read_dir(&dir).unwrap() {
-            by_name.insert(e.file_name.to_string_lossy().into_owned(), e.file_type);
+            by_name.insert(e.file_name, e.file_type);
         }
         assert_eq!(by_name.remove("a"), Some(FileType::File));
         assert_eq!(by_name.remove("b"), Some(FileType::File));
@@ -126,6 +225,38 @@ fn remove_empty_dir() {
 }
 
 #[test]
+fn renaming_a_path_onto_itself_needs_the_path_to_exist() {
+    on_both("rename_onto_itself", |fs, root| {
+        let file = root.join("f");
+        fs.write(&file, b"kept").unwrap();
+        fs.rename(&file, &file).unwrap();
+        assert_eq!(fs.read(&file).unwrap(), b"kept");
+        let dir = root.join("d");
+        fs.create_dir(&dir).unwrap();
+        fs.rename(&dir, &dir).unwrap();
+        assert!(fs.metadata(&dir).unwrap().is_dir());
+        let missing = root.join("missing");
+        assert!(fs.rename(&missing, &missing).is_err());
+        let orphan = root.join("absent").join("f");
+        assert!(fs.rename(&orphan, &orphan).is_err());
+        let under_file = file.join("f");
+        assert!(fs.rename(&under_file, &under_file).is_err());
+    });
+    on_mem(&|fs, root| {
+        let missing = root.join("missing");
+        assert_kind(fs.rename(&missing, &missing), VfsErrorKind::NotFound);
+        let orphan = root.join("absent").join("f");
+        assert_kind(fs.rename(&orphan, &orphan), VfsErrorKind::NotFound);
+        fs.write(&root.join("f"), b"x").unwrap();
+        let under_file = root.join("f").join("g");
+        assert_kind(
+            fs.rename(&under_file, &under_file),
+            VfsErrorKind::NotADirectory,
+        );
+    });
+}
+
+#[test]
 fn remove_dir_all_is_recursive() {
     on_both("remove_dir_all_is_recursive", |fs, root| {
         let d = root.join("tree");
@@ -154,6 +285,7 @@ fn metadata_and_exists_report_type_and_len() {
         let dm = fs.metadata(&d).unwrap();
         assert!(dm.is_dir());
         assert!(!dm.is_file());
+        assert_eq!(dm.len, 0, "a directory's length is zero");
 
         assert!(fs.exists(&f).unwrap());
         assert!(!fs.exists(&root.join("nope")).unwrap());
@@ -272,7 +404,7 @@ fn os_error_edge_cases_surface_typed_errors() {
     fs.write(&f, b"x").unwrap();
     assert!(fs.read_dir(&f).is_err());
     assert!(fs.remove_dir(&f).is_err());
-    assert!(fs.remove_file(&d).is_err());
+    assert_kind(fs.remove_file(&d), VfsErrorKind::IsADirectory);
     let d2 = root.join("d2");
     fs.create_dir(&d2).unwrap();
     fs.write(&d2.join("c"), b"y").unwrap();
@@ -290,7 +422,7 @@ fn mem_crash_loses_unsynced_writes() {
     fs.create_dir_all(Path::new("/d")).unwrap();
     fs.write(Path::new("/d/f"), b"never synced").unwrap();
     // Nothing was fsync'd, so a crash reverts to the (empty) durable state.
-    fs.simulate_crash();
+    let fs = fs.simulate_restart();
     assert!(!fs.exists(Path::new("/d/f")).unwrap());
 }
 
@@ -302,8 +434,17 @@ fn mem_fsynced_file_and_name_survive_crash() {
     fs.write(Path::new("/d/f"), b"payload").unwrap();
     fs.fsync(Path::new("/d/f")).unwrap(); // make the file bytes durable
     fs.fsync(Path::new("/d")).unwrap(); // make the file's name durable
-    fs.simulate_crash();
+    let fs = fs.simulate_restart();
     assert_eq!(fs.read(Path::new("/d/f")).unwrap(), b"payload");
+}
+
+#[test]
+fn mem_a_fsynced_file_directly_under_the_implicit_root_survives() {
+    let fs = MemFs::new();
+    fs.write(Path::new("/record"), b"payload").unwrap();
+    fs.fsync(Path::new("/record")).unwrap();
+    let fs = fs.simulate_restart();
+    assert_eq!(fs.read(Path::new("/record")).unwrap(), b"payload");
 }
 
 #[test]
@@ -313,7 +454,7 @@ fn mem_fsynced_bytes_without_dir_fsync_lose_the_name() {
     fs.fsync(Path::new("/d")).unwrap();
     fs.write(Path::new("/d/f"), b"payload").unwrap();
     fs.fsync(Path::new("/d/f")).unwrap(); // bytes durable, but the name is not
-    fs.simulate_crash();
+    let fs = fs.simulate_restart();
     // The containing directory was never fsync'd after the create, so the name
     // does not survive even though the bytes were flushed.
     assert!(!fs.exists(Path::new("/d/f")).unwrap());
@@ -326,7 +467,7 @@ fn mem_syncing_a_directory_does_not_make_its_own_name_durable() {
     fs.write(Path::new("/d/sub/f"), b"payload").unwrap();
     fs.fsync(Path::new("/d/sub/f")).unwrap();
     fs.fsync(Path::new("/d/sub")).unwrap(); // `sub`'s entries, not `sub` itself
-    fs.simulate_crash();
+    let fs = fs.simulate_restart();
     assert!(!fs.exists(Path::new("/d/sub")).unwrap());
 }
 
@@ -338,7 +479,7 @@ fn mem_syncing_the_parent_too_makes_a_new_directory_survive() {
     fs.fsync(Path::new("/d/sub/f")).unwrap();
     fs.fsync(Path::new("/d/sub")).unwrap();
     fs.fsync(Path::new("/d")).unwrap();
-    fs.simulate_crash();
+    let fs = fs.simulate_restart();
     assert_eq!(fs.read(Path::new("/d/sub/f")).unwrap(), b"payload");
 }
 
@@ -349,7 +490,7 @@ fn mem_syncing_the_parent_first_still_needs_the_child_synced() {
     fs.fsync(Path::new("/d")).unwrap(); // `sub`'s name is durable, its entries are not
     fs.write(Path::new("/d/sub/f"), b"payload").unwrap();
     fs.fsync(Path::new("/d/sub/f")).unwrap();
-    fs.simulate_crash();
+    let fs = fs.simulate_restart();
     assert!(fs.exists(Path::new("/d/sub")).unwrap());
     assert!(!fs.exists(Path::new("/d/sub/f")).unwrap());
 }
@@ -362,7 +503,7 @@ fn mem_an_unnamed_chain_is_lost_from_its_first_unsynced_link() {
     fs.fsync(Path::new("/d/a/b/f")).unwrap();
     fs.fsync(Path::new("/d/a/b")).unwrap();
     fs.fsync(Path::new("/d")).unwrap(); // names `a`, but `a`'s entry for `b` is not durable
-    fs.simulate_crash();
+    let fs = fs.simulate_restart();
     assert!(fs.exists(Path::new("/d/a")).unwrap());
     assert!(!fs.exists(Path::new("/d/a/b")).unwrap());
 }
@@ -383,7 +524,7 @@ fn mem_a_renamed_directory_keeps_its_durable_contents() {
     let fs = mem_with_durable_dir();
     fs.rename(Path::new("/d/x"), Path::new("/d/y")).unwrap();
     fs.fsync(Path::new("/d")).unwrap();
-    fs.simulate_crash();
+    let fs = fs.simulate_restart();
     assert_eq!(fs.read(Path::new("/d/y/f")).unwrap(), b"payload");
     assert!(!fs.exists(Path::new("/d/x")).unwrap());
 }
@@ -397,7 +538,7 @@ fn mem_a_directory_moved_across_parents_keeps_its_contents() {
         .unwrap();
     fs.fsync(Path::new("/d/other")).unwrap();
     fs.fsync(Path::new("/d")).unwrap();
-    fs.simulate_crash();
+    let fs = fs.simulate_restart();
     assert_eq!(fs.read(Path::new("/d/other/x/f")).unwrap(), b"payload");
     assert!(!fs.exists(Path::new("/d/x")).unwrap());
 }
@@ -411,7 +552,7 @@ fn mem_a_moved_directory_survives_its_old_parent_being_synced_first() {
         .unwrap();
     fs.fsync(Path::new("/d")).unwrap();
     fs.fsync(Path::new("/d/other")).unwrap();
-    fs.simulate_crash();
+    let fs = fs.simulate_restart();
     assert_eq!(fs.read(Path::new("/d/other/x/f")).unwrap(), b"payload");
     assert!(!fs.exists(Path::new("/d/x")).unwrap());
 }
@@ -423,7 +564,7 @@ fn mem_a_directory_renamed_over_an_empty_one_brings_its_contents() {
     fs.fsync(Path::new("/d")).unwrap();
     fs.rename(Path::new("/d/x"), Path::new("/d/y")).unwrap();
     fs.fsync(Path::new("/d")).unwrap();
-    fs.simulate_crash();
+    let fs = fs.simulate_restart();
     assert_eq!(fs.read(Path::new("/d/y/f")).unwrap(), b"payload");
 }
 
@@ -435,7 +576,7 @@ fn mem_a_renamed_directory_synced_before_its_parent_keeps_old_and_new_contents()
     fs.fsync(Path::new("/d/y/g")).unwrap();
     fs.fsync(Path::new("/d/y")).unwrap();
     fs.fsync(Path::new("/d")).unwrap();
-    fs.simulate_crash();
+    let fs = fs.simulate_restart();
     assert_eq!(fs.read(Path::new("/d/y/f")).unwrap(), b"payload");
     assert_eq!(fs.read(Path::new("/d/y/g")).unwrap(), b"later");
 }
@@ -446,7 +587,7 @@ fn mem_a_refused_removal_does_not_drop_what_a_renamed_directory_carries() {
     fs.rename(Path::new("/d/x"), Path::new("/d/y")).unwrap();
     assert!(fs.remove_dir(Path::new("/d/y")).is_err(), "not empty");
     fs.fsync(Path::new("/d")).unwrap();
-    fs.simulate_crash();
+    let fs = fs.simulate_restart();
     assert_eq!(fs.read(Path::new("/d/y/f")).unwrap(), b"payload");
 }
 
@@ -465,7 +606,7 @@ fn mem_a_directory_moved_out_of_a_renamed_one_keeps_its_contents() {
         .unwrap();
     fs.fsync(Path::new("/d/y")).unwrap();
     fs.fsync(Path::new("/d")).unwrap();
-    fs.simulate_crash();
+    let fs = fs.simulate_restart();
     assert_eq!(fs.read(Path::new("/d/z/f")).unwrap(), b"deep");
     assert!(fs.read_dir(Path::new("/d/y")).unwrap().is_empty());
 }
@@ -487,7 +628,7 @@ fn mem_a_recreated_directory_moved_out_of_a_renamed_one_does_not_inherit_old_con
         .unwrap();
     fs.fsync(Path::new("/d/y")).unwrap();
     fs.fsync(Path::new("/d")).unwrap();
-    fs.simulate_crash();
+    let fs = fs.simulate_restart();
     assert!(fs.read_dir(Path::new("/d/z")).unwrap().is_empty());
 }
 
@@ -510,7 +651,7 @@ fn mem_reclaims_the_data_of_files_no_tree_can_reach() {
     assert_eq!(fs.held_file_data(), (0, 0));
 
     fs.write(Path::new("/d/g"), b"volatile").unwrap();
-    fs.simulate_crash();
+    let fs = fs.simulate_restart();
     assert_eq!(fs.held_file_data(), (0, 0));
 }
 
@@ -520,7 +661,7 @@ fn mem_a_directory_recreated_at_its_own_path_starts_empty() {
     fs.remove_dir_all(Path::new("/d/x")).unwrap();
     fs.create_dir(Path::new("/d/x")).unwrap();
     fs.fsync(Path::new("/d")).unwrap();
-    fs.simulate_crash();
+    let fs = fs.simulate_restart();
     assert!(fs.read_dir(Path::new("/d/x")).unwrap().is_empty());
 }
 
@@ -530,7 +671,7 @@ fn mem_a_directory_renamed_away_and_replaced_does_not_inherit_its_contents() {
     fs.rename(Path::new("/d/x"), Path::new("/d/y")).unwrap();
     fs.create_dir(Path::new("/d/x")).unwrap();
     fs.fsync(Path::new("/d")).unwrap();
-    fs.simulate_crash();
+    let fs = fs.simulate_restart();
     assert!(fs.read_dir(Path::new("/d/x")).unwrap().is_empty());
     assert_eq!(fs.read(Path::new("/d/y/f")).unwrap(), b"payload");
 }
@@ -539,7 +680,7 @@ fn mem_a_directory_renamed_away_and_replaced_does_not_inherit_its_contents() {
 fn mem_an_unsynced_directory_rename_is_undone_by_a_crash() {
     let fs = mem_with_durable_dir();
     fs.rename(Path::new("/d/x"), Path::new("/d/y")).unwrap();
-    fs.simulate_crash();
+    let fs = fs.simulate_restart();
     assert_eq!(fs.read(Path::new("/d/x/f")).unwrap(), b"payload");
     assert!(!fs.exists(Path::new("/d/y")).unwrap());
 }
@@ -556,7 +697,7 @@ fn mem_a_nested_directory_moves_with_its_renamed_parent() {
 
     fs.rename(Path::new("/d/x"), Path::new("/d/y")).unwrap();
     fs.fsync(Path::new("/d")).unwrap();
-    fs.simulate_crash();
+    let fs = fs.simulate_restart();
     assert_eq!(fs.read(Path::new("/d/y/inner/f")).unwrap(), b"deep");
 }
 
@@ -567,14 +708,14 @@ fn mem_a_directory_recreated_after_removal_does_not_inherit_old_contents() {
     fs.remove_dir_all(Path::new("/d/y")).unwrap();
     fs.create_dir(Path::new("/d/y")).unwrap();
     fs.fsync(Path::new("/d")).unwrap();
-    fs.simulate_crash();
+    let fs = fs.simulate_restart();
     assert!(fs.read_dir(Path::new("/d/y")).unwrap().is_empty());
 }
 
 // ---------------------------------------------------------------------------
 // Exclusive locking (`D116`) -- the contract both backends honour, each at its
 // own scope. Cross-process behaviour is not testable here by construction; it is
-// the store's `LOCK-4` suite that spawns a real second process.
+// canopy-lock-holder's suite that spawns a real second process.
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -750,6 +891,15 @@ fn the_default_implementation_reports_unsupported() {
         .expect_err("the default offers no exclusion");
     assert_eq!(refused.kind(), VfsErrorKind::Unsupported);
     let refused = Bare
+        .lock_until(
+            Path::new("/d/.lock"),
+            LockMode::Exclusive,
+            LockSpan::File,
+            std::time::Instant::now(),
+        )
+        .expect_err("the default offers no bounded lock waits");
+    assert_eq!(refused.kind(), VfsErrorKind::Unsupported);
+    let refused = Bare
         .try_lock(
             Path::new("/d/x.lock"),
             crate::LockMode::Shared,
@@ -772,7 +922,7 @@ fn the_default_implementation_reports_unsupported() {
 }
 
 // ---------------------------------------------------------------------------
-// `open_output`: the handle a child writes into (`EO-17`).
+// `open_output`: the handle a child writes into.
 // ---------------------------------------------------------------------------
 
 /// The handle is a real file the opener can write through, the file is created
@@ -891,7 +1041,7 @@ fn a_vfs_error_converts_to_the_nearest_io_error_and_is_kept_as_its_source() {
 }
 
 // ---------------------------------------------------------------------------
-// `read_at`: the read of a file still being written (`EO-18`), on both backends.
+// `read_at`: the read of a file still being written, on both backends.
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -981,14 +1131,16 @@ fn read_at_reports_a_missing_file_and_a_directory_as_typed_errors() {
         // directory look like an empty file.
         for (offset, len) in [(0, 1), (0, 0), (1 << 20, 1), (1 << 20, 0)] {
             let directory = fs.read_at(root, offset, len).unwrap_err();
-            assert!(
-                matches!(
-                    directory.kind(),
-                    VfsErrorKind::IsADirectory | VfsErrorKind::PermissionDenied
-                ),
+            assert_eq!(
+                directory.kind(),
+                VfsErrorKind::IsADirectory,
                 "offset {offset} len {len}: {directory}"
             );
         }
+        assert_eq!(
+            fs.read(root).unwrap_err().kind(),
+            VfsErrorKind::IsADirectory
+        );
     });
 }
 

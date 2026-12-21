@@ -11,7 +11,7 @@ fn names(fs: &dyn Vfs, dir: &Path) -> Vec<String> {
         .read_dir(dir)
         .unwrap()
         .into_iter()
-        .map(|entry| entry.file_name.to_string_lossy().into_owned())
+        .map(|entry| entry.file_name)
         .collect();
     names.sort();
     names
@@ -134,7 +134,7 @@ fn a_crash_before_the_parent_is_synced_leaves_no_file() {
     fs.create_dir_all(root).unwrap();
     fs.fsync(root).unwrap();
     fs.publish_new(&root.join("record"), b"complete").unwrap();
-    fs.simulate_crash();
+    let fs = fs.simulate_restart();
     assert!(!fs.exists(&root.join("record")).unwrap());
 }
 
@@ -147,7 +147,7 @@ fn a_crash_after_the_parent_is_synced_leaves_the_whole_file() {
     fs.create_dir_all(root).unwrap();
     fs.publish_new(&root.join("record"), b"complete").unwrap();
     fs.fsync(root).unwrap();
-    fs.simulate_crash();
+    let fs = fs.simulate_restart();
     assert_eq!(fs.read(&root.join("record")).unwrap(), b"complete");
     fs.audit_refs();
 }
@@ -164,4 +164,28 @@ fn a_publication_can_be_made_to_fail_and_publishes_nothing() {
     assert!(!faulty.exists(path).unwrap());
     faulty.publish_new(path, b"y").unwrap();
     assert_eq!(faulty.read(path).unwrap(), b"y");
+}
+
+#[test]
+fn a_publications_staging_name_is_recognised_and_nothing_else_is() {
+    let marker = "marker";
+    for name in [
+        "marker.publishing.1-0",
+        "marker.publishing.x",
+        "marker.publishing.publishing.1",
+    ] {
+        assert!(crate::is_publication_staging_of(name, marker), "{name}");
+    }
+    for name in [
+        "marker",
+        "marker.publishing.",
+        "marker.publishing",
+        "markers.publishing.1",
+        ".marker.publishing.1",
+        "other.publishing.1",
+        "marker.published.1",
+        "",
+    ] {
+        assert!(!crate::is_publication_staging_of(name, marker), "{name}");
+    }
 }

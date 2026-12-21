@@ -98,7 +98,7 @@ fn quarantined(vfs: &Arc<dyn Vfs>, store: &Store, tree: &str, index: usize) -> V
     let mut names = match vfs.read_dir(&quarantine(store, tree, index)) {
         Ok(entries) => entries
             .into_iter()
-            .map(|entry| entry.file_name.to_string_lossy().into_owned())
+            .map(|entry| entry.file_name)
             .collect::<Vec<_>>(),
         Err(_) => Vec::new(),
     };

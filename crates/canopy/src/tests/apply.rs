@@ -365,7 +365,7 @@ fn a_committed_transaction_sweeps_its_staging() {
         );
         assert_eq!(
             node_entries(&vfs, &store, index),
-            vec![OsString::from("RECORD.JSON")],
+            vec![String::from("RECORD.JSON")],
             "replica {index} holds only the committed document"
         );
     }

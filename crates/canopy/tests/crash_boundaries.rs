@@ -169,7 +169,7 @@ fn blob_count(vfs: &Arc<dyn Vfs>, store: &Store, node: &NodePath) -> usize {
             continue;
         };
         for entry in entries {
-            let name = entry.file_name.to_string_lossy().into_owned();
+            let name = entry.file_name;
             if BlobName::parse(&name).map(|blob| blob.path_hash()) == Ok(path_hash) {
                 count += 1;
             }
@@ -286,9 +286,11 @@ fn sweep_through(op: FaultOp, label: &str, crash: bool, cut_points: u32) {
         // disk is still failing during recovery is a different scenario and not this one.
         gate.close();
         drop(store);
-        if crash {
-            faulty.inner().simulate_crash();
-        }
+        let vfs: Arc<dyn Vfs> = if crash {
+            Arc::new(faulty.simulate_restart())
+        } else {
+            vfs
+        };
 
         let recovered = Store::open(vfs.clone(), root.clone(), options())
             .unwrap_or_else(|e| panic!("{at}: recovery refused to open the store: {e:?}"));

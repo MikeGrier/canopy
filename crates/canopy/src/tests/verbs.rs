@@ -90,7 +90,7 @@ fn a_write_leaves_no_staging_orphan() {
         .unwrap();
     assert_eq!(
         node_entries(&vfs, &store, 0),
-        vec![OsString::from("RECORD.JSON")]
+        vec![String::from("RECORD.JSON")]
     );
 }
 

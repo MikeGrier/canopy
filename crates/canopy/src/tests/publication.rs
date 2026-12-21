@@ -125,12 +125,12 @@ fn a_failed_write_is_finished_by_the_next_open() {
 fn a_failed_write_is_finished_after_a_power_loss() {
     // The record was durable before the first rename, so it survives whatever the renames'
     // parent syncs did or did not make durable.
-    let (faulty, vfs, store) = faulty_store("power-loss", v2_fails_at_replica_2());
+    let (faulty, _, store) = faulty_store("power-loss", v2_fails_at_replica_2());
     let (node, d) = (name("tickets"), doc("record"));
     let root = store.root().to_path_buf();
     write_v2_short_of_replica_2(&store, &node, &d);
     drop(store);
-    faulty.inner().simulate_crash();
+    let vfs: Arc<dyn Vfs> = Arc::new(faulty.simulate_restart());
 
     let reopened = Store::open_unsourced(vfs, root).unwrap();
     assert_settled_on(&reopened, &node, &d, b"v2");
@@ -239,7 +239,7 @@ fn record_fsync_fails(
 
 #[test]
 fn a_record_that_did_not_reach_the_disk_moves_no_replica() {
-    let (faulty, vfs, store, gate) = record_fsync_fails("unrecorded", 1);
+    let (faulty, _, store, gate) = record_fsync_fails("unrecorded", 1);
     let (node, d) = (name("tickets"), doc("record"));
     let root = store.root().to_path_buf();
     gate.open();
@@ -248,7 +248,7 @@ fn a_record_that_did_not_reach_the_disk_moves_no_replica() {
         .expect_err("the record's fsync fails");
     assert_settled_on(&store, &node, &d, b"v1");
     drop(store);
-    faulty.inner().simulate_crash();
+    let vfs: Arc<dyn Vfs> = Arc::new(faulty.simulate_restart());
 
     let reopened = Store::open_unsourced(vfs, root).unwrap();
     assert_settled_on(&reopened, &node, &d, b"v1");
@@ -293,7 +293,7 @@ fn a_settle_interrupted_by_a_power_loss_is_finished_by_the_reopen() {
             Fault::io_error(),
             When::Once,
         );
-    let (faulty, vfs, store) = faulty_store("interrupted-settle", policy);
+    let (faulty, _, store) = faulty_store("interrupted-settle", policy);
     let (node, d) = (name("tickets"), doc("record"));
     let root = store.root().to_path_buf();
     store
@@ -307,7 +307,7 @@ fn a_settle_interrupted_by_a_power_loss_is_finished_by_the_reopen() {
         .update_document_as(Swap::new(&node, doc("other"), body(b"x")), &nonce("t1"))
         .expect_err("the roll-forward fails at replica 1");
     drop(store);
-    faulty.inner().simulate_crash();
+    let vfs: Arc<dyn Vfs> = Arc::new(faulty.simulate_restart());
 
     let reopened = Store::open_unsourced(vfs, root).unwrap();
     assert_settled_on(&reopened, &node, &d, b"v2");
@@ -318,7 +318,7 @@ fn a_clear_that_did_not_reach_the_disk_cannot_roll_a_later_write_back() {
     // T25: the clear's truncation is live but not durable. A later transaction moves the
     // document on; unless its settle syncs the empty file first, a crash restores the record
     // and the reopen rolls the document back to the version the record names.
-    let (faulty, vfs, store, gate) = record_fsync_fails("unsynced-clear", 2);
+    let (faulty, _, store, gate) = record_fsync_fails("unsynced-clear", 2);
     let (node, d) = (name("tickets"), doc("record"));
     let root = store.root().to_path_buf();
     gate.open();
@@ -331,7 +331,7 @@ fn a_clear_that_did_not_reach_the_disk_cannot_roll_a_later_write_back() {
         .update_document_as(Swap::new(&node, d.clone(), body(b"v3")), &nonce("t3"))
         .unwrap();
     drop(store);
-    faulty.inner().simulate_crash();
+    let vfs: Arc<dyn Vfs> = Arc::new(faulty.simulate_restart());
 
     let reopened = Store::open_unsourced(vfs, root).unwrap();
     assert_settled_on(&reopened, &node, &d, b"v3");
@@ -540,7 +540,7 @@ fn a_migrated_root_opens_with_its_documents() {
 fn a_migration_survives_a_power_loss() {
     let (faulty, vfs, root) = root_at_version(MIGRATABLE_FORMAT_VERSION);
     Store::migrate(Arc::clone(&vfs), root.clone()).unwrap();
-    faulty.inner().simulate_crash();
+    let vfs: Arc<dyn Vfs> = Arc::new(faulty.simulate_restart());
     assert_eq!(
         marker_version(&vfs, &root),
         u64::from(GENESIS_FORMAT_VERSION)
@@ -622,7 +622,7 @@ fn an_interrupted_migration_leaves_the_old_version_and_can_be_run_again() {
 
     gate.open();
     Store::migrate(Arc::clone(&vfs), root.clone()).expect_err("the marker's rename fails");
-    faulty.inner().simulate_crash();
+    let vfs: Arc<dyn Vfs> = Arc::new(faulty.simulate_restart());
     assert_eq!(
         marker_version(&vfs, &root),
         u64::from(MIGRATABLE_FORMAT_VERSION)

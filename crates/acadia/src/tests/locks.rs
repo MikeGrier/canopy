@@ -36,6 +36,70 @@ fn a_lock_creates_its_file_and_keeps_what_is_already_there() {
     });
 }
 
+#[cfg(unix)]
+#[test]
+fn native_lock_open_does_not_follow_a_symlink() {
+    use std::os::unix::fs::symlink;
+
+    on_os("lock-no-symlink", &|fs: &dyn Vfs, root: &Path| {
+        for exclusive in [false, true] {
+            let target = root.join(if exclusive {
+                "exclusive-target.lock"
+            } else {
+                "range-target.lock"
+            });
+            let link = root.join(if exclusive {
+                "exclusive-link.lock"
+            } else {
+                "range-link.lock"
+            });
+            symlink(&target, &link).unwrap();
+            let result = if exclusive {
+                fs.lock_exclusive(&link)
+            } else {
+                fs.try_lock(&link, EXCLUSIVE, LockSpan::File)
+            };
+            assert!(result.is_err());
+            assert!(!target.exists(), "locking a symlink created its target");
+            assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
+        }
+    });
+}
+
+#[test]
+fn lock_existing_does_not_create_its_file() {
+    on_both("lock-existing", |fs, root| {
+        let path = root.join("existing.lock");
+        assert_kind(
+            fs.lock_existing(&path, EXCLUSIVE, LockSpan::File),
+            VfsErrorKind::NotFound,
+        );
+        assert!(!fs.exists(&path).unwrap());
+        fs.write(&path, b"kept").unwrap();
+        let guard = fs.lock_existing(&path, EXCLUSIVE, LockSpan::File).unwrap();
+        drop(guard);
+        assert_eq!(fs.read(&path).unwrap(), b"kept");
+    });
+}
+
+#[test]
+fn a_lock_follows_its_file_through_a_rename() {
+    on_both("lock-follows-the-file", |fs, root| {
+        let (first, second) = (root.join("a.lock"), root.join("b.lock"));
+        let held = fs.try_lock(&first, EXCLUSIVE, range(0, 1)).unwrap();
+        fs.rename(&first, &second).unwrap();
+        assert_kind(
+            fs.try_lock(&second, EXCLUSIVE, range(0, 1)),
+            VfsErrorKind::Locked,
+        );
+        let fresh = fs
+            .try_lock(&first, EXCLUSIVE, range(0, 1))
+            .expect("a new file at the old name is not the locked one");
+        drop((held, fresh));
+        drop(fs.try_lock(&second, EXCLUSIVE, range(0, 1)).unwrap());
+    });
+}
+
 #[test]
 fn two_guards_in_one_process_are_two_holders() {
     on_both("lock-two-guards", |fs, root| {
@@ -280,7 +344,7 @@ fn another_process_shares_the_tree_and_contends_for_its_locks() {
 }
 
 #[test]
-fn abandoning_a_process_releases_its_locks_without_its_guards() {
+fn abandoning_a_process_releases_its_locks_and_refuses_later_operations() {
     let survivor = MemFs::new();
     survivor.create_dir_all(Path::new("/d")).unwrap();
     let dying = survivor.another_process();
@@ -297,9 +361,9 @@ fn abandoning_a_process_releases_its_locks_without_its_guards() {
     drop((guard, root_guard));
     assert_kind(
         dying.try_lock(lock, SHARED, range(0, 4)),
-        VfsErrorKind::Locked,
+        VfsErrorKind::ProcessEnded,
     );
-    assert_kind(dying.lock_exclusive(root_lock), VfsErrorKind::Locked);
+    assert_kind(dying.lock_exclusive(root_lock), VfsErrorKind::ProcessEnded);
     drop((taken, root_taken));
 }
 
@@ -325,18 +389,28 @@ fn abandoning_one_process_leaves_every_other_process_its_locks() {
 }
 
 #[test]
-fn a_crash_loses_storage_and_leaves_the_locks_held() {
+fn a_crash_loses_storage_and_releases_every_lock() {
     let fs = MemFs::new();
     fs.create_dir_all(Path::new("/d")).unwrap();
-    let held = fs
-        .try_lock(Path::new("/d/x.lock"), EXCLUSIVE, LockSpan::File)
+    let kept = fs
+        .try_lock(Path::new("/d/kept.lock"), EXCLUSIVE, LockSpan::File)
         .unwrap();
-    fs.simulate_crash();
-    assert_kind(
-        fs.try_lock(Path::new("/d/x.lock"), EXCLUSIVE, LockSpan::File),
-        VfsErrorKind::Locked,
+    // A direct entry of the implicit root is durable once it is itself synced.
+    fs.fsync(Path::new("/d")).unwrap();
+    let lost = fs
+        .try_lock(Path::new("/d/lost.lock"), EXCLUSIVE, LockSpan::File)
+        .unwrap();
+    let fs = fs.simulate_restart();
+    drop(
+        fs.try_lock(Path::new("/d/kept.lock"), EXCLUSIVE, LockSpan::File)
+            .expect("the old lock was released"),
     );
-    drop(held);
+    // The crash lost the file the lock was on; the name's new file is another one.
+    drop(
+        fs.try_lock(Path::new("/d/lost.lock"), EXCLUSIVE, LockSpan::File)
+            .unwrap(),
+    );
+    drop((kept, lost));
 }
 
 #[test]
@@ -383,6 +457,82 @@ fn a_lock_can_be_made_to_fail_and_is_otherwise_forwarded() {
         VfsErrorKind::Locked,
     );
     faulty.inner().abandon();
-    drop(faulty.try_lock(lock, SHARED, LockSpan::File).unwrap());
+    assert_kind(
+        faulty.try_lock(lock, SHARED, LockSpan::File),
+        VfsErrorKind::ProcessEnded,
+    );
     drop(held);
+}
+
+#[test]
+fn a_mem_lock_taken_while_a_write_is_checked_waits_for_that_write() {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::{Mutex, mpsc};
+    use std::time::Duration;
+
+    let fs = MemFs::new();
+    let path = Path::new("/f");
+    fs.write(path, b"old").unwrap();
+    let reader = fs.another_process();
+    let (checked_tx, checked) = mpsc::channel();
+    let (go, go_rx) = mpsc::channel::<()>();
+    let go_rx = Mutex::new(go_rx);
+    let armed = AtomicBool::new(true);
+    fs.after_lock_check(move || {
+        if armed.swap(false, Ordering::AcqRel) {
+            checked_tx.send(()).unwrap();
+            go_rx.lock().unwrap().recv().unwrap();
+        }
+    });
+    let (locked_tx, locked) = mpsc::channel();
+    let (reread, reread_rx) = mpsc::channel::<()>();
+    std::thread::scope(|scope| {
+        let writer = scope.spawn(|| fs.write(path, b"new"));
+        checked.recv().unwrap();
+        let reader = &reader;
+        let holder = scope.spawn(move || {
+            let lock = reader.try_lock(path, SHARED, LockSpan::File).unwrap();
+            let first = reader.read(path).unwrap();
+            locked_tx.send(()).unwrap();
+            reread_rx.recv().unwrap();
+            let second = reader.read(path).unwrap();
+            drop(lock);
+            (first, second)
+        });
+        let locked_early =
+            test_timers::mpsc::recv_timeout(&locked, Duration::from_millis(100)).is_ok();
+        go.send(()).unwrap();
+        let written = writer.join().unwrap();
+        if !locked_early {
+            let _ = locked.recv();
+        }
+        // Released before any assertion, so a failure cannot leave the holder parked.
+        let _ = reread.send(());
+        let (first, second) = holder.join().unwrap();
+        written.expect("the checked write lands");
+        assert_eq!(
+            first, second,
+            "a shared lock's bytes changed while it was held"
+        );
+        assert_eq!(first, b"new", "the lock was taken after the checked write");
+    });
+}
+
+#[test]
+fn a_mem_operation_that_touches_no_bytes_is_not_refused_by_a_lock() {
+    let fs = MemFs::new();
+    let path = Path::new("/f");
+    fs.write(path, b"0123456789").unwrap();
+    let holder = fs.another_process();
+    let lock = holder.try_lock(path, EXCLUSIVE, LockSpan::File).unwrap();
+    assert_eq!(fs.read_at(path, 5, 0).unwrap(), b"");
+    assert_eq!(fs.read_at(path, 10, 1).unwrap(), b"");
+    assert_eq!(fs.read_at(path, 20, 4).unwrap(), b"");
+    fs.append(path, b"").unwrap();
+    fs.truncate(path, 10).unwrap();
+    assert_kind(fs.read_at(path, 9, 1), VfsErrorKind::Locked);
+    assert_kind(fs.append(path, b"x"), VfsErrorKind::Locked);
+    assert_kind(fs.truncate(path, 9), VfsErrorKind::Locked);
+    drop(lock);
+    assert_eq!(fs.read(path).unwrap(), b"0123456789");
 }

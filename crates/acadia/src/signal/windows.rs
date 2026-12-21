@@ -9,10 +9,47 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, ThreadId};
 use std::time::Duration;
 
-use win_sync_sys::{Event, ResetMode, WaitOnlyEvent, WaitOutcome, wait_for_single_object};
-use windows_threadpool_sys::wait::ThreadpoolWait;
+use win_sync_sys::{
+    Event, ResetMode, SealedWaitOnlyEvent as RawSealedWaitOnlyEvent, WaitOnlyEvent, WaitOutcome,
+    wait_for_single_object,
+};
+use windows_threadpool_sys::wait::{
+    SealedThreadpoolWait, SealedWaitActivation, SealedWaitableHandle, ThreadpoolWait,
+};
 
 use super::{Callback, Registration, Signal, Watch, run_callback, sealed, wait_until_deadline};
+
+#[cfg(test)]
+mod sealed_tests;
+
+/// A sealed wait capability whose reset mode is known to be manual.
+#[derive(Clone)]
+pub struct SealedWaitOnlyEvent {
+    event: RawSealedWaitOnlyEvent,
+}
+
+impl std::fmt::Debug for SealedWaitOnlyEvent {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SealedWaitOnlyEvent")
+            .finish_non_exhaustive()
+    }
+}
+
+impl SealedWaitOnlyEvent {
+    pub fn wait_object(&self) -> win_sync_sys::WaitObject<'_> {
+        self.event.wait_object()
+    }
+
+    /// Registers a Windows thread-pool wait without exposing the event handle or weakening its
+    /// known manual-reset provenance.
+    pub fn threadpool_wait<F>(self, callback: F) -> io::Result<SealedThreadpoolWait>
+    where
+        F: Fn(&SealedWaitActivation<'_>) + Send + Sync + 'static,
+    {
+        SealedThreadpoolWait::new(SealedWaitableHandle::from(self.event), callback, None)
+    }
+}
 
 /// A [`Signal`] that is a Windows manual-reset event, a `win-sync-sys` [`Event`]: raised by
 /// setting it, lowered by resetting it, and signalled to every wait while it is raised.
@@ -45,6 +82,43 @@ impl EventSignal {
     pub fn wait_only(&self) -> io::Result<WaitOnlyEvent> {
         self.event.duplicate_wait_only()
     }
+
+    /// Duplicates the event into the published sealed type, whose handle is reachable only
+    /// through an unsafe wait-only borrow. The owner retains its unsealed control operations.
+    ///
+    /// ```compile_fail
+    /// use acadia::{EventSignal, Signal};
+    /// use std::os::windows::io::{AsHandle, OwnedHandle};
+    /// let wait = EventSignal::new().unwrap().sealed_wait_only().unwrap();
+    /// let handle = wait.as_handle();
+    /// ```
+    ///
+    /// ```compile_fail
+    /// use acadia::{EventSignal, Signal};
+    /// let wait = EventSignal::new().unwrap().sealed_wait_only().unwrap();
+    /// let handle: std::os::windows::io::OwnedHandle = wait.into();
+    /// ```
+    ///
+    /// ```compile_fail
+    /// use acadia::{EventSignal, Signal};
+    /// let wait = EventSignal::new().unwrap().sealed_wait_only().unwrap();
+    /// let handle = wait.as_waitable_handle();
+    /// ```
+    ///
+    /// ```compile_fail
+    /// use windows_threadpool_sys::wait::SealedWaitActivation;
+    /// fn extract(activation: &SealedWaitActivation<'_>) { let handle = activation.handle(); }
+    /// ```
+    ///
+    /// ```compile_fail
+    /// use windows_threadpool_sys::wait::SealedThreadpoolWait;
+    /// fn extract(wait: SealedThreadpoolWait) { let handle = wait.into_handle(); }
+    /// ```
+    pub fn sealed_wait_only(&self) -> io::Result<SealedWaitOnlyEvent> {
+        Ok(SealedWaitOnlyEvent {
+            event: self.event.duplicate_sealed_wait_only()?,
+        })
+    }
 }
 
 impl Signal for EventSignal {
@@ -63,7 +137,7 @@ impl Signal for EventSignal {
     }
 
     fn wait(&self, timeout: Duration) -> io::Result<bool> {
-        wait_native(self.event.as_handle(), timeout)
+        wait_native(self, timeout)
     }
 
     fn watch<F>(&self, callback: F) -> io::Result<Watch>
@@ -160,17 +234,56 @@ impl Drop for PoolWatch {
 /// longer wait is made of several.
 const LONGEST_PLATFORM_WAIT: Duration = Duration::from_millis(u32::MAX as u64 - 1);
 
-/// Waits with `WaitForSingleObject` until `handle` is signalled or `timeout` has passed, and
-/// reports whether it was signalled: the platform's own wait, for a caller that holds only the
-/// handle a signal or a doorbell lends through `AsHandle`. Like [`Signal::wait`], it never
-/// reports `false` before `timeout` has passed.
-pub fn wait_native(handle: BorrowedHandle<'_>, timeout: Duration) -> io::Result<bool> {
+/// A manual-reset event [`wait_native`] observes without changing it. Sealed to capabilities
+/// known to come from a manual-reset event; a wait on an auto-reset event consumes its level.
+pub trait NativeEvent: sealed::Sealed + AsHandle {}
+
+impl NativeEvent for EventSignal {}
+
+/// Waits with `WaitForSingleObject` until `event` is signalled or `timeout` has passed, and
+/// reports whether it was signalled: the platform's own wait, for a caller that holds an event a
+/// signal lends. Like [`Signal::wait`], it never reports `false` before `timeout` has passed.
+///
+/// An auto-reset event is refused, since waiting consumes its level:
+///
+/// ```compile_fail,E0277
+/// use win_sync_sys::{Event, ResetMode};
+/// let event = Event::new(ResetMode::Auto, true).unwrap();
+/// let _ = acadia::wait_native(&event, std::time::Duration::ZERO);
+/// ```
+pub fn wait_native(event: &impl NativeEvent, timeout: Duration) -> io::Result<bool> {
+    let handle = event.as_handle();
     wait_until_deadline(timeout, |remaining| {
         match wait_for_single_object(handle, Some(remaining.min(LONGEST_PLATFORM_WAIT)))? {
             WaitOutcome::Signalled => Ok(true),
             WaitOutcome::TimedOut => Ok(false),
             other => Err(io::Error::other(format!(
                 "a wait on an event ended as {other:?}"
+            ))),
+        }
+    })
+}
+
+/// Waits on a capability made from an [`EventSignal`]'s manual-reset event, without extracting
+/// its handle or changing its level. As with [`Signal::wait`], a timeout is never reported before
+/// its bound passes.
+///
+/// A reset-mode-blind capability from `win_sync_sys` is refused, because a wait on an auto-reset
+/// event consumes its level:
+///
+/// ```compile_fail,E0308
+/// use win_sync_sys::{Event, ResetMode};
+/// let event = Event::new(ResetMode::Auto, true).unwrap();
+/// let wait = event.duplicate_sealed_wait_only().unwrap();
+/// let _ = acadia::wait_sealed(&wait, std::time::Duration::ZERO);
+/// ```
+pub fn wait_sealed(event: &SealedWaitOnlyEvent, timeout: Duration) -> io::Result<bool> {
+    wait_until_deadline(timeout, |remaining| {
+        match wait_for_single_object(&event.event, Some(remaining.min(LONGEST_PLATFORM_WAIT)))? {
+            WaitOutcome::Signalled => Ok(true),
+            WaitOutcome::TimedOut => Ok(false),
+            other => Err(io::Error::other(format!(
+                "a sealed event wait ended as {other:?}"
             ))),
         }
     })

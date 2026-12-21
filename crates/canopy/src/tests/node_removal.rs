@@ -208,7 +208,7 @@ fn an_empty_node_is_removed_from_every_partition() {
     // Every partition, not just the one a reader happens to consult.
     for index in 0..3 {
         assert!(
-            !node_entries(&_vfs, &store, index).contains(&OsString::from("AA")),
+            !node_entries(&_vfs, &store, index).contains(&String::from("AA")),
             "partition {index} still holds the node directory"
         );
     }
