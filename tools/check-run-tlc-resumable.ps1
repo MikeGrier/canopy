@@ -46,6 +46,7 @@ $outPath = Join-Path $profileOut 'SharedPublicationCheck-FaultFree-OneClient-Tra
 Assert-True (Test-Path -LiteralPath $manifestPath) "manifest missing at $manifestPath"
 $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
 Assert-True ([bool]$manifest.profile) 'manifest.profile should be true'
+Assert-True ($manifest.runId -and (Get-Content -LiteralPath $outPath -Raw) -match "run-tlc: run $($manifest.runId)") 'profile manifest has no matching log identity'
 Assert-True ($manifest.profileEvery -eq 100) "manifest.profileEvery=$($manifest.profileEvery)"
 Assert-True ($manifest.stateRoot -eq (Join-Path $profileOut 'states/SharedPublicationCheck-FaultFree-OneClient-Transactions')) 'profile manifest has no isolated state root'
 Assert-True (Test-Path -LiteralPath $manifest.stampPath) "stamp missing at $($manifest.stampPath)"
@@ -231,6 +232,7 @@ $finalLog = [IO.File]::ReadAllText($toyLog)
 Assert-True ($finalLog -match 'Model checking completed\. No error has been found\.') 'resumed run did not complete cleanly'
 $toyManifest = Get-Content -LiteralPath (Join-Path $toyOut 'ResumableToy.manifest.json') -Raw | ConvertFrom-Json
 Assert-True (@($toyManifest.resumes).Count -eq 1) "expected 1 resume entry, got $(@($toyManifest.resumes).Count)"
+Assert-True ($toyManifest.runId -and @([regex]::Matches($finalLog, "run-tlc: run $($toyManifest.runId)")).Count -eq 2) 'fresh and resumed logs did not retain the same identity'
 Write-Host '   PASS: valid resume completed cleanly with provenance recorded.'
 
     if (-not $other.HasExited) { $other.WaitForExit(300000) | Out-Null }

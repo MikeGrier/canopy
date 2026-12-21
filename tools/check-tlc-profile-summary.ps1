@@ -43,4 +43,32 @@ foreach ($case in $cases) {
     }
 }
 
+function Check-Stamp([string]$name, [string[]]$logLines, [string]$stampId, [bool]$matches) {
+    $inputPath = Join-Path $work "$name.out"
+    $outputPath = Join-Path $work "$name.md"
+    $stampPath = Join-Path $work "$name-stamp.json"
+    [IO.File]::WriteAllText($inputPath, ($logLines -join "`n") + "`n", $utf8)
+    $stamp = [ordered]@{
+        runId = $stampId; config = 'fixture.cfg'; spec = 'fixture.tla'
+        modelFingerprint = 'fixture-fingerprint'; profileEvery = 777
+    }
+    [IO.File]::WriteAllText($stampPath, ($stamp | ConvertTo-Json) + "`n", $utf8)
+    & pwsh -NoProfile -File $summarizer -InputPath $inputPath -OutputPath $outputPath `
+        -SamplesPath (Join-Path $work "$name-samples.txt") -StampPath $stampPath *> $null
+    if ($LASTEXITCODE -ne 0) { throw "Summarizer failed for $name" }
+    $summary = [IO.File]::ReadAllText($outputPath)
+    if ($matches) {
+        if (-not $summary.Contains('fixture-fingerprint') -or -not $summary.Contains('Sample interval: 777')) { throw "Matching stamp was ignored: $name" }
+    } elseif ($summary.Contains('fixture-fingerprint') -or $summary.Contains('Sample interval: 777') -or
+              -not $summary.Contains('_ignored: the stamp has no matching run identifier in this log_')) {
+        throw "Mismatched stamp was accepted: $name"
+    }
+}
+
+Check-Stamp 'matching-stamp' @('run-tlc: run current', 'Model checking completed. No error has been found.') 'current' $true
+Check-Stamp 'wrong-stamp' @('run-tlc: run current', 'Model checking completed. No error has been found.') 'previous' $false
+Check-Stamp 'old-log' @('Model checking completed. No error has been found.') 'previous' $false
+Check-Stamp 'multiple-run-ids' @('run-tlc: run one', 'run-tlc: run two') 'one' $false
+Check-Stamp 'repeated-run-id' @('run-tlc: run current', 'run-tlc: run current') 'current' $true
+
 Write-Output 'TLC profile completion duration parsing passed'

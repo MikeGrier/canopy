@@ -3746,3 +3746,17 @@ exactly 106,378 again.
 `SharedPublicationCheck-Witness-FaultFreeEachWriterPublishes` was reported over the item-tier
 threshold by a second sweep (74 seconds after 68), as [M20S](#full-sweep-findings) said the next
 sweep would decide, and is now tagged milestone.
+
+## Moved 2026-12-21 -- <a id="pr19-profile-provenance"></a>M20U -- PR 19 profile provenance
+
+### <a id="profile-requested-model"></a><a id="m20u-1"></a>M20U-1 -- Both profile runners split the requested publication model. *(completed 2026-12-21)*
+
+Both runners pass `SharedPublication.tla` beside the requested spec to the splitter. An alternate
+model's copied raw file and split actions are verified for ordinary and resumable profiling.
+
+### <a id="profile-run-stamp"></a><a id="m20u-2"></a>M20U-2 -- Profile stamps are bound to the log's run identifier. *(completed 2026-12-21)*
+
+Each fresh run records a distinct identifier, and resumable checkpoints retain it. The summarizer
+ignores and reports stamps without a matching identifier, including stamps from an earlier profile
+or unmarked historical logs. The ordinary timed runner copies output incrementally so a live log
+can be summarized, and the checkpoint regression confirms that a resume retains the same run.

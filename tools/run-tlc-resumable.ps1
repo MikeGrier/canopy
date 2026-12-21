@@ -18,7 +18,8 @@
 # -Resume validates the recovery manifest against the current model, config, profile inputs,
 # TLC jar, JDK, and checkpoint settings, refusing with exit code 2 after any incompatible change
 # or an interrupted checkpoint. HeapGB and FingerprintGB may be changed on resume; workers and fp
-# must match the checkpoint's settings.chkpt.
+# must match the checkpoint's settings.chkpt. The log and stamp retain the fresh run's identifier
+# across resumes.
 #
 # Exit code is TLC's own (0 when every invariant and property holds), or 2 for usage/manifest/
 # checkpoint validation errors.
@@ -90,6 +91,7 @@ $outFile = Join-Path $outDirPath "$name.out"
 $manifestFile = Join-Path $outDirPath "$name.manifest.json"
 $stateRoot = Join-Path $outDirPath "states\$name"
 $utf8 = New-Object Text.UTF8Encoding($false)
+$runId = $null
 
 function Get-EffectiveInputs([string]$spec, [string]$config) {
     $modules = [ordered]@{}
@@ -199,6 +201,13 @@ if ($Resume) {
     }
 
     $lines = Get-Content -LiteralPath $outFile
+    if ($manifest.PSObject.Properties['runId'] -and $manifest.runId) {
+        $runId = $manifest.runId
+        if ((Get-TlcLogRunId ($lines -join "`n")) -ne $runId) {
+            Write-Error "cannot resume: $outFile does not belong to manifest run $runId" -ErrorAction Continue
+            exit 2
+        }
+    }
     $begun = @($lines | Select-String -Pattern '^Checkpointing of run (.+)$')
     $completed = @($lines | Select-String -Pattern '^Checkpointing completed at ')
     if ($begun.Count -eq 0 -or $completed.Count -eq 0) {
@@ -260,6 +269,7 @@ if ($Resume) {
     $manifestJson = ($manifest | ConvertTo-Json -Depth 6) -replace "`r`n", "`n"
     [IO.File]::WriteAllText($manifestFile, "$manifestJson`n", $utf8)
 
+    Write-TlcRunMarker $outFile $runId $true
     if ($effectiveProfile -and $stampPath -and (Test-Path -LiteralPath $stampPath)) {
         $stampObj = Get-Content -LiteralPath $stampPath -Raw | ConvertFrom-Json
         $stampResumes = @()
@@ -278,10 +288,12 @@ if ($Resume) {
     }
     Add-Content -LiteralPath $outFile -Value "=== resumed $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') from $runDir with fp $Fp, workers $Workers, heap ${HeapGB}g, fingerprints ${FingerprintGB}g"
 } else {
+    $runId = [guid]::NewGuid().ToString()
     if ($effectiveProfile) {
         $profileRoot = Join-Path $outDirPath "profile\$name"
         New-Item -ItemType Directory -Force -Path $profileRoot | Out-Null
         $generator = @(
+            '-Spec', (Get-PublicationSourceSpec $originalSpecPath),
             '-Config', $originalConfigPath,
             '-OutputDirectory', $profileRoot
         )
@@ -298,6 +310,7 @@ if ($Resume) {
         $effectiveConfigPath = Join-Path $profileRoot ([IO.Path]::GetFileName($originalConfigPath))
         $stampPath = Join-Path $profileRoot 'stamp.json'
         $stamp = [ordered]@{
+            runId = $runId
             config = $configRel
             spec = $specRel
             modelFingerprint = $modelFingerprint
@@ -322,6 +335,7 @@ if ($Resume) {
 
     $manifest = [ordered]@{
         version = 2
+        runId = $runId
         spec = $specRel
         config = $configRel
         configSha256 = $configSha256
@@ -347,6 +361,7 @@ if ($Resume) {
     [IO.File]::WriteAllText($manifestFile, "$manifestJson`n", $utf8)
 
     Remove-Item -LiteralPath $outFile -ErrorAction SilentlyContinue
+    Write-TlcRunMarker $outFile $runId $false
     $tlcArgs = @('-config', $effectiveConfigPath, '-workers', $Workers, '-checkpoint', $CheckpointMinutes,
         '-cleanup', '-noGenerateSpecTE', '-metadir', $stateRoot)
     if ($effectiveProfile -and $effectiveInstruments -in @('all', 'coverage')) {

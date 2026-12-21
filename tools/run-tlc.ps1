@@ -24,7 +24,8 @@
 # a liveness property is refused, since a truncated graph decides nothing about one.
 # -Profile writes a stamp (model fingerprint, TLC, JDK, settings) under
 # .scratch/tlc/profile/<config-name>/ when the run starts, and summarizes the log when TLC exits;
-# for a run stopped before that, run tools/tlc-profile-summary.ps1 on the log.
+# for a run stopped before that, run tools/tlc-profile-summary.ps1 on the log. A run identifier
+# in the log binds its stamp; a later non-profile run cannot inherit it.
 # -TimeLimitMinutes M stops TLC after M minutes; a breadth-first run stopped there has still checked
 # every state shallower than the depth it reached, so it finds defects without being a closure. Its
 # output is written to the log only, and its tail is printed when it ends. -Simulate runs TLC's
@@ -60,6 +61,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'lib/Tlc.ps1')
 
 if (-not (Test-Path -LiteralPath $Spec)) {
     Write-Error "spec not found: $Spec"
@@ -117,6 +119,8 @@ $outDir = Join-Path $repoRoot '.scratch\tlc'
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 $name = [System.IO.Path]::GetFileNameWithoutExtension($Config)
 $outFile = Join-Path $outDir "$name.out"
+$runId = [guid]::NewGuid().ToString()
+$stopped = $false
 
 $specPath = (Resolve-Path -LiteralPath $Spec).Path
 $configPath = (Resolve-Path -LiteralPath $Config).Path
@@ -124,6 +128,7 @@ if ($Profile) {
     $profileRoot = Join-Path $outDir "profile\$name"
     New-Item -ItemType Directory -Force -Path $profileRoot | Out-Null
     $generator = @(
+        '-Spec', (Get-PublicationSourceSpec $specPath),
         '-Config', $configPath,
         '-OutputDirectory', $profileRoot
     )
@@ -141,10 +146,10 @@ if ($Profile) {
 
     # The stamp tlc-profile-summary.ps1 copies into the summary: what model and toolchain the run
     # checked, taken when it starts, so an edit made while a multi-day run is going cannot change it.
-    . (Join-Path $PSScriptRoot 'lib/Tlc.ps1')
     $originalSpec = (Resolve-Path -LiteralPath $Spec).Path
     $javaVersion = (& java -version 2>&1 | Select-Object -First 1).ToString()
     $stamp = [ordered]@{
+        runId = $runId
         config = [IO.Path]::GetRelativePath($repoRoot, (Resolve-Path -LiteralPath $Config).Path).Replace('\', '/')
         spec = [IO.Path]::GetRelativePath($repoRoot, $originalSpec).Replace('\', '/')
         modelFingerprint = Get-ModelFingerprint $repoRoot (Split-Path -Parent $originalSpec) @(
@@ -201,6 +206,18 @@ if ($Depth -gt 0 -and -not $Simulate) {
     $configPath = $boundConfig
 }
 
+# The marker precedes TLC's output in both ordinary and timed runs, including when profiling is off.
+Write-TlcRunMarker $outFile $runId $false
+function Copy-TlcRunOutput([IO.FileStream]$source, [IO.FileStream]$destination) {
+    $buffer = [byte[]]::new(65536)
+    $read = $source.Read($buffer, 0, $buffer.Length)
+    while ($read -gt 0) {
+        $destination.Write($buffer, 0, $read)
+        $destination.Flush()
+        $read = $source.Read($buffer, 0, $buffer.Length)
+    }
+}
+
 # TLC resolves EXTENDS against the spec's directory, so run from there; a depth-bounded run's
 # generated module finds the specification through TLA-Library.
 Push-Location (Split-Path -Parent $specPath)
@@ -225,21 +242,35 @@ try {
         '-noGenerateSpecTE',
         $specPath
     )
-    $stopped = $false
     if ($TimeLimitMinutes -gt 0) {
         $errFile = "$outFile.stderr"
+        $rawFile = "$outFile.stdout"
         $quoted = $arguments | ForEach-Object {
             if ("$_" -match '[\s"]') { '"' + ("$_" -replace '"', '\"') + '"' } else { "$_" }
         }
         $process = Start-Process java -ArgumentList ($quoted -join ' ') -NoNewWindow -PassThru `
-            -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+            -RedirectStandardOutput $rawFile -RedirectStandardError $errFile
         # The exit code is only retained once the handle has been opened.
         $null = $process.Handle
-        if (-not $process.WaitForExit([int]($TimeLimitMinutes * 60000))) {
-            $stopped = $true
-            $process.Kill($true)
+        $source = [IO.File]::Open($rawFile, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+        $destination = [IO.File]::Open($outFile, [IO.FileMode]::Append, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite)
+        try {
+            $deadline = [DateTime]::UtcNow.AddMinutes($TimeLimitMinutes)
+            while (-not $process.WaitForExit(200)) {
+                Copy-TlcRunOutput $source $destination
+                if ([DateTime]::UtcNow -ge $deadline) {
+                    $stopped = $true
+                    $process.Kill($true)
+                    break
+                }
+            }
+            $process.WaitForExit()
+            Copy-TlcRunOutput $source $destination
+        } finally {
+            $source.Dispose()
+            $destination.Dispose()
+            Remove-Item -LiteralPath $rawFile -ErrorAction SilentlyContinue
         }
-        $process.WaitForExit()
         $code = $process.ExitCode
         $stderrText = if (Test-Path -LiteralPath $errFile) { [IO.File]::ReadAllText($errFile) } else { '' }
         Remove-Item -LiteralPath $errFile -ErrorAction SilentlyContinue
@@ -251,7 +282,7 @@ try {
         }
         Get-Content -LiteralPath $outFile -Tail 20
     } else {
-        & java @arguments 2>&1 | Tee-Object -FilePath $outFile
+        & java @arguments 2>&1 | Tee-Object -FilePath $outFile -Append
         $code = $LASTEXITCODE
     }
 }

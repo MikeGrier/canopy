@@ -9,6 +9,32 @@ function Get-PinnedTlcToolchain {
     }
 }
 
+# The action splitter reads the raw publication source, including when the requested spec is its checked facade.
+function Get-PublicationSourceSpec([string]$spec) {
+    $path = Join-Path (Split-Path -Parent $spec) 'SharedPublication.tla'
+    if (-not (Test-Path -LiteralPath $path)) {
+        throw "publication profiling needs SharedPublication.tla beside the requested spec: $spec"
+    }
+    return (Resolve-Path -LiteralPath $path).Path
+}
+
+# The marker is distinct for a fresh invocation and is reused by a resumable run's checkpoints.
+function Write-TlcRunMarker([string]$path, [string]$runId, [bool]$append) {
+    if (-not $runId) { return }
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    $text = "run-tlc: run $runId`n"
+    if ($append) { [IO.File]::AppendAllText($path, $text, $utf8) }
+    else { [IO.File]::WriteAllText($path, $text, $utf8) }
+}
+
+# Multiple markers are valid only when a resumed log keeps the same run identity throughout.
+function Get-TlcLogRunId([string]$text) {
+    $ids = @([regex]::Matches($text, '(?m)^run-tlc: run (\S+)$') |
+        ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+    if ($ids.Count -eq 1) { return $ids[0] }
+    return $null
+}
+
 # The outcome TLC's output records: PASS, the name of the first violated invariant or
 # property, DEADLOCK when it found a state with no successor, STOPPED when run-tlc.ps1 stopped it
 # at its time limit with none reported, NO-OUTPUT when TLC never wrote one, or OTHER for anything

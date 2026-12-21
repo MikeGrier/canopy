@@ -12,7 +12,7 @@
 # -Profile writes beside the generated profile module when the run starts. It keeps one progress
 # row per search depth and only the latest complete coverage report, so a multi-day log
 # summarizes to a file of bounded size. The samples go to a separate file that stays under
-# .scratch/.
+# .scratch/. A stamp without the log's run identifier is ignored, not attributed to that log.
 
 [CmdletBinding()]
 param(
@@ -37,15 +37,12 @@ $profileDir = Join-Path $repoRoot '.scratch\tlc\profiles'
 New-Item -ItemType Directory -Force -Path $profileDir | Out-Null
 if (-not $OutputPath) { $OutputPath = Join-Path $profileDir "$name-summary.md" }
 if (-not $SamplesPath) { $SamplesPath = Join-Path $profileDir "$name-samples.txt" }
-if (-not $StampPath) { $StampPath = Join-Path $repoRoot ".scratch\tlc\profile\$name\stamp.json" }
-New-Item -ItemType Directory -Force -Path (Split-Path -Parent ([IO.Path]::GetFullPath($OutputPath))) | Out-Null
-
-$stamp = if (Test-Path -LiteralPath $StampPath) {
-    Get-Content -LiteralPath $StampPath -Raw | ConvertFrom-Json
-} else { $null }
-if ($ProfileEvery -eq 0) {
-    $ProfileEvery = if ($stamp -and $stamp.profileEvery) { [int]$stamp.profileEvery } else { 10000 }
+if (-not $StampPath) {
+    $adjacentStamp = Join-Path (Split-Path -Parent $inputFull) "profile\$name\stamp.json"
+    $StampPath = if (Test-Path -LiteralPath $adjacentStamp) { $adjacentStamp }
+                 else { Join-Path $repoRoot ".scratch\tlc\profile\$name\stamp.json" }
 }
+New-Item -ItemType Directory -Force -Path (Split-Path -Parent ([IO.Path]::GetFullPath($OutputPath))) | Out-Null
 
 # Shared access, so a run still writing its log can be summarized.
 $stream = [IO.FileStream]::new($inputFull, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
@@ -56,6 +53,20 @@ try {
     $stream.Dispose()
 }
 $lines = $text -split "`n"
+$runId = Get-TlcLogRunId $text
+$stamp = $null
+$stampStatus = '_none found; the run was not started by run-tlc.ps1 -Profile_'
+if (Test-Path -LiteralPath $StampPath) {
+    $candidate = Get-Content -LiteralPath $StampPath -Raw | ConvertFrom-Json
+    if ($runId -and $candidate.PSObject.Properties['runId'] -and $candidate.runId -eq $runId) {
+        $stamp = $candidate
+    } else {
+        $stampStatus = '_ignored: the stamp has no matching run identifier in this log_'
+    }
+}
+if ($ProfileEvery -eq 0) {
+    $ProfileEvery = if ($stamp -and $stamp.profileEvery) { [int]$stamp.profileEvery } else { 10000 }
+}
 
 # One row per search depth: the last progress line TLC printed at that depth.
 $progressPattern = '^Progress\((?<depth>\d+)\) at (?<time>[^:]+:\d\d:\d\d): (?<generated>[\d,]+) states generated(?: \((?<rate>[\d,]+) s/min\))?, (?<distinct>[\d,]+) distinct states found(?: \([^)]+\))?, (?<queue>[\d,]+) states left on queue\.$'
@@ -154,7 +165,7 @@ if ($stamp) {
         $summary.Add("- Resumes: $(@($stamp.resumes).Count)")
     }
 } else {
-    $summary.Add('- Stamp: _none found; the run was not started by run-tlc.ps1 -Profile_')
+    $summary.Add("- Stamp: $stampStatus")
 }
 $summary.Add("- Source log: ``$(Get-RepoPath $inputFull)``")
 $summary.Add("- Sample interval: $ProfileEvery distinct states")

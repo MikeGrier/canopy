@@ -225,6 +225,10 @@ Completed; archived as [M20S](COMPLETED-CHECKLIST.md#full-sweep-findings).
 
 Completed; archived as [M20T](COMPLETED-CHECKLIST.md#post-sweep-review-fixes).
 
+## M20U -- PR 19 profile provenance
+
+Completed; archived as [M20U](COMPLETED-CHECKLIST.md#pr19-profile-provenance).
+
 ## M20+ -- TLA futures
 
 Work on how the models are checked that waits until the milestones above are done.

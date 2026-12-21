@@ -90,6 +90,8 @@ jobs:
         run: |
           pwsh -NoProfile -File tools/check-tlc-profile-summary.ps1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pwsh -NoProfile -File tools/check-tlc-profile-inputs.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           pwsh -NoProfile -File tools/check-run-tlc-resumable.ps1
 
       - name: Quotient theorem obligations (Apalache and TLC)

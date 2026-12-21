@@ -106,16 +106,22 @@ simulation reaches depths breadth-first never will, so a hunt runs both.
 `-Profile` runs a publication configuration through the generated action-split relation. It adds
 TLC coverage and an always-true sampled-view invariant; `-ProfileInstruments coverage|sampling|all`
 selects one instrument, `-CoverageMinutes N` sets the coverage interval, and `-ProfileEvery K`
-sets the sample interval. When the run starts it writes a stamp -- model fingerprint, TLC and JDK,
-and its settings -- to `.scratch/tlc/profile/<config>/stamp.json`.
+sets the sample interval. The splitter reads `SharedPublication.tla` beside the requested spec
+and copies that model's sibling modules. Each fresh run records an identifier in its log; a profile
+stamp records the same identifier, model fingerprint, TLC and JDK, and settings under
+`.scratch/tlc/profile/<config>/stamp.json`. Resumes retain that identifier.
 [tools/tlc-profile-summary.ps1](../../tools/tlc-profile-summary.ps1) extracts the stamp, one
 progress row per depth, the latest complete action-coverage report and the samples from a
 completed, stopped or still-running log; `-OutputPath tlc-results/profiles/<config>.md` writes the
-summary to be committed, and the samples stay under `.scratch/`. Completion duration is copied
-as TLC prints it, including multiword times. Run
+summary to be committed, and the samples stay under `.scratch/`. A stamp without the log's
+identifier is ignored and reported: a non-profile rerun cannot attribute an earlier run's
+provenance to its log. Older unmarked logs can still be summarized without a stamp. Completion
+duration is copied as TLC prints it, including multiword times. Run
 [tools/check-tlc-profile-summary.ps1](../../tools/check-tlc-profile-summary.ps1) for its parser
-regressions and [tools/check-run-tlc-resumable.ps1](../../tools/check-run-tlc-resumable.ps1) for
-checkpoint and sampling behavior.
+regressions, [tools/check-tlc-profile-inputs.ps1](../../tools/check-tlc-profile-inputs.ps1) for
+alternate model and stamp regressions, and
+[tools/check-run-tlc-resumable.ps1](../../tools/check-run-tlc-resumable.ps1) for checkpoint and
+sampling behavior.
 
 **Typecheck or bounded-model-check a spec** with
 [tools/run-apalache.ps1](../../tools/run-apalache.ps1):
