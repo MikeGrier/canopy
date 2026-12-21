@@ -68,6 +68,9 @@ read plus an unconditional write.
 
 ### ...and the serialization that makes them sound stops at the process boundary (`D116`)
 
+> **SUPERSEDED in full, 2026-11-14, by "Writer exclusion belongs to an operation".**
+> Attached writers take turns through coordination exclusion, not a lifetime root lock.
+
 Everything above holds *given a single writer*, and until `D116` nothing made that true
 across processes. `D41`'s monitor is an actor inside one process; two processes opening the
 same root each got their own, and neither knew about the other.
@@ -119,6 +122,10 @@ widened item stays in a module that no longer owns it while looking like it does
 next reader does not re-derive the constraint by attempting the same split again.
 
 ## A store root has one writer, and it is a guarantee you may rely on (`D116`) -- [store/genesis.rs](src/store/genesis.rs)
+
+> **SUPERSEDED in full, 2026-11-14, by "Writer exclusion belongs to an operation".**
+> `D116` is retired as the store's writer protocol. Only offline migration retains the legacy
+> lock file to exclude older binaries; ordinary handles attach without taking it.
 
 > **SUPERSEDED in part, 2026-11-10, by "Several processes may open one store".** The root is to
 > admit several processes, with writers taking turns under a per-write cross-process lock, so
@@ -619,6 +626,13 @@ the implementation item in [CHECKLIST.md](CHECKLIST.md).
 
 ## The public write surface belongs on `Store`, 2026-11-10
 
+> **SUPERSEDED in part, 2026-11-16, by "No caller code runs under exclusion but the commit
+> observer" and [M14-2](COMPLETED-CHECKLIST.md#m14-2).** The `transform` rows and callback
+> paragraphs below describe the retired closure-under-exclusion form. Current `transform` holds
+> ordinary operation admission, builds an opaque transaction outside exclusion, and retries a
+> rejected read check with a fresh builder; `plan_and_apply` remains as described for its separate
+> work.
+
 - **Consumers write through `Store`.** The document-write verbs a consumer needs --
   read-modify-write, compare-and-set, planned transactions, consistent snapshots, the commit
   feed -- are methods on `Store`, alongside the transactional and lower-level writes, rather than
@@ -770,6 +784,10 @@ only the monitor's.
   integration tests name nonces through the source instead.
 
 ## Several processes may open one store, 2026-11-10
+
+> **SUPERSEDED in part, 2026-11-16, by "A writer's request ends served, withdrawn or dead".**
+> No request becomes ineligible: in the progress statement below a request is served, withdrawn
+> by giving up, or ended by its process's death, and a request that persists counts as starved.
 
 - **The target is several processes on one host opening the same root, readers and writers
   alike.** Writers take turns: each write holds writer exclusion for its duration, across
@@ -1208,6 +1226,11 @@ pass. Cost is not part of the contract.
 
 ## Writer exclusion and its ownership record, modelled in `Coordination.tla`, 2026-11-10
 
+> **SUPERSEDED in part, 2026-11-16, by "A writer's request ends served, withdrawn or dead".**
+> A wait ends in one of three outcomes, not four: no request is refused as ineligible,
+> acquisition is enabled for every waiter whenever the lock is free, and the witness of the
+> unserved outcomes reaches withdrawn and dead requests.
+
 - **The coordination contract is modelled in its own module, [Coordination.tla](spec/Coordination.tla),
   and [PointerPublication.tla](spec/PointerPublication.tla) stays the model of one document's
   publication.** The two interact where a holder's death or a host restart leaves unfinished
@@ -1286,8 +1309,10 @@ attached.
 | 7 `FNC` | B | finds a record under the lock, concludes its holder died, and sets the fence; A is alive | fence: set |
 | 8 `REC2` | B | replaces the record and is told recovery is required | record: B |
 
-[^mp-5]: `MP-5` in [CHECKLIST.md](CHECKLIST.md)
-[^mp-8]: `MP-8` in [CHECKLIST.md](CHECKLIST.md)
+[^mp-5]: `MP-5`, milestone M6, in [COMPLETED-CHECKLIST.md](COMPLETED-CHECKLIST.md#m6-1)
+    [completed 2026-11-13; `d7daade`]
+[^mp-8]: `MP-8`, item M6-5, in [COMPLETED-CHECKLIST.md](COMPLETED-CHECKLIST.md#m6-5)
+    [completed 2026-11-13; `d7daade`]
 
 ## The modification count, the generation and reads, modelled in `Coordination.tla`, 2026-11-10
 
@@ -1729,6 +1754,17 @@ the listing may be incomplete, and no handle is reported live that is not.
 
 ## Creating a store root, modelled in `Creation.tla`, 2026-11-11
 
+> **SUPERSEDED in part, 2026-11-17, by "Store creation is idempotent".** A creator that finds
+> the marker under a reservation of its implementation and inputs has succeeded: the store exists
+> and it opens it, rather than being stopped. The creation's inputs are the store's identity, not
+> every input. Read that section before acting on the second bullet below.
+
+> **SUPERSEDED in part, 2026-11-15, by "The creation model describes the coordination's
+> decisions".** What a creator concludes when it reads the root again under the exclusion, in the
+> second bullet below, is the full decision of its first look: a creator that finds a reservation
+> for its implementation and inputs published since it looked takes that creation over. An opener
+> looks at the reservation before the marker. Read that section before acting on either.
+
 - **Creation is a model of its own, and the marker is what it hands to the rest of the
   contract.** [Creation.tla](spec/Creation.tla) ends where [Coordination.tla](spec/Coordination.tla)
   begins: a root with its marker in place. Creation needs a file's existing and its being
@@ -2167,6 +2203,10 @@ record beside a held lock is a transaction in progress.
 
 ## The schema upgrade's body, modelled in `Coordination.tla`, 2026-11-11
 
+> **SUPERSEDED in part, 2026-11-14, by "Caller-driven migration units have durable intent".**
+> Ordinary journal work and stale claims are settled before an interrupted migration unit is resumed.
+> This ordering protects a unit whose transaction failed before its cursor became durable.
+
 - **The body is behind a switch, and the one-step upgrade stays.** With `UpSteps` zero an upgrade
   completes in one step when its upgrader holds its tiers, as the model of attachment has it,
   and every earlier configuration, with its state space, is unchanged. With it set, the upgrader
@@ -2549,6 +2589,12 @@ with 1 the oldest reader schema, and nothing has attached.
 
 ## The model clients rely on, and the model the code is held to, 2026-11-11
 
+> **SUPERSEDED in part, 2026-11-16, by "The queued client contract is the public model".** The
+> client model below remains the store-observable side of the split, but the public composition
+> also owns queue submission, pair loss, completion availability and explicit progress assumptions.
+> Read the queued-contract decision before acting on this one; `started` is internal
+> to the ring and is not a client state.
+
 - **There are two models: the one the code is held to and the one clients rely on.** The code's
   model is the one in `spec/`. It carries the mechanism -- the count, the fence, the generation,
   the commit log, the lock order, the registry -- because conformance replays it against the
@@ -2693,7 +2739,10 @@ The discussion is recorded in
     occupied root, a race lost, the store already there -- and one that resumes has finished a
     creation that a dead creator began.
 
-## The publication record's live and durable state, modelled in `PointerPublication.tla`, 2026-11-11
+## [Retired 2026-12-11] The publication record's live and durable state, modelled in
+`PointerPublication.tla`, 2026-11-11
+
+> **Retired:** the transaction-only implementation and format 10 contain no publication record.
 
 - **The record is two states, what a process reads in its file and what a crash leaves, behind
   the `RecordDetail` switch.** Writing it is an append followed by an fsync, and clearing it a
@@ -2797,6 +2846,11 @@ The settle at step 4 is the one the corrected guard prevents: it fsyncs the reco
 step 3's failure then repeats and fails the reopen with the record pending.
 
 ### T25 -- a logged write follows a failed clear, collects the version the stale record names, and a crash replays the record
+
+> **SUPERSEDED, 2026-11-15, by T31** in "The publication model describes the store's commit log"
+> below. The model's transaction now appends its begin record before it ingests, a step this
+> timeline predates, so its replay stops at step 6. T31 is the same scenario with that step; read
+> it before acting on this one. This timeline's scenario table is retired.
 
 Status: `[verified]`, the shortest trace of
 `PointerPublication-Control-SettleLooksOnlyAtTheFile-LivePointerHasBlob.cfg`, which runs the
@@ -2936,26 +2990,33 @@ is restored before the publication starts and the same failure leaves `B, A, A`.
   The module's name keeps clear of another spec's, because the tools gather a spec's modules as
   `<Name>*.tla` and its configurations as `<Name>*.cfg`.
 
-### T27 -- the resolve guard's recovery leaves a document whose live and durable majorities differ
+### T27 -- recovery leaves a document whose live and durable publication differs
 
-Status: `[verified]`, the shortest trace of
-`SharedPublication-Control-RecoveryLeavesTheDocumentsResolve.cfg`, in which recovery does no work
-on the documents. The pointer replicas of document 1 are written `[1, 2, 3]`, and all three hold
-version `0`.
+> **SUPERSEDED in part, 2026-12-07, by [recovery's durable-step selection](#a-recovery-step-chooses-from-durable-state).**
+> A recovery whose unit leaves the document inconsistent now releases without clearing the
+> fence; its next acquisition selects the publication phase again from durable state. The trace
+> below remains the historical record of the saved-run behavior, not the current completion
+> path. Its replay now ends where that unit exposes the unfinished durable work.
+
+Status: `[verified]`, the shortest historical trace of the retired recovery control, in which
+recovery does no work on the documents. The control and its configuration are no longer generated
+or run; the current model selects units from durable state. The pointer replicas of document 1
+are written `[1, 2, 3]`, and all three hold version `0`.
 
 | Step | Actor | Event | Durable effect |
 |---|---|---|---|
 | 1 `ATT` | process 1 | attaches, takes writer exclusion, records itself and publishes the opening raise | the ownership record names 1; the count is odd |
 | 2 `ING` | process 1 | ingests the blob for version `1` of document 1 | the blob for `1` |
-| 3 `PR1` | process 1 | renames replica 1 to `1` and syncs its parent | replica 1 is `1` |
-| 4 `PR2` | process 1 | renames replica 2 to `1` | -- |
-| 5 `FAI` | process 1 | its sync fails; the write fails unresolved and sets the fence | the fence is set |
-| 6 `REC` | process 1 | runs recovery: the store is made whole at the contract's level, the count published and the fence cleared, and no document is visited | the count is even; the fence is clear |
-| 7 `REL` | process 1 | releases exclusion | the ownership record is cleared |
+| 3 `RECW` | process 1 | writes and syncs document 1's publication record | the record names version `1` |
+| 4 `PR1` | process 1 | renames replica 1 to `1` and syncs its parent | replica 1 is `1` |
+| 5 `PR2` | process 1 | renames replica 2 to `1` | -- |
+| 6 `FAI` | process 1 | its sync fails; the write fails unresolved and sets the fence | the fence is set |
+| 7 `REC` | process 1 | runs recovery: the store is made whole at the contract's level, the count published and the fence cleared, and no document is visited | the count is even; the fence is clear |
+| 8 `REL` | process 1 | releases exclusion | the ownership record is cleared |
 
 The live replicas are `1, 1, 0` and read as `1`; the durable ones are `1, 0, 0`, so a crash would
-make the document read as `0` with no write in between. The resolve guard's recovery visits every
-document because nothing durable says that document 1 was the one being published.
+make the document read as `0` with no write in between. The record guard's recovery can identify
+the pending durable publication, but this negative control omits the publication work.
 
 ## What the contract's lack of a fairness requirement does, modelled in `Coordination.tla`, 2026-11-11
 
@@ -3305,6 +3366,14 @@ checks on a cyclic workload are retired[^mp-4-11].
 
 ## No caller code runs under exclusion but the commit observer, 2026-11-12
 
+> **SUPERSEDED in part, 2026-11-14, by "Caller-driven migration units have durable intent".**
+> Idempotent migration callbacks run under the body's exclusion while its writer tier is exclusive.
+> The no-wait and bounded-work rules for ordinary write callbacks remain unchanged.
+
+> **SUPERSEDED in part, 2026-11-14, by "Schema-only upgrades convert tiers and publish admission".**
+> A prepared schema upgrade retains exclusion across its finalization calls while holding the writer
+> tier exclusively; ordinary writers cannot wait on exclusion until that tier is released.
+
 How long writer exclusion is held is the store's to decide, never a caller's. The surface the
 models describe is held to that, and the parts of the API that break it are recorded here with the
 work that brings them into line.
@@ -3463,7 +3532,7 @@ expected to survive a re-run on other hardware because they are stated against t
   half a hold pushes a service at moderate load past saturation.
 
 [^cq-1]: `CQ-1` in [COMPLETED-CHECKLIST.md](COMPLETED-CHECKLIST.md#cq-1) [completed 2026-11-12]
-[^rd-1]: `RD-1` in [CHECKLIST.md](CHECKLIST.md)
+[^rd-1]: `RD-1` in [COMPLETED-CHECKLIST.md](COMPLETED-CHECKLIST.md#m7-6) [completed 2026-11-14; `87a52e7`]
 
 ## A change to the coordination state is delivered as a notification
 
@@ -3492,7 +3561,7 @@ so a spurious or lost notification costs time, never correctness, and the deadli
 lost one costs. The primitive is built with the interface[^mp-5]; the synchronous snapshot waits on
 it until the queues replace it[^rd-1]; the Windows notified form is queued work of its own[^rd-2].
 
-[^rd-2]: `RD-2` in [CHECKLIST.md](CHECKLIST.md)
+[^rd-2]: `RD-2` in [COMPLETED-CHECKLIST.md](COMPLETED-CHECKLIST.md#m7-7) [completed 2026-11-14; `87a52e7`]
 
 ## A client reaches the store through a session and its queue pairs
 
@@ -3779,7 +3848,11 @@ the probes can run only what the edit can affect, and a scheduled run keeps the 
 
 [^spec-2-4]: `SPEC-2.4` in [CHECKLIST.md](CHECKLIST.md)
 
-## `STRANDED-VOTE` is guarded by a durable publication record, 2026-11-12
+## [Superseded 2026-12-11] `STRANDED-VOTE` is guarded by a durable publication record, 2026-11-12
+
+> **SUPERSEDED in part, 2026-11-15, by "An unlogged write that fails after its record fails
+> unresolved".** A write that fails once its record is appended is finished by recovery, not by
+> the next operation's settle; the settle before every operation stays, as defence in depth.
 
 canopy guards against `STRANDED-VOTE` with a durable publication record. Both guards that hold were
 checked in every model -- one document's publication, the composition with the coordination
@@ -3824,6 +3897,11 @@ modelled in `PointerPublication.tla`".
   counterexample is kept as the negative control `PointerPublication-Control-Unguarded.cfg`.
 
 ## A pointer vote nothing was modifying reports its disagreement, 2026-11-12
+
+> **SUPERSEDED in part, 2026-11-15, by "An unlogged write that fails after its record fails
+> unresolved".** A write that fails part-way over a lost replica (T26) leaves the count odd, so a
+> read of its document is contended until recovery finishes it, and the next ordinary operation
+> is refused rather than settling it.
 
 `read_document` brackets its pointer vote with two samples of the modification count, and when the
 vote finds no majority -- for a pointer or for absence -- and `Store::undisturbed` holds of the
@@ -3946,6 +4024,11 @@ steps composed in the only orders the protocol allows.
 [^rg-2-1]: `RG-2.1` in [COMPLETED-CHECKLIST.md](COMPLETED-CHECKLIST.md#rg-21) [completed 2026-11-13; `d01bc42`]
 
 ## The doorbell's signal is sealed, 2026-11-13
+
+> **SUPERSEDED in part, 2026-11-15, by "Native wait lending matches the sealed safety profile".**
+> Native lending uses safe sealed capabilities on both platforms. Windows's unsafe accessor is
+> retired; Linux's unsafe descriptor borrow remains a compatible, explicitly unsafe integration.
+> The requirement that only the protocol changes the signal remains in force.
 
 > **SUPERSEDED in part, 2026-11-13, by "A consumer watches the doorbell from the thread pool"
 > below.** The bullet on steering callers to a thread pool says that until `watch` exists a
@@ -4126,3 +4209,2298 @@ demand ([tla-sweep.yml](../../.github/workflows/tla-sweep.yml)). An idle reposit
   follows this decision reaching `main`[^g-1].
 
 [^g-1]: `G-1` in [CHECKLIST.md](CHECKLIST.md)
+
+## A store is called a store, 2026-11-13
+
+The directory that holds a canopy store is a store root, and its identity is a `StoreId`[^m7-1].
+Nothing in the code, the tests or the live documents calls it a Shire.
+
+- **Names.** `StoreId`, `GenesisConfig::store_id` and `Store::store_id`;
+  `StoreError::EmptyStoreId` and `StoreError::NotAStore`, with messages that say "store"; komorebi's
+  `store` field and `open_store` phase.
+- **The marker's file name and its serialized key are format, and keep their names for now.** The
+  marker is still `.shire` and the genesis still serializes the identity under `shire_id`, so a
+  root made before this change opens unchanged and a root made after it opens in an older binary.
+  The serialized key is pinned by a serde rename on the one field that carries it. The names that
+  say store replace them in the format advance that also migrates the coordination state, which
+  chooses them with the engineer and records them there; until then `MARKER_NAME` is the one
+  place the old name is spelled.
+- **Committed records keep the name they were written with.** Design decisions already committed,
+  the archives and the design sessions say Shire where they did when they were written, and are
+  read as saying store.
+
+[^m7-1]: `M7-1` in [COMPLETED-CHECKLIST.md](COMPLETED-CHECKLIST.md#m7-1) [completed 2026-11-14; `87a52e7`]
+
+## A root is migrated to the coordination layer's format, 2026-11-13
+
+> **SUPERSEDED in part, 2026-11-17, by "Store creation is idempotent".** A creation's
+> reservation nonce is zero, not derived from its inputs, and the inputs are the store's identity
+> alone. A migration's reservation is unchanged.
+
+> **SUPERSEDED in part, 2026-11-14, by "Agent metadata is behind the genesis version-8 barrier".**
+> The supported migration targets and inputs below are qualified by that decision: both supported
+> source versions reach version 8, and the caller supplies the agent.
+
+A store root records which coordination implementation coordinates it, under the names `.store` and
+`store_id`, and a root made before that is advanced to it by `Store::migrate`[^m7-2].
+
+- **The names.** The marker is `.store` (`MARKER_NAME`) and the genesis serializes the identity
+  under `store_id`. Genesis format version 7 is the barrier: an older binary looks for `.shire`, finds
+  none in a migrated root, and refuses it as not a store. `LEGACY_MARKER_NAME`, `MIGRATION_RECORD_NAME`
+  and the migration module are the only places that spell the old names.
+- **The implementation record is the coordination layer's reservation.** Creating a root and
+  migrating one both call `Coordination::reserve` on the implementation a `StoreOptions` names
+  (`with_coordination`; the default is the file-backed one), with the creation's or the migration's
+  inputs. `init` makes the reservation before any tree exists, so a root that reached a marker is a
+  root whose implementation is on record. A root reserved by another implementation, or for other
+  inputs, is refused with `StoreError::RootReserved`.
+- **The reservation's nonce is derived from the inputs.** Its first 16 bytes are the digest of the
+  inputs, because canopy has no clock or random source and an identical retry must resume what it
+  began rather than be refused as a second creation.
+- **A migration is five durable steps, in this order.** (1) The migration record, naming the
+  inputs (`from_version`, `to_version`), the implementation and the genesis the root will have.
+  (2) The implementation record. (3) The new marker, published atomically: this commits the
+  migration. (4) The old marker removed. (5) The record removed. Every publish and removal is
+  followed by an fsync of the root. A cut before (3) leaves the old marker in place, so an older
+  binary still opens the root; a cut after it leaves a root that opens only once (4) and (5) are done,
+  and which an older binary cannot open.
+- **`open` refuses a root while a record exists**, as it refuses one that holds only the old marker:
+  both are `StoreError::MigrationRequired`, because a root with a record is one a migration is
+  part-way through and the only way forward is to finish it.
+- **A migration is resumed only for the implementation it began with.** A record this build did not
+  write is `StoreError::MalformedMarker`; one begun for another implementation is
+  `StoreError::MigrationInputsDiffer`. The record decides before either marker does, so a cut at any
+  step is finished by the next `migrate` and never by `open`.
+- **The root is read again under its lock.** `migrate` takes the old root lock and finds the state
+  again under it, so two migrations at once migrate once and a migration that finished while this one
+  waited is `Migration::AlreadyCurrent`. `open` likewise reads the marker again after taking the lock.
+- **Only version 6 migrates.** A root at another version is `StoreError::UnsupportedFormatVersion`,
+  as is a `.store` marker at a version other than 7.
+- **Offline precondition.** The root must not be open by an older binary during the migration, and
+  none may start to open it: the old lock is the only exclusion available between the record and the
+  new marker, and an older binary takes it only to open. Between (3) and (4) a root holds both markers
+  and is opened by neither.
+- **Nothing else is new yet.** No other metadata is written by `init` or `migrate` until something
+  in the store uses it; the coordination state itself needs none, because state that is absent
+  reads as untrusted and the first writer to open the root vouches for it (see "The modification
+  count is the coordination state's").
+
+[^m7-2]: `M7-2` in [COMPLETED-CHECKLIST.md](COMPLETED-CHECKLIST.md#m7-2) [completed 2026-11-14; `87a52e7`]
+
+## The modification count is the coordination state's, 2026-11-14
+
+> **SUPERSEDED in part, 2026-11-14, by "Writer exclusion belongs to an operation".**
+> Writer exclusion is held per outermost operation, not for the attachment's lifetime.
+
+> **SUPERSEDED in part, 2026-11-14, by "Store admission holds shared tiers for the handle's lifetime".**
+> The claim that a read-only open takes nothing is superseded: it holds shared reader attachment
+> and registers best-effort, while still taking neither the root lock nor writer exclusion.
+
+A store has one modification count for its root, and the coordination state publishes it, so a
+handle in any process samples the count a writer in any process raises[^m7-3].
+
+- **A handle is a participant, and a writer's handle also holds writer exclusion.** `Store` keeps
+  the coordination participant its `StoreOptions` factory made for the root. A handle that may write
+  asks for writer exclusion without waiting and holds it for as long as any clone of the handle
+  lives, beside the root's lock (`D116`): the lock already excludes every other process that may
+  write, so the hold's wait would be a wait on nothing. Raising the count is the hold's, so the
+  count is the one the contract orders against the writer's filesystem effects. Turn-taking per
+  write, in place of the lifetime hold, comes with several writers in M9.
+- **The count is raised through the hold, once at each end of the outermost modification.**
+  `begin_modification` is fallible: it refuses with `StoreError::RecoveryRequired` while the state
+  requires recovery, and with `StoreError::Coordination` when the opening raise cannot be published,
+  in which case no effect is made and the count is unchanged. Ending a modification closes it even,
+  or, for a transaction that ended unresolved, sets the fence and leaves it odd. A closing raise that
+  cannot be published does the same and marks the handle as needing recovery, so every clone then
+  refuses writes as after an unresolved transaction, and the operation reports its own result.
+- **`Store::modifications` is fallible and keeps its value across opens.** A sample is one read of
+  the published record; a failure to read it is an error and never a count, so it cannot be taken
+  for a settled store. The count is monotonic across opens and across processes, so it is meaningful
+  only as a comparison between two samples one caller takes, as before.
+- **A store opened only to read samples and takes nothing.** `Store::open_read_only` takes neither
+  the root's lock nor writer exclusion, recovers nothing and writes nothing. Every write verb is
+  refused with `StoreError::ReadOnly`, in `writable` before anything is settled and again at
+  `begin_modification`. It validates the marker, confirms the root records the implementation its
+  options name, and reads the marker again once the creation is known finished.
+- **What a reader sees of a dead writer is contention.** A writer killed part-way through a write
+  leaves the count odd, and so does a root whose coordination state is absent or from before a host
+  restart, because state that cannot be vouched for samples odd. A reader never opens such a root as
+  settled: its snapshots are `StoreError::SnapshotContended`, and a read that finds no majority is
+  `Read::Contended` rather than damage, until a writer opens the root, recovers it and vouches for it. Why recovery is required, as a
+  discovery call that answers without mutating anything, is M7-4's.
+- **A writer's open attaches, recovers and vouches, in that order.** It validates, takes the root's
+  lock, reads the marker again, confirms the root's recorded implementation is the one it was given
+  (a root no creation made, and one another implementation coordinates, are refused with
+  `StoreError::Coordination`), and acquires the hold. The recovery it already did runs with its
+  modifications marked as recovery's, which a state that requires recovery does not refuse; and only
+  when it has completed does the hold complete the recovery its acquisition found required, which
+  clears the fence and publishes a trusted even count. A failure at any step drops the hold with the
+  fence still set, so the next open recovers again. `init` attaches the same way once its marker is
+  durable: a root made now has nothing to recover and its state is vouched for at once.
+- **`init` and `migrate` create no coordination state.** The file-based implementation reads an
+  absent count as untrusted, so the state a creation or a migration leaves is already untrusted, and
+  the first writer's open vouches for it. The implementation record is the only coordination state
+  creation and migration make.
+- **A sample costs one read of a small file.** Both `Store::modifications` and a writer's own
+  samples go through the coordination layer, so a read pays two of them. A shared-memory
+  implementation, which M10 brings, is how that cost goes.
+- **Across processes, tests spawn a real writer.** A fixture binary opens a store as its writer
+  over `OsFs` and stops part-way through a write, and the tests read it from another process: odd
+  while it is paused, even and moved by two once it finishes, odd after it is killed outright until a
+  writer opens the root, and one count shared by several readers. They run on Windows and on Linux
+  under WSL.
+
+[^m7-3]: `M7-3` in [COMPLETED-CHECKLIST.md](COMPLETED-CHECKLIST.md#m7-3) [completed 2026-11-14; `87a52e7`]
+
+## Recovery is a run the caller drives, 2026-11-14
+
+> **SUPERSEDED in part, 2026-12-08, by "An I/O error inside a recovery unit ends the instance".**
+> A step that fails no longer leaves its unit for the next step of the same instance: it ends the
+> instance, and a newly opened instance resumes from what is durable. Units stay idempotent, which
+> is what lets that new instance do so.
+
+> **SUPERSEDED in part, 2026-11-14, by "Writer exclusion belongs to an operation".**
+> Opening observes without acquiring writer exclusion. Recovery units acquire it separately,
+> and every work-list observation uses a free-exclusion probe, including read-only and diagnostic views.
+
+> **SUPERSEDED in part, 2026-11-14, by "Store admission holds shared tiers for the handle's lifetime".**
+> Opening may change volatile attachment and registry state. It still changes no document,
+> marker, recovery record or recovery status and performs no recovery.
+
+Opening a store changes no store data and reports what it found; whether recovery is required can
+be asked by any handle and answers without changing anything; resolving and recovering are the
+caller's, and recovery is a run of bounded, idempotent steps[^m7-4].
+
+- **Work left behind belongs to a hold of writer exclusion, not to an open handle.** Every claim, log
+  record, publication record and directory-sync record is made while some handle holds writer
+  exclusion, and a hold that ends normally has discharged all of them. So whoever acquires exclusion
+  knows that what it finds was abandoned -- by a holder that died or by one that failed and went on --
+  and the first opener, the nth opener and the next write of one of several attached handles are in
+  the same position. A quiesced store with handles attached owns nothing on the work list. What is
+  genuinely first is the first acquisition after the coordination state lost its continuity -- a host
+  restart, lost state, a migration -- which cannot vouch for that state; it depends on the boot, not
+  on how many have opened.
+- **To resolve is not to recover.** *Resolving* finishes the work writers left on the store root's
+  work list: the directory-sync record, a pending document publication, the transactions of the
+  commit log, which the log alone decides, and the nonce claims of operations that died. *Recovering*
+  is the general case: resolving, and making the coordination state trusted, which a fence alone does
+  not need and a host restart does. `Store::resolve` resolves, and when the state was vouched for and
+  a fence was all that required recovery, also completes it -- publishes the even count and clears
+  the fence -- since that follows from resolving alone; `Store::recover` and a step-at-a-time
+  `Store::recovery` are the general case.
+- **`Store::open` changes no store data and returns what it found.** It validates the marker, takes
+  the root's lock, reads the marker again, confirms the root's recorded implementation and acquires
+  writer exclusion, and moves no replica, log, record or coordination state. Beside the handle it
+  returns a `RecoveryNeed`: what acquiring found -- a fence, state that cannot be vouched for, a holder
+  that died -- and whether writers left work to resolve. What to do about it is the caller's. A handle
+  whose acquisition found recovery required refuses writes until resolving or recovery has lifted it,
+  through the refusal an unresolved transaction already makes: `StoreError::RecoveryRequired`, shared
+  by every clone. Work left behind with no fence does not by itself refuse writes: a write settles a
+  pending publication and the directory names before it acts, and a claim refuses only its own nonce.
+- **Open takes exclusion only because a handle holds it for its lifetime (`D116`).** Opening needs
+  the marker, the implementation record, a participant and an observation, which the read-only open
+  makes without exclusion. When writers take turns, exclusion is acquired per modification, and
+  learning that the last holder died moves with it, as does reporting the work list, which only a
+  holder of exclusion, or an observation that found it free, can call left behind[^m9-1].
+- **Resolving begins with the directory names and the publication, then the log, then the claims.** A
+  write that creates a directory empties the durable record of names not yet synced, so the record is
+  discharged before any replay can create one; an operation that acts on the namespace settles a
+  pending publication first, since a replay over a document whose replicas a failed write left
+  disagreeing would strand its vote; and the log is emptied, best-effort as at the end of a write,
+  once every transaction in it is settled and collected. Releasing every claim is sound because the
+  writer gate excludes the handle's own operations and the root's lock every other writer.
+- **Resolving's work list is files at the store's root.** The directory-sync record
+  (`.dir-sync-debt`), the publication record (`.publication`), the commit log (`.commit-log`) and the
+  claims directory (`.claims`) sit beside the marker, so the list is found by looking at the root and
+  never by asking a process; resolving works from them alone and reads no coordination state. Whatever
+  resolving is later given to do is recorded in a root file the same way before it is done.
+- **Opening waits for writer exclusion.** The root's lock leaves no other writer to wait for, and
+  the one other holder there can be is a discovery, which has the exclusion for an instant.
+- **Discovery is the coordination layer's observation.** `Store::recovery_need` asks the participant
+  to observe the fence, the restart state and the ownership record while no writer can come between
+  the readings, and reports which of them requires recovery: a fence, state that cannot be vouched
+  for, or a holder that died. A live writer's transaction is not reported, because the observation
+  takes the writer lock without waiting and a lock that is held means a live holder, whose record
+  is its transaction; the writer's own handle is a live holder to itself, and reports its fence
+  and its restart state. Any handle asks, one opened only to read included.
+- **The work list is reported only by a handle that can tell it was left behind.** A handle that may
+  write reads it under its writer gate, which waits for an operation of its own in progress, and the
+  root's lock excludes every other writer, so what it finds was left behind. A handle opened only to
+  read, or a writer asked from inside one of its own operations, cannot tell work left behind from a
+  live operation's, and reports that it cannot rather than guess.
+- **A recovery is phases of units, in one order, resolving's first.** The directory-sync record -- a unit per recorded
+  directory, and one to empty the record -- then the pending publication, then each transaction of the
+  commit log settled, then each one's superseded content collected (every transaction settled first,
+  `D330`), then the claims of operations that died, then completion. Completion empties the log,
+  best-effort, publishes the even count and the trusted state and clears the fence last, so a stop or a death at any step leaves the
+  fence set and the next recovery starts from what the commit log says. It reads the log and never the
+  coordination state, and settles each transaction by the log alone: a prepared one rolls forward and a
+  begun one rolls back.
+- **A step does one unit and reports where the run is.** A progressed `Recovery::step` returns the
+  phase, the units done and known, whether the known total grew in that step, and whether the run
+  has finished. A bounded acquisition that times out returns its own outcome and changes nothing.
+  A phase's units are counted when it is entered, so the total grows as the run reaches phases it
+  had not measured. A step that fails leaves its unit for the next, and every unit is idempotent:
+  a sync made again, a swap landing on the cell it already moved, an end record written only while
+  the log's last record is the prepare, a sweep that finds nothing.
+- **Stopping or dying is resuming.** A run dropped part-way leaves the handle needing recovery, and a
+  later `recovery` begins from what is durable; a process that dies leaves the fence, and the next
+  open is told. A recovery that has finished again does no work.
+- **A step runs under the writer gate with its modifications marked recovery's.** A state that
+  requires recovery refuses an ordinary modification and not recovery's, and the write paths the steps
+  reach -- the pointer moves, the collections, the settling of a publication -- are refused to every
+  other caller of the handle while it needs recovery, and open to the steps, which hold the gate.
+  Modifications recovery's steps make end settled, not unresolved: whatever a step fails to finish is
+  the next step's, and the fence is set already.
+- **A handle opened only to read cannot resolve or recover.** `Store::resolve`, `Store::recovery` and
+  `Store::recover` refuse it with `StoreError::ReadOnly`; it asks and reads, and a writer resolves and
+  recovers.
+- **Across processes, a killed writer is reported and recovered.** The tests spawn a real writer that
+  stops part-way through a write: while it lives, a reader in another process is told nothing is
+  required, and once it is killed outright the reader is told a holder died, a writer that opens is
+  told the holder died and left work, and the run it takes settles the count the reader samples. They run on
+  Windows and on Linux under WSL.
+
+[^m7-4]: `M7-4` in [COMPLETED-CHECKLIST.md](COMPLETED-CHECKLIST.md#m7-4) [completed 2026-11-14; `87a52e7`]
+
+[^m9-1]: `M9-1` in [COMPLETED-CHECKLIST.md](COMPLETED-CHECKLIST.md#m9-1) [completed 2026-11-14; `bb46904`]
+
+## Agent metadata is behind the genesis version-8 barrier, 2026-11-14
+
+> **SUPERSEDED in part, 2026-11-17, by "Store creation is idempotent".** Of the agent metadata,
+> only the version-independent identifier is part of a creation's reservation. The software
+> version, description and schemas are recorded by the creator that makes the marker and are not
+> compared, so a creator differing in them finds the store and opens it under the open rules.
+
+> **SUPERSEDED in part, 2026-11-14, by "Caller-driven migration units have durable intent".**
+> Newly created roots use marker format 9 so pre-upgrade binaries cannot clear body recovery state.
+> Offline migration of format 8 preserves its existing metadata rather than reconstructing it.
+
+The version-8 marker contains required `metadata`: the agent's version-independent identifier,
+software version and description, plus `canopy_schema` and `agent_schema`, each carrying `current`
+and `oldest_reader`. The marker version is checked before decoding these fields, so a version-7
+binary refuses it and a current binary reports migration required for a version-6 or version-7
+root. The canopy schema is independent of the marker encoding version.
+
+`StoreOptions` requires an explicit `Agent` for creation and both open modes. Agent strings are
+opaque, compared exactly, with no case folding, version ordering or interpretation of the
+description. Schema numbers are unsigned 32-bit values, including zero. Creation and offline
+migration initialize each reader floor to its layer's current schema: admitting an earlier reader
+would require a compatibility promise those inputs do not make. An opener with a different
+version-independent identity is refused before acquiring writer exclusion; changing the supplied
+software version or description never rewrites the root at open.
+
+The metadata lives in the existing atomically published marker so it cannot be observed separately
+from the format barrier. Its serialized bytes are part of creation's reservation. A retry with a
+different identity, software version, description or agent schema cannot resume that creation.
+Missing metadata and a reader floor beyond its layer's current schema are malformed, not defaults.
+
+Offline migration preserves the store identity, creation time, replica configuration and documents.
+The durable migration record binds the source and target versions, requested agent and target
+marker. A version-6 migration reserves the implementation with that complete record as its inputs;
+a version-7 migration verifies and retains its existing reservation, whose creation inputs must not
+be rewritten. It publishes the v8 marker durably before removing the old marker and migration
+record. A retry checks the complete agent inputs before making an effect. A current root is an
+idempotent no-op only after validating its marker, agent identity and recorded implementation.
+
+The metadata and barrier work is tracked here[^m8-1]. Per-layer admission and attachment, successful
+write stamps and the management view remain the dependency-ordered obligations in
+[CHECKLIST.md](CHECKLIST.md); this decision does not implement or narrow them.
+
+[^m8-1]: `M8-1` in [COMPLETED-CHECKLIST.md](COMPLETED-CHECKLIST.md#m8-1) [completed 2026-11-14; `87a52e7`]
+
+## Store admission holds shared tiers for the handle's lifetime, 2026-11-14
+
+> **SUPERSEDED in part, 2026-11-14, by "Attachment operations are leased and drains are cancellable".**
+> Operations and drain guards retain the attachment through their own lifetimes, including after
+> the last external store clone is dropped.
+
+> **SUPERSEDED in part, 2026-11-14, by "Writer exclusion belongs to an operation".**
+> Attachment tiers remain lifetime holds; the root lock and lifetime writer exclusion do not.
+
+Creation and both open modes attach through acadia before a handle is returned[^m8-2]. The
+coordination contract orders acquisition: the shared admission gate, the shared reader tier,
+release of the gate, then the shared writer tier for a writer, and writer exclusion last.
+Canopy retains the whole-lifetime writer exclusion and root lock; per-write turn-taking remains
+the later checklist obligation. A read-only handle holds shared reader attachment and no writer
+exclusion, and document reads acquire no additional tier.
+
+The marker is read again under the attachment. Agent identity and both schema layers are checked
+there, so an opener that waited at admission cannot use the marker it read before that wait.
+Readers must speak a schema in the inclusive `oldest_reader..=current` range for each layer;
+writers must speak each current schema exactly. `SchemaMismatch` identifies the failing layer,
+spoken version, current version, reader floor and whether writer access was requested. A refusal
+drops the acquired attachment without registering or acquiring writer exclusion.
+
+The attachment lives in the clone-shared `Coordinated` state. On its final drop, writer exclusion
+ends first, then acadia's attachment unregisters its entry before releasing its tiers, and the
+participant is released last. The root's lock continues to cover that teardown. No clone creates
+another entry or extends a registration past the attachment it describes.
+
+An admitted handle registers canopy-owned JSON after its check. The payload carries its encoding
+version, agent identifier and software version, spoken canopy and agent schemas, reader and writer
+tier modes, process ID and draining state. Encoding tags are named constants. Ordinary reads and
+writes neither rewrite nor renew the entry. A full registry or a failed registration does not
+refuse attachment; acadia records possible incompleteness when it can. The lower-layer handling
+of failed first registrations is recorded in [DESIGN-NOTES.md](../acadia/DESIGN-NOTES.md)
+"A failed first registration records possible incompleteness".
+
+The ordinary admission table is implemented here. Upgrade-time admission and lease draining
+remain scheduled with the upgrade protocol in [CHECKLIST.md](CHECKLIST.md), and the store-level
+registry listing and diagnostic view remain its management-surface item.
+
+[^m8-2]: `M8-2` in [COMPLETED-CHECKLIST.md](COMPLETED-CHECKLIST.md#m8-2) [completed 2026-11-14; `87a52e7`]
+
+## Successful mutations stamp the agent version independently, 2026-11-14
+
+> **SUPERSEDED in part, 2026-11-14, by "Writer exclusion belongs to an operation".**
+> The cache is refreshed after an intervening holder and rekeyed across consecutive own holds.
+> Its first mutation validates the admitted marker under exclusion rather than trusting open-time bytes.
+
+A mutation returning success carries `WriteOutcome<T>`: its operation value and a separate
+`agent_stamp` result. A failed stamp neither changes that success nor sets the recovery fence,
+and it never asks the caller to replay an operation that succeeded. The stamp follows the
+operation while its writer guard and coordination exclusion are still held. It is a durable
+marker replacement, not part of the transaction's journal or its commit decision[^m8-3].
+
+The rule covers committed transactions, unlogged document writes, direct repairs, each repaired
+scrub document, backlog repairs and successful resolving, recovery units and quiescence. A
+rejected transaction or a unit that changes nothing does not stamp. Settling a nonempty pending
+publication is maintenance work, including when it precedes an otherwise empty repair pass.
+Creation and migration already write their explicit agent metadata; opening and diagnostic
+registration do not stamp. Internal staging or repair calls do not stamp on behalf of an outer
+write that may still fail.
+
+Scrub retains its per-document guard and recovery its per-unit guard; neither retains exclusion
+across the caller's entire pass merely for stamping. Units completed before a later unit fails
+have succeeded independently and may already have stamped. A successful batch retains its first
+stamp failure in its receipt even if a later unit retries successfully. A failed unit propagates
+its operation error, not a successful receipt.
+
+The clone-shared cache is keyed by the generation returned by writer exclusion. It is seeded
+from the admitted marker at open, reloaded when that generation differs, and used to compare the
+recorded software version by equality alone. An unchanged version performs no marker I/O.
+When the version differs, the marker is reread to preserve other metadata, only `agent_version`
+is replaced, and the new bytes and directory entry are synced through the ordinary atomic
+publication primitive. The cache advances only after that sync succeeds. In particular, a failure
+after rename can expose the new version in memory while leaving the cache at the prior version;
+the next successful mutation retries its durable publication. Agent description and both schema
+layers are unaffected by stamping.
+
+These result and coverage choices were selected explicitly: a shared last-error slot would lose
+per-call association between clones, and returning a stamp failure as the write's error would
+invite duplicate writes. Keeping the metadata outcome beside the successful value preserves both.
+
+[^m8-3]: `M8-3` in [COMPLETED-CHECKLIST.md](COMPLETED-CHECKLIST.md#m8-3) [completed 2026-11-14; `87a52e7`]
+
+## Store management and diagnosis do not borrow document access, 2026-11-14
+
+> **SUPERSEDED in part, 2026-11-14, by "Writer exclusion belongs to an operation".**
+> Diagnostic discovery reports the work list when its probe found exclusion free, and otherwise leaves it unknown.
+
+`Store::properties` reads the current marker, not the handle's open-time copy. Its owned result
+includes the agent identity, recorded version and description, coordination implementation,
+both schema layers and reader floors, store identity and creation time, genesis version and
+replication layout. One marker read supplies the metadata as an atomic published value[^m8-4].
+
+`attached_handles`, on both `Store` and `DiagnosticView`, decodes canopy's versioned JSON payload
+and retains acadia's liveness-at-probe semantics and incompleteness flag. Unknown payload versions,
+malformed payloads and disagreement with acadia's tier record count as unknown; they never make a
+partial list appear complete. Escaped opaque agent strings are decoded without restricting their
+contents. Listings are diagnostic observations, not simultaneous membership snapshots.
+
+`DiagnosticView` builds a participant from its own filesystem and root through the chosen factory,
+validates the current marker and recorded coordination identity, and takes no attachment tier or
+registry entry. Its surface offers only properties, attached handles and recovery discovery, so
+an administrator can diagnose a root while its admission gate is held. No agent or admissible
+schema is required; no document access or mutation is exposed. Recovery discovery reports the
+coordination observation and leaves the unresolved-work field unknown, rather than treating a
+live writer's work list as abandoned.
+
+`set_agent_description` is a mutation through the ordinary writer guard: read-only and fenced
+handles are refused. It rereads the marker, replaces only the description, publishes it durably,
+and returns the independent agent-version stamp result. A clone-shared pending description
+identifies a same-value retry after failed publication. The same-value path syncs the root even
+after reopening, because a visible rename alone does not prove durability. A successful retry on
+the original handle stamps completed pending work; an ordinary same-value call does not rewrite
+the marker or stamp a new version. Description failures are operation errors; a version-stamp
+failure after a successful description change leaves that change successful.
+
+[^m8-4]: `M8-4` in [COMPLETED-CHECKLIST.md](COMPLETED-CHECKLIST.md#m8-4) [completed 2026-11-14; `87a52e7`]
+
+## Writer exclusion belongs to an operation, 2026-11-14
+
+> **SUPERSEDED in part, 2026-11-17, by "Store creation is idempotent".** Creation goes through
+> the creation contract, not a reservation followed by writer exclusion, and an identical
+> creator that finds the completed store succeeds and opens it rather than being refused with
+> `AlreadyInitialized`. The paragraph on creation below no longer describes `Store::init`.
+
+An attachment holds the shared reader tier, and for a writer the shared writer tier, until its
+last clone drops. Writer exclusion belongs to an outermost operation: acquire after those tiers,
+release after its modifications, stamp and claims have ended, then admit the next local waiter.
+The clone-local gate preserves per-thread nesting, so nested write verbs share one acquisition.
+Separate handles in the same process use the same contract as handles in different processes.
+No order between their acquisitions is promised.
+
+Each ordinary acquisition checks the coordination state it found. A fence, untrusted state or a
+dead holder refuses the operation with `StoreError::RecoveryRequired` before replay or effects.
+The local unresolved flag records the current operation's failure; it is not an authority over
+other handles. Recovery completed by another handle lifts refusal on the next acquisition and on
+later queries. Reads remain outside exclusion. The `transform` and `plan_and_apply` callbacks run
+inside their operation's hold and therefore delay writers in every process; waiting for another
+handle's write from either callback is forbidden. Their replacement remains scheduled in
+[CHECKLIST.md](CHECKLIST.md).
+
+An acquisition's `found` generation is compared with this handle's last `advanced_to` generation.
+Equality means consecutive own holds: retain durability knowledge and rekey the stamp cache.
+Inequality discards commit-log name and empty-file durability, publication-name durability,
+directory-sync debt bookkeeping and cached agent metadata; their durable records are read by the
+paths that use them. The first mutation also validates metadata under exclusion. The successful
+mutation's independent `WriteOutcome` stamp stays inside that hold and changes only the recorded
+agent version. It does not move a schema, change a description or turn a successful mutation into
+a failed one.
+
+Opening takes attachment and observes, but acquires no writer exclusion and performs no recovery.
+Discovery's inspection runs only while a read-only probe has found exclusion free and prevents
+an acquirer from coming between the coordination observation and the root-work-list reads. A
+held exclusion leaves the work list unknown, even to its own holder. Store, read-only and
+diagnostic discovery obey the same rule. The probe performs none of acquisition's bookkeeping:
+it advances no generation, replaces no owner and sets no fence.
+
+A driven recovery fences pending work before its first unit. Each step acquires exclusion for
+one unit and releases it before returning control. An intervening holder invalidates cached
+phase work; successful units within a phase are retained so alternating recovery runs progress.
+The modification count distinguishes an unfinished recovery's unchanged odd span from a newer
+operation: a changed count restarts measurement at directory debt and forgets completed-unit
+identities. This prevents a paused completion from clearing a later transaction's log. Completion
+publishes trusted even state and clears the fence last. An interrupted step leaves durable work
+for a subsequent step; no ordinary writer can pass its fence.
+
+Nonce claims drawn by a scrub or backlog drain belong to the current outermost writer hold,
+not the entire pass. They are released before exclusion ends, so a subsequent resolver cannot
+mistake a live pass's claims for abandoned work. A cleanup failure may leave a claim for resolving;
+it does not permit a second writer to overlap the operation that owned it.
+
+Creation first reserves its implementation and inputs, then takes writer exclusion and rechecks
+the root before making artifacts in a modification bracket. An identical concurrent creator
+that finds the completed marker returns `AlreadyInitialized`, even if the winning creator has
+written documents; it never rewrites that store. Offline migration still takes the legacy root
+lock that older binaries hold, with `RootInUse` as its contention result and the operator's
+offline precondition unchanged. Current writer handles neither create nor hold that legacy lock.
+
+The implementation and its regression tests are the turn-taking work[^m9-1]. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#operation-owned-exclusion).
+
+## Process tests stop at protocol boundaries, 2026-11-14
+
+The writer fixture exposes named checkpoints for exclusion before effects, unlogged publication,
+logged publication after prepare, and the end of document effects before exclusion is released.
+Parent processes act only after the checkpoint is acknowledged. Session commands permit several
+attached processes to interleave writes and transactions, drive recovery units, resolve, quiesce
+and scrub. Successful commands inspect their independent agent stamp before reporting completion.
+
+Recovery checkpoints are after bounded units, with no exclusion retained across the parent's
+calls. A death before completion leaves the fence for another process to recover; a death after
+completion leaves trusted, settled state and an idempotent recovery. Concurrent runs test that
+phase caches do not erase another holder's work. A reset attempt is acknowledged before checking
+that it waits behind another process's transaction, and a scrub checkpoint between document holds
+allows another resolver to run without confusing the pass's claims with abandoned work.
+
+Damage injection constructs artifact paths from `NodePath::relative_path` and
+`DocumentName::as_str`. Those validated names carry the specified normalization; original input
+spellings are not portable paths on case-sensitive filesystems. These tests execute on the native
+Windows and Linux kernels, because a cross-check cannot demonstrate process-death release or
+cross-process exclusion. The work is the writer and recovery process matrix[^m9-2]; rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#process-test-barriers).
+
+[^m9-2]: `M9-2` in [COMPLETED-CHECKLIST.md](COMPLETED-CHECKLIST.md#m9-2) [completed 2026-11-14; `bb46904`]
+
+## Attachment operations are leased and drains are cancellable, 2026-11-14
+
+> **SUPERSEDED in part, 2026-11-14, by "Schema-only upgrades convert tiers and publish admission".**
+> Starting conversion consumes the drain token and detaches the source. The old drain guard cannot
+> reopen that attachment; cancellation before conversion retains the behavior below.
+
+Every attachment-bound work call holds an operation lease before it waits or reads store data.
+That includes document and blob reads, enumerations, snapshots and their callbacks, mutations,
+repairs, whole scrub passes, management work and recovery convenience calls. A caller-driven
+recovery leases each step, not the interval between calls. Leases retain the coordination
+attachment so its tiers cannot disappear beneath an operation even if external store clones drop.
+In-memory descriptors and telemetry, such as root and layout accessors and epoch bookkeeping,
+do no schema-dependent I/O and remain outside work admission.
+
+Lease admission and drain state share one mutex. A synchronous thread's nested calls reuse its
+already admitted context, so work admitted before a drain can finish its internal calls. A new
+caller on a draining attachment is refused with `AttachmentDraining`, before callbacks or effects.
+A writer's lease starts before the clone-local gate and cross-process exclusion waits, and ends
+after its writer guard releases exclusion. A scrub's lease covers its whole pass while writer
+exclusion still belongs to each document; those are distinct lifetimes and neither substitutes
+for the other.
+
+The caller's operation context is independent of the target attachment's lease count. A thread-local
+synchronous operation depth refuses drain start or wait with `UpgradeFromOperation` whenever the
+caller owns store work, including through a different attachment. This prevents a callback from
+waiting for another handle's work queued behind its own writer hold. Other threads' operations
+are waited for, not a reason to refuse the drain. Operation guards are not transferable between
+threads, and unwinding ends both their attachment lease and their caller context.
+
+`Store::drain_upgrade` returns an `UpgradeDrain` that retains the shared tiers and refuses new work
+on all clones. `wait` waits only for operations to end; `is_ready` reports that state without waiting.
+Cancellation clears only that guard's token and wakes waiters with `UpgradeCancelled`, while all
+shared tiers and in-flight work remain attached. Dropping the guard cancels it. An older cancelled
+guard cannot cancel a later drain. This stage releases no tier, acquires no admission gate and
+advances no schema; tier conversion and the body remain the following checklist obligations.
+
+The registry payload's existing `draining` field follows this state. Updates are serialized through
+the attachment and sample the current state after entering that serialization, so overlapping
+cancellation and a new drain cannot publish an obsolete event value last. Registry I/O holds
+neither the lease-admission mutex nor the agent-state mutex. A stalled registry write therefore
+cannot block operation refusal or access to agent state through those mutexes. Initial registry failure
+is retained on the guard; explicit cancellation reports its update failure but still reopens
+admission. Registry observations can retain a stale payload after an I/O failure, as the
+best-effort registration contract permits; the tiers remain authoritative.
+
+The recovery-status query and observer installation return `Result` because a draining attachment
+must be able to refuse them without inventing a recovery need or silently ignoring installation.
+Diagnostic views take no lease on the handle being drained and remain available for observing its
+properties and registry. These choices implement the lease and drain work[^m9-3]; rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#attachment-lease-context).
+
+[^m9-3]: `M9-3` in [COMPLETED-CHECKLIST.md](COMPLETED-CHECKLIST.md#m9-3) [completed 2026-11-14; `bb46904`]
+
+## Schema-only upgrades convert tiers and publish admission, 2026-11-14
+
+> **SUPERSEDED in part, 2026-11-14, by "Caller-driven migration units have durable intent".**
+> A declared body adds a root intent and unit cursor. Finalization refuses until all units are
+> durable; the schema-only path remains separate and completes without caller units.
+
+An upgrade request names one layer, an expected source, a strictly newer target, and the oldest
+reader that can read the result. After the drain, conversion releases the source attachment's
+registration and shared tiers before asking for the admission gate. It polls locks without waiting:
+gate exclusively, reader exclusively if unsafe, then writer exclusively. Cancellation and failure
+release every acquired hold and leave the source detached. Ordinary reattachment rereads admission
+under newly acquired tiers and installs its agent, nonce source and access only once accepted.
+
+Reader safety is judged under the gate against the selected layer's oldest admissible reader:
+the declared floor must be at or below it. The source and safety are rechecked after acquiring the
+tiers. A safe conversion retains the gate until the admission announcement is durable, then opens
+it to readers; an unsafe one retains it while holding both tiers exclusively. Other layers use
+ordinary admission. In the active layer, a safe announcement admits the existing reader interval
+and the target, while writer admission names only the target for recovery. An unsafe completion
+sets the oldest reader to the target, not to the request's floor; a safe completion preserves it.
+
+The marker's optional `transition` records the request and its safety judgment, atomically with its
+schema metadata. Ordinary roots omit it. Invalid source, target, floor or judgment combinations are
+malformed, not defaults. Management properties expose the active request. The upgrade registers
+its actual held tiers best-effort, independently of its schema outcome.
+
+A prepared upgrade holds writer exclusion with the count odd across its finalization calls.
+This is a narrow exception to caller-independent exclusion duration: it already holds the writer
+tier exclusively, so no ordinary writer can reach exclusion meanwhile. The caller must not wait
+for another writer's operation while holding the guard. Completion reads the marker again and
+changes only the selected layer and its reader floor, clears the announcement, independently stamps
+the performing agent and then settles the count. A failed stamp does not undo schema advancement
+or set the fence. The source handle remains detached after this operation.
+
+A published announcement is never rolled back on cancellation: a safe upgrade may already have
+admitted target readers. Cancellation or an interrupted publication therefore leaves the fence
+and the durable announcement for explicit recovery. The schema-only recovery completion runs after
+directory debt, document publication, transaction settlement and collection, and claims, before
+making the count trusted and even. It advances from the validated descriptor. Migration bodies and
+their caller-supplied units remain scheduled in [CHECKLIST.md](CHECKLIST.md), distinct from this
+schema-only capability.
+
+These rules implement tier conversion and cumulative reader compatibility[^m9-4]. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#schema-conversion-and-announcements).
+
+[^m9-4]: `M9-4` in [COMPLETED-CHECKLIST.md](COMPLETED-CHECKLIST.md#m9-4) [completed 2026-11-14; `bb46904`]
+
+## Caller-driven migration units have durable intent, 2026-11-14
+
+An agent-schema body is declared with its upgrade request and unit count before conversion.
+The upgrader acquires exclusion after its exclusive writer tier and refuses recovery-required
+state before publishing intent or running a unit. Inside the count's odd bracket it durably
+publishes the root `.schema-upgrade` record: encoding version, layer, source, target, declared
+reader floor, safety judgment, total units and next unit. The marker's admission announcement
+follows that intent and precedes reopening safe readers. Admission reads both records under its
+tiers, so a death between them cannot admit a source-only writer.
+
+`MigrationUnit` is a thread-bound capability for reads and document mutations. Its request and
+unit ordinal identify the idempotent operation the caller must supply again if interrupted.
+The caller owns the unit's boundedness, reader-compatibility promise and idempotence; it must not
+wait for another writer or perform non-idempotent external effects. The engine grants operations
+only within the unit's privileged source-thread context, while the detached source refuses
+unrelated work. Recursive completion or cancellation is refused instead of waiting on its own
+state mutex. Panics fence the body and release its exclusion as failures do.
+
+Every unit first settles directory debt, pending document publication, journal decisions and
+collection, then stale claims. After successful callback return it settles that work again before
+publishing the next cursor. A successful unit with a failed independent agent stamp retains its
+cursor and reports the stamp separately; it is never replayed merely to stamp metadata.
+Body completion refuses an incomplete cursor, advances the selected schema durably, clears the
+intent only afterwards, and settles the count last. Failure after schema publication resumes
+cleanup without repeating units; no intent is cleared before its schema is durable.
+
+Writer exclusion remains held across caller calls for the body, with the writer tier held
+exclusively. This is an explicit exception to caller-independent exclusion duration: other ordinary
+writers wait at the tier and cannot form an exclusion cycle with the callback. The schema-only
+baseline and its finalization remain available; the body is a separate path, not a replacement.
+
+Recovery places `UpgradeBody` after ordinary journal work and claims, before completion.
+`step_upgrade` supplies a remaining unit only in that phase; ordinary `step` or `recover` reports
+`UpgradeBodyRequired` instead of clearing a body it cannot execute. A target-speaking handle
+resumes from the durable cursor and rechecks target admission under exclusion. Competing recoveries
+reload the cursor, and errors or unwinding restore the shared refusal until final completion.
+This ordering is required because a prepared transaction may have committed even though the unit's
+cursor was not published. Its journal must decide that transaction before replaying the unit.
+
+Marker format 9 is the compatibility boundary for this recovery contract. Earlier supported formats
+require offline migration, and format 8's identity, schemas, reader floors, software version and
+description are preserved. Roots with pending format-8 upgrade state must settle it before the
+format migration. The barrier keeps a pre-upgrade version-8 implementation from ignoring intent
+and making recovery appear complete. The document/Canopy schema remains independently versioned.
+
+Store-owned Canopy units require a specified source, target and data or layout transformation.
+Requests without such a supported conversion are refused before detaching. The engineer selected
+that behavior on 2026-11-14 rather than inventing a format change or using validation as a fake
+migration; the concrete units are a blocked obligation in [CHECKLIST.md](CHECKLIST.md).
+The generic body engine is the current work[^m9-5]; rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#durable-migration-unit-cursors).
+
+[^m9-5]: `M9-5` in [COMPLETED-CHECKLIST.md](COMPLETED-CHECKLIST.md#m9-5) [completed 2026-11-14; `bb46904`]
+
+## Upgrade boundaries are checked across processes, 2026-11-14
+
+Process fixtures drive agent-schema conversion, durable body units and explicit target recovery
+through acknowledged checkpoints. Death after intent, between units or after the last unit leaves
+the intent and source-writer refusal for the target resumer; death after schema advancement but
+before intent removal resumes cleanup without repeating units. A deliberately failed unit is
+distinguished from process death by its fence with no abandoned owner record.
+
+An attached writer prevents exclusive writer-tier conversion even while it is idle. An unsafe
+conversion waits for readers of every admissible schema, not just those below its declared floor.
+The registry identifies those live blockers and ceases listing them once killed. A new reader
+acknowledges its gate-lock attempt before the parent checks that it remains waiting; after unsafe
+completion it is refused by the new reader floor rather than admitted from a pre-wait marker.
+
+Competing upgraders release shared tiers before asking for the gate, so one can finish while the
+other is refused by the source recheck instead of forming a tier/gate cycle. Recovery-required
+state refuses upgrade preparation before any intent or marker announcement. Successful target
+recovery is checked through schema metadata, disappearance of intent, settled recovery status,
+document-batch contents and a subsequent ordinary write.
+
+These are kernel-executed checks, not cross-compilation claims or a simulation of process death.
+The fixtures do not invent a store-owned Canopy transition; that specification dependency remains
+in [CHECKLIST.md](CHECKLIST.md). The process coverage is the current work[^m9-6]; rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#upgrade-process-checkpoints).
+
+[^m9-6]: `M9-6` in [COMPLETED-CHECKLIST.md](COMPLETED-CHECKLIST.md#m9-6) [completed 2026-11-14; `bb46904`]
+
+## Bounded process measurements retain censoring, 2026-11-14
+
+The process benchmark preserves the simulation's utilization inputs, arrival rates, burst sizes,
+think times and attachment lifetime distributions. The engineer chose bounded arrival windows
+with explicit evidence limits rather than a real-time minute/hour lifetime campaign. Its records
+retain actual cross-process request clocks and acquisition generations, publication call durations,
+snapshot outcomes and upgrade wait censoring. Cancellation ends observation; it cannot turn an
+unfinished burst or a blocked upgrade into a successful completion. Repeated exclusion acquisitions
+in one recovery are distinct hold samples but do not manufacture additional completed requests.
+
+Default and polled notifications use paired writer/read schedules. A controlled publication case
+acknowledges notice arming before the writer is sent and requires a changed modification count:
+the notification's deadline ring is only a hint, never proof that publication occurred. A real
+prepared-transaction failure and explicit recovery establish the recovery mechanism independently
+of whether a short random window selects a recovery request. Its measured service shape is not
+assumed to match the simulation's synthetic slow-hold multiplier.
+
+Empty-start finite windows have no discarded warm-up and do not establish stationary tails.
+Empirical percentiles remain measurements, not a proof of a service budget; rare writer inputs can
+leave no observations of overlapping writes. A zero-failure Bernoulli bound is conditional on
+independence, which overlapping snapshot reads do not have. Minute/hour attachment drains censored
+by a short window remain lower bounds. Linux runs execute on its kernel, and a Windows-backed WSL
+mount is identified as storage shared with Windows rather than represented as native Linux storage.
+Only a supported contradiction of the simulation's assumptions and prediction reopens the
+unordered-exclusion decision; missing evidence is not a contradictory result.
+
+Benchmark pacing and process watchdogs intentionally use host time: substituting a virtual test
+clock would change the OS workload being measured. Statistical reducer tests remain clock-free.
+The executable and its rerun commands are described in
+[README.md](../canopy-lock-holder/README.md#bounded-contention-campaign). Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#bounded-process-evidence). The comparison is the current
+work[^m9-7].
+
+[^m9-7]: `M9-7` in [COMPLETED-CHECKLIST.md](COMPLETED-CHECKLIST.md#m9-7) [completed 2026-11-14; `bb46904`]
+
+## Windows finite-window comparison, 2026-11-14
+
+The bounded Windows campaign gives no supported contradiction of the unordered-exclusion
+decision. Its service estimates fit the relative wait budgets, but sparse empty-start samples
+and achieved utilization differing from the calibration input cannot establish CQ-1's stationary
+breach boundary. Callback cases retain the calibrated arrival rate, so their extra hold work is
+paid as added load rather than hidden by recalibrating each case.
+
+Oversized cooperative bursts breach the absolute wait budget even among the operations that
+shutdown permits to finish, consistent with CQ-1's capacity limitation. The processor-scale
+burst cannot adjudicate the predicted ordering penalty: later member writes are censored and
+the empirical tail is near the budget. Acquisition generations show that bypass occurs; they
+do not establish a worst-case bound on it.
+
+With paired metadata arrival schedules, default notification mode lengthens measured count
+publication and snapshot elapsed time beside active readers relative to the polled mode. The
+armed-notice control observes actual count changes in both modes, so a ring without publication
+is not mistaken for success. Finite-window snapshot tail estimates remain inside the simulated wait
+target, but absence of failures does not establish the one-in-a-million failure budget, and the
+rarest writer input has no overlapping-write evidence. Censored long-lifetime tier drains are
+lower bounds, not evidence that an upgrade can reach its body within the monthly-upgrade budget.
+
+The raw and reduced reports are regenerated by the benchmark commands in
+[README.md](../canopy-lock-holder/README.md#bounded-contention-campaign); timings and routine
+tallies remain in the scratch reports rather than becoming checked-in baselines. Linux evidence
+and the final comparison remain part of the current work[^m9-7].
+
+## Linux finite-window comparison, 2026-11-14
+
+The Linux campaign executes the same bounded table on the Linux kernel over the Windows-backed
+WSL mount. That storage path lengthens the measured hold enough that even the smallest observed
+cooperative burst exceeds the absolute wait budget. The slower service shape is a different
+operating condition from CQ-1's measured hold distribution: a queue whose own draining work
+exceeds the budget cannot be repaired by selecting a fairer order. Acquisition generations
+show bypass among the contending processes, but establish no worst-case bound on it.
+
+Calibration preserves the requested utilization by reducing the Poisson arrival rate in
+proportion to the longer hold. A short window then leaves several service cases with no arrivals;
+those cases provide no tail comparison. The sampled service cases fit the relative budgets, but
+neither their sparse samples nor the observed burst breaches establish a stationary contradiction
+that would reopen the unordered-exclusion decision. The actual failed-transaction recovery remains
+separate evidence for the recovery mechanism, not a claim that a rare perturbation is well sampled.
+
+Both notification modes observe count changes in the armed control. Linux has no Windows oplock
+path, so default versus explicitly polled comparisons there do not measure a Windows break cost.
+Sampled snapshots complete inside the simulated wait target, with the dispatch and read-body
+time included, but overlapping snapshots and absent rare writes cannot establish the failure
+probability budget. Upgrade records retain the observed wait or its lower bound and cancellation
+status; long-lived attachments are censored, not represented as completed monthly upgrades.
+
+These results complete the approved bounded comparison, not a native-Linux-filesystem performance
+study. The engineer requested a separate clone on WSL's native filesystem for subsequent work;
+the existing Windows-backed measurement remains identifiable rather than being relabeled or
+silently replaced. The owned budgets remain those in "How long the contract makes a caller wait",
+and neither platform's bounded evidence changes the unordered baseline[^m9-7]. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#linux-bounded-comparison).
+
+## Native wait lending matches the sealed safety profile, 2026-11-15
+
+A consumer can safely obtain the doorbell's native wait capability without gaining an event
+handle or eventfd descriptor. Windows `native_wait_event` lends the family's sealed event and
+replaces the retired `native_wait_handle` API chosen by the engineer. Linux `native_wait_fd`
+lends acadia's sealed eventfd, matching the safe-code/unsafe-extraction boundary; its legacy
+`native_fd` remains explicitly unsafe for source compatibility. Neither sealed value implements
+safe raw/borrowed target extraction or ownership conversion. Safe waits observe the level without
+changing it, and opaque mixed-wait targets preserve the seal.
+
+Linux's kernel has no wait-only eventfd mode; the type withholds its descriptor instead. Unsafe
+custom integration must not read, write, close, change flags or expose a derived duplicate to code
+that can change the signal. The same no-mutation rule governs Windows handle extraction. Existing
+lower-layer unsealed owner APIs remain separate, and the doorbell exposes no safe route to them.
+Doorbell::watch remains the recommended path that registers and pumps inside the sealed protocol.
+
+Kernel tests exercise native level preservation, mixed wait targets, Windows sealed thread-pool
+rearming, Linux sealed epoll-service pumping and producer/consumer publication. Platform-specific
+compile-fail doctests reject safe extraction from sealed values, mixed wait objects and Windows
+sealed activations. The formal doorbell rule remains unchanged: only its protocol changes the
+signal, and a caller must use an explicit unsafe route to break that seal. The capability work is
+tracked by the native-wait item[^g-2], with rationale in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#native-wait-safety-parity).
+
+[^g-2]: `G-2` in [COMPLETED-CHECKLIST.md](COMPLETED-CHECKLIST.md#g-2) [completed 2026-11-15]
+
+## The trace corpus, 2026-11-15
+
+[export-trace-corpus.ps1](../../tools/export-trace-corpus.ps1) generates one JSON file per behaviour
+under `tests/traces/<Spec>/` from TLC[^m11-1]. The model-first branch contains the exporter and
+[corpus.psd1](spec/corpus.psd1), but not the generated corpus or Rust replay harness; it does not
+claim that model-to-code conformance is currently runnable here. The implementation stream owns
+bringing those artifacts forward and proving the replay. See the open
+[model-to-code conformance item](CHECKLIST.md#model-to-code-conformance) and the
+[scope correction](COMPLETED-CHECKLIST.md#model-first-conformance-scope). Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#trace-corpus).
+
+- **What it holds.** Every timeline's replay, so that the timelines in this file are replayed
+  against the code as well as the model; random walks of the configurations of the protocol as
+  built that [corpus.psd1](spec/corpus.psd1) lists, for breadth; and the error trace of each
+  configuration that reproduces a named defect.
+- **It is generated, never edited.** A run writes a file only when its text changes; a successful
+  whole run deletes what nothing produced. A failed run preserves prior evidence. A diff in the
+  corpus is a change in what the model allows or in what the tables ask for. TLC runs single-worker,
+  so every behaviour is reproduced from the spec, its configuration and, for a walk, its seed.
+- **The format is ours, not TLC's.** A file names its spec, the configuration it was read from and
+  that configuration's constants, its origin, the step at which the code as built is expected to
+  leave it (`departs`), the initial state, and each action: its step id, its TLA+ text, its
+  operator and arguments, and the variables it changes. Values keep TLC's JSON encoding -- a
+  sequence or a function on `1..n` as an array, a set as an array in TLC's order, a record as an
+  object -- and recording only the variables an action changes keeps a behaviour of the largest
+  spec to a few kilobytes.
+- **A timeline's actions carry its step ids.** A replay that fails then names the step a reader of
+  the timeline knows. A walk's or a counterexample's actions are numbered (`#n`) and carry the
+  module and line of the action TLC named, since TLC names a step through a disjunct that is not an
+  operator of its own -- `SharedPublication`'s `SpNext`, the conjunction among `Coordination`'s
+  `Next` -- by the enclosing operator.
+- **A walk is TLC's own, replayed for its JSON.** TLC's simulation mode writes each random walk as
+  a module of numbered states; the exporter keeps the longest of a seed's walks, since many end
+  early when a process gives up or dies, and replays it state by state so that TLC dumps it in the
+  same JSON as the rest. The error trace simulation mode itself reports did not serve: bounding a
+  walk with an invariant over `TLCGet("level")` reported the same seven-state behaviour of
+  `Coordination` whatever the bound.
+
+[^m11-1]: `M11-1` in [COMPLETED-CHECKLIST.md](COMPLETED-CHECKLIST.md#m11-1) [completed 2026-11-15; `dfcd5be`]
+
+## Replaying a trace against the code, 2026-11-15
+
+Decided with the engineer as the conformance work began. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#trace-replay).
+
+- **A trace from a configuration that breaks a rule is followed to the step at which that rule
+  acts.** Most timelines are read from controls -- models that break one rule on purpose -- and the
+  code does not break it. Such a trace must agree with the code on every step before the one at
+  which the rule acts; the code must depart there, and must never reach the state the trace
+  violates. That step is the trace's `departs`, from its scenario table's `Departs` or its entry in
+  [corpus.psd1](spec/corpus.psd1); a trace without one is followed to its end.
+- **Each spec has a bridge of its own, built in order of what it asks of the harness.**
+  `PointerPublication` is one process, so its bridge runs each store operation whole and fails or
+  crashes it at the filesystem call the trace names. `Creation`, `SharedPublication` and
+  `Coordination` interleave processes, so their bridges need a scheduler that suspends each
+  process at every step the model names. `Creation`'s comes first; `SharedPublication` extends
+  `Coordination`, so the contract's writer actions are bound to the code before its documents are,
+  and the rest of `Coordination` after them[^m11-2].
+- **With the record guard, the model reaches no `DANGLING-DURABLE` state even without collection's
+  namespace sync.** TLC on the constants of [PointerPublication.cfg](spec/PointerPublication.cfg)
+  with `SyncBeforeCollect = FALSE` finds `DurablePointerHasBlob` holds. A pointer replica whose
+  live value is ahead of its durable one is left only by a write whose durable record names that
+  value, which the next operation's settle rolls forward and syncs before anything collects, or by
+  a repair, which writes only the vote's version. The code keeps the sync, and this finding
+  schedules no change to it.
+- **So the harness is shown to catch the sync's removal on a trace of the protocol as built.** The
+  `DANGLING-DURABLE` counterexample is read from a model without the record guard, whose writes and
+  recovery the code cannot follow. The check removes the sync and replays a trace of the
+  protocol as built in which collection's sync changes the durable namespace -- a repair that
+  renamed a replica and failed before syncing it, followed by a collection -- and requires the
+  replay to fail at that `CollSync` step[^m11-8].
+
+[^m11-2]: `M11-2` in [COMPLETED-CHECKLIST.md](COMPLETED-CHECKLIST.md#m11-2) [completed 2026-11-15; `dfcd5be`]
+
+[^m11-8]: `M11-8` in [COMPLETED-CHECKLIST.md](COMPLETED-CHECKLIST.md#m11-8)
+    [completed 2026-11-20]
+
+## The publication model describes the store's commit log, 2026-11-15
+
+Replaying `PointerPublication`'s traces against the store found it handling the commit log in
+four ways the model did not, none of them a safety difference. The engineer chose to refine the
+model to describe the store rather than change the store, so
+[PointerPublication.tla](spec/PointerPublication.tla) now has each of them[^m11-2]:
+
+- **A transaction appends its begin record before it ingests** (`TxBegin`), naming the document,
+  so that recovery collects what an unprepared transaction left (`D329`). `txPrep` is `Begun` from
+  then until the prepare record.
+- **A transaction that fails after its begin and before its prepare is rolled back**: what it
+  ingested is collected and the log is emptied (`RbReset`), as `rollback_unprepared` does. A
+  rollback that fails leaves the store needing recovery, which the model shows as `Begun`.
+- **A recovery ends by emptying the log** (`RecReset`). The store does that best-effort and
+  succeeds whatever the reset does, so the step cannot fail.
+- **A settle that rolls a record forward collects what that superseded** before the operation it
+  began goes on, through the collection's own steps under their own phase names.
+
+Every `PointerPublication` configuration still comes out as its header requires. Timeline T25's
+replay stopped at the new begin step and is superseded by T31.
+
+### T31 -- a logged write follows a failed clear, collects the version the stale record names, and a crash replays the record
+
+Status: `[verified]`, replayed by TLC from its scenario table in the constants of
+`PointerPublication-Control-SettleLooksOnlyAtTheFile-LivePointerHasBlob.cfg`, which runs the
+record guard with a settle that fsyncs only when the file shows a record. The pointer replicas are
+written `[1, 2, 3]`, and all three hold `A` at the start.
+
+| Step | Actor | Event | Durable effect |
+|---|---|---|---|
+| 1 `WR1` | writer 1 | ingests the blob, then writes the record naming `A` and syncs it | the record names `A` |
+| 2 `SW1` | writer 1 | swaps and syncs each replica, which stay `A` | -- |
+| 3 `CLR` | writer 1 | truncates the record file | -- |
+| 4 `CLF` | writer 1 | the fsync of the truncation fails, and the write ends with an error | the file is empty and the durable record still names `A` |
+| 5 `TX` | transaction | begins; the settle looks at the empty file and finds nothing | -- |
+| 6 `BEG` | transaction | appends its begin record, naming the document, to the log | the begin record |
+| 7 `ING` | transaction | ingests the blob for `B`, renaming and syncing it | the blob for `B` |
+| 8 `PRP` | transaction | appends its prepare record to the log | the prepare record |
+| 9 `SW2` | transaction | swaps and syncs replicas 1, 2 and 3 to `B` | the replicas are `B, B, B` |
+| 10 `END` | transaction | appends its end record | the end record |
+| 11 `COL` | transaction | removes the blob for `A` and syncs | the blob for `A` is gone |
+| 12 `PWR` | EXTERNAL | power is lost | the file reverts to the durable record, which names `A` |
+| 13 `OPN` | process | reopens, and settles the record naming `A` | -- |
+| 14 `RFA` | settle | renames replica 1 to `A` | replica 1 names `A`, whose content step 11 removed |
+
+The corrected settle fsyncs at step 5, finds the stale record, and rolls it forward, which does
+no harm because the pointers still name `A`, and then clears it durably before the transaction
+begins. Replayed against the store, the trace is left at step 5 for that reason.
+
+## The PointerPublication replay, 2026-11-15
+
+The harness that replays `PointerPublication`'s traces against the store (its tests are in
+`src/tests/conformance/`) rests on these choices[^m11-2]. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#publication-replay).
+
+- **What is compared is the document's files.** Each pointer replica and blob replica live and
+  durable, the publication record live and durable, and whether the commit log holds an ended,
+  a begun or a prepared transaction of the document. The durable side is what a crash would
+  leave, read by crashing a copy of the filesystem. A configuration without the record guard
+  compares no record, since its model has none while the store writes one.
+- **A store operation runs whole, and its calls are judged as steps.** Its calls are grouped into
+  runs of one kind -- a rename on one replica, a sync of one shard -- and each run that changes
+  what is compared must make the trace's next change. A model step that takes several calls,
+  such as removing every superseded blob of a replica, is one run.
+- **A fault lands by position, not by count.** A `Fail` fails the first call of the step the model
+  was about to take once the store has made the changes the model made before it, and a `Crash`
+  kills the process at the first call after them; the calls the model leaves out -- staging,
+  directory creation -- then cannot decide where a fault lands.
+- **A departure is placed in a range.** A step that changes nothing compared cannot be seen, so
+  the store is known to have left a trace after the last change both made and no later than the
+  step whose change it did not make. A trace's `departs` must fall in that range.
+- **The model's verbs map to the store's at the level the model has them.** A write and a
+  transaction run through the variants that leave the commit log as they wrote it, and `Quiesce`
+  is the log's reset, since the public verbs end in a quiescence the model takes as a step of its
+  own. A check, a collection and a repair each begin under the writer gate, which settles first.
+
+## The creation model describes the coordination's decisions, 2026-11-15
+
+> **SUPERSEDED in part, 2026-11-17, by "Store creation is idempotent".** A marker that stops a
+> creator stops only one whose implementation or inputs the reservation does not record; a
+> creator that finds the marker under its own reservation, at either look, has succeeded.
+
+Replaying `Creation`'s traces against acadia's two implementations of the creation contract found
+them deciding in two places otherwise than the model. The engineer asked first whether the model
+accepts the code's decisions: a copy of [Creation.tla](spec/Creation.tla) that made them held every
+property in every configuration. The engineer then chose to refine the model to describe the
+code, so [Creation.tla](spec/Creation.tla) now makes them[^m11-3]. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#creation-decisions).
+
+- **A creator decides again in full under the exclusion, in the order of its first look.** A
+  marker stops it, then something creation does not make, then a reservation it may not use. A
+  creator that looked at a root with no reservation and finds one under the exclusion takes it
+  over when it names the creator's implementation and inputs (`TakeOver`): a creator of the same
+  implementation that published it would still hold the exclusion, so that creator has died, and
+  its creation is the one this creator set out to make. A reservation of another implementation
+  or other inputs still stops it (`LoseRace`), and a marker put in place while it waited stops it
+  at the store that now exists (`CreatedUnderExclusion`). T32 below is the takeover.
+- **An opener looks at the reservation before the marker.** With none the root is not a store; one
+  that names another implementation refuses the opener whether or not the marker is there; and
+  with its own implementation's it opens the root if there is a marker, and otherwise the root is
+  not yet a store.
+- **Every property holds with these decisions.** Every configuration comes out as its header
+  requires, and every probe is caught as before. The witness that a creator loses the race runs
+  with two implementations, since two creators of one implementation with the same inputs no
+  longer lose it to each other.
+
+### T32 -- a creator takes over the creation of one that died
+
+Status: `[verified]`, replayed by TLC from its scenario table in the constants of
+[Creation-TwoCreators.cfg](spec/Creation-TwoCreators.cfg) with two artifacts and neither crash
+nor intrusion, and replayed against the file-based implementation. A and B are creators of one
+implementation with the same inputs; the marker is the second artifact.
+
+| step | actor | event | durable effect |
+|---|---|---|---|
+| 1 `LOOK1` | A | reads the root and finds nothing, and decides to create | -- |
+| 2 `LOOK2` | B | reads the root and finds nothing, and decides to create | -- |
+| 3 `LOCK1` | B | takes the creation exclusion | creation exclusion: B |
+| 4 `PUB` | B | publishes its reservation | reservation: B's, complete, not durable |
+| 5 `SYNR` | B | makes the reservation durable | reservation: durable |
+| 6 `KILL` | EXTERNAL | B's process dies | creation exclusion: none |
+| 7 `LOCK2` | A | takes the creation exclusion, which is now free | creation exclusion: A |
+| 8 `TAKE` | A | reads the root again, finds B's reservation for its implementation and inputs and no marker, and takes B's creation over | -- |
+| 9 `SYNR2` | A | makes the reservation durable, which it already is | -- |
+| 10 `WRA1` | A | makes the first artifact | artifact 1: exists |
+| 11 `SYA1` | A | makes it durable | artifact 1: durable |
+| 12 `WRM` | A | makes the marker | marker: exists |
+| 13 `SYM` | A | makes the marker durable and lets go of the exclusion | marker: durable; creation exclusion: none |
+
+A's creation ends resumed: the store is B's creation, under B's nonce, finished by A.
+
+## The Creation replay, 2026-11-15
+
+The harness that replays `Creation`'s traces against acadia's creation contract (its tests are in
+`src/tests/conformance/creation.rs`) rests on these choices[^m11-3]. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#creation-replay).
+
+- **Each model process is a participant of its own, in a thread of its own, over its own
+  simulated process of one filesystem.** The model's implementation 1 is the file-based
+  implementation and 2 the shared one. A creator calls `create` with its scenario's inputs, a
+  nonce of its process number and the model's artifacts, the last of which is the marker; an
+  opener calls `confirm_created`. The scenario's roles, implementations and inputs are carried in
+  each trace, evaluated by the exporter, since a configuration names them only through the spec.
+- **A process is held before the first call of each step.** The step it takes next is read from
+  its state in the model -- its process state, whether it creates or resumes, and the artifact it
+  is making -- and each step begins with a call of its own kind: reading the root's names, taking
+  a creation exclusion, syncing the root or the reservation, or touching an artifact. The replay
+  lets one process at a time run to the first call of its next step, so the processes interleave
+  as the trace does, and compares after every step.
+- **What is compared is the root.** The reservation as the model reads it -- complete, cut short
+  or absent, with the implementation, inputs and nonce it names -- and whether it is durable; each
+  artifact, its inputs, and whether it is durable; and whether something creation does not make
+  is there. A process the model ends must have returned the outcome it ended with. The code
+  refuses every reservation it may not use alike, so the model's four names for that refusal are
+  one.
+- **A death abandons the process's holds; a crash settles the model's choices first.** A death
+  fails the process's every later call and releases its locks as the operating system releases a
+  dead process's. A crash kills every process, then removes what the model's crash loses and
+  makes durable what it keeps, before discarding what is not durable, so that the root after the
+  crash is the one the trace chose.
+- **Finding: `Store::init` is not a creation of the contract's shape.** It reserves the root with
+  `Creation::reserve`, then takes writer exclusion rather than the creation exclusion, reads the
+  root again under it, makes its partitions and publishes its marker durably; it neither calls
+  `create` nor takes over an interrupted creation. This replay holds acadia's `create` and
+  `confirm_created` to [Creation.tla](spec/Creation.tla); holding `Store::init` to a model depends
+  on a decision queued with the engineer, between `Store::init` following the contract and the
+  model gaining canopy's creation[^m12-4].
+
+[^m11-3]: `M11-3` in [COMPLETED-CHECKLIST.md](COMPLETED-CHECKLIST.md#m11-3) [completed 2026-11-15; `dfcd5be`]
+
+[^m12-4]: `M12-4`, now `M15-4`, in [COMPLETED-CHECKLIST.md](COMPLETED-CHECKLIST.md#m15-4)
+    [completed 2026-11-17; `6acbbc0`]
+
+## The contract is bridged before the documents above it, and the shared implementation announces its steps, 2026-11-15
+
+Decided with the engineer when the `SharedPublication` bridge began. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#contract-bridge-order).
+
+- **The contract's writer actions are bound to the code first.** `SharedPublication` extends
+  `Coordination`, so every step of its behaviours that is not a document's is one of the
+  contract's -- attaching and admission, writer exclusion, the fence and the ownership record, the
+  count, transactions, recovery, death and restart -- and its bridge cannot run until those are
+  bound. They are bound first, and replayed on `Coordination`'s own traces, so a mismatch in the
+  contract is found where it lives rather than as a mismatch in a document; the documents follow,
+  then the rest of the contract. Before any is bound, the actions are mapped to the calls that
+  perform them and the step hook's interface is agreed[^m11-4][^m11-5].
+- **The shared implementation announces each of its steps to a replay.** The replay holds a process
+  before the first call of each step, which is enough for the file-based implementation, whose
+  contract state is files. The shared implementation keeps that state in shared words changed by
+  atomic operations, which make no filesystem call, so neither the replay's scheduler nor its
+  projection would see them. acadia therefore gives the shared implementation a hook, for tests
+  only, through which each step announces itself before it acts and the words can be read, so both
+  implementations are stepped and compared alike[^ac-5].
+
+[^m11-4]: `M11-4` in [COMPLETED-CHECKLIST.md](COMPLETED-CHECKLIST.md#m11-4) [completed 2026-11-15; `dfcd5be`]
+
+[^m11-5]: `M11-5` in [COMPLETED-CHECKLIST.md](COMPLETED-CHECKLIST.md#m11-5) [completed 2026-11-15; `dfcd5be`]
+
+[^ac-5]: `AC-5` in [acadia's COMPLETED-CHECKLIST.md](../acadia/COMPLETED-CHECKLIST.md#ac-5)
+  [completed 2026-11-15; `dfcd5be`]
+
+## The contract's writer actions in the code, 2026-11-15
+
+> **SUPERSEDED in part, 2026-11-16, by "A writer's request ends served, withdrawn or dead".**
+> No request is refused and nothing is bound to eligibility; withdrawing and giving up are what
+> remain of the escapes below.
+
+How `Coordination`'s writer actions are bound to the two implementations of the contract, which
+the replay of its writer traces rests on[^m11-4]. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#writer-action-binding).
+
+- **The replay is the contract's client.** `Coordination`'s two cells, its commit log, its staging
+  and its recovery's swaps are data a client of the contract keeps; the contract coordinates the
+  client and holds none of it. So the replay drives acadia's participants directly -- attach,
+  acquire, begin and end a modification, complete recovery, release -- and keeps the cells, the log
+  and the staging in files of its own beside the root. Each model is bound to the layer it
+  describes: `Coordination` to acadia's contract, and `SharedPublication` to `Store`, whose own
+  transactions and recovery that bridge checks (decided with the engineer).
+- **Each action begins with a call of its own, or with none.** The table gives the first call of
+  each writer action in each implementation. The replay holds a process before that call until the
+  trace lets it take the action.
+
+  | action | file-based | shared |
+  |---|---|---|
+  | `TakeGateS` | lock `.coord/gate.lock` shared | lock `.coord-shared/gate.lock` shared |
+  | `TakeReaderS` | lock `.coord/tiers.lock`, byte 0, shared | lock `reader-tier.lock` shared |
+  | `TakeWriterS` | lock `.coord/tiers.lock`, byte 1, shared | lock `writer-tier.lock` shared |
+  | `Lock` | lock `.coord/exclusion.lock` | lock `exclusion.lock` |
+  | `SetFence` | write `.coord/fence` | the hook's `SetFence` |
+  | `Record` | write the generation's staging file | the hook's `Record` |
+  | `EndOpen`, `OpenFails` | write the count's staging file | the hook's `PublishRaise` |
+  | `FailUnresolved` | write `.coord/fence` | the hook's `Unresolved` |
+  | `EndClose`, `CloseFails` | write the count's staging file | the hook's `PublishClose` |
+  | `Release` | remove `.coord/owner` | the hook's `ClearRecord` |
+  | `RecCount` | write the count's staging file | the hook's `PublishRecovered` |
+  | `RecClear` | remove `.coord/fence` | the hook's `ClearFence` |
+  | the cells, the log, staging and recovery's swaps | the client's own files | the same |
+
+  `BeginAttach`, `DropGate`, `Admit`, `Exit`, `Request`, `BeginOpen`, `BeginClose`, `Unlock` and
+  `RecStop` make no call of their own: a guard is dropped, a check is made, or a request begins
+  with the call of the step after it. Each is taken within the run of the step before it, so the
+  replay checks it only through the state the next step finds. That is sound because none of
+  them changes what another process can observe before that process's next step, apart from
+  `Unlock`, which frees the lock only for a `Lock` the trace places after it.
+- **What is compared is each implementation's contract state, read as the model's.** The ownership
+  record is compared as present or absent, since both implementations name the holder by
+  something the model does not -- a process id, which every simulated process shares, or a
+  generation. The fence, the count's parity and its advances, the generation's advances, and
+  whether the state is trusted are compared as they are. The file-based implementation's state is
+  read from its files, live and durable; the shared implementation's from its words, through the
+  hook's `inspect`.
+- **Finding: the shared implementation's count publication cannot fail.** It is an atomic store,
+  where the file-based implementation's is a write and a rename, either of which can fail. A trace
+  in which an opening or closing publication fails is therefore a behaviour of the file-based
+  implementation only, and is replayed against it alone. That narrows nothing the contract
+  requires: the model allows such a failure and requires neither implementation to have one.
+- **The step hook, for the shared implementation, is `acadia::coord::shared`'s test-support
+  `StepHook`.** Its `before(SharedStep)` is called before each step that changes the shared words,
+  each named for the model step it begins: `SetFence`, `Record`, `BeginRaise`, `PublishRaise`,
+  `BeginClose`, `PublishClose`, `Unresolved`, `PublishRecovered`, `ClearFence`, `ClearRecord`.
+  `SharedFactory::with_hook` gives participants that call it, and `inspect(vfs, root)` reads the
+  fence, owner, generation, count and trust words without attaching (agreed with the
+  engineer)[^ac-5].
+- **The writer traces are `Coordination-Writers` and `Coordination-WritersTxn`.** They are
+  writers alone: no read, discovery, registry, upgrade or escape, with a death and a host crash,
+  and each write choosing to be a transaction or not, or a transaction always. The other
+  configurations exercise actions bound after these. Withdrawing, being refused and giving up are
+  bound with eligibility and upgrades, after the documents (decided with the engineer)[^m11-7].
+- **Their walks are chosen for coverage.** A death and a crash are as likely as any process's step,
+  so the longest random walks of these configurations die early and then repeat a recovery that is
+  started and stopped. Their corpus entries keep, of two thousand walks per seed, the one that
+  takes the most kinds of action, and the longest of those. TLC names some steps by the enclosing
+  `Next`, and the replay recovers those from the states, as it does for `SharedPublication`.
+
+[^m11-7]: `M11-7` in [CHECKLIST.md](CHECKLIST.md)
+
+## The Coordination writer replay, 2026-11-15
+
+The harness that replays `Coordination`'s writer traces against acadia's contract, through both of
+its implementations (its tests are in `src/tests/conformance/coordination.rs`), rests on these
+choices, and the model was refined to the code where they met it[^m11-5]. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#coordination-writer-replay).
+
+- **Each model writer is a participant of its own, in a thread of its own, over its own simulated
+  process of one filesystem.** The thread makes each of the client's calls -- attach, acquire,
+  begin and end a modification, complete recovery, release, detach -- when the trace's next step
+  for it is one, and is held before the first call of each step within a call: a filesystem call
+  for the file-based implementation, and for the shared one a step its hook announces. A death
+  abandons the process's participant and handles, as a dead process's are never dropped, and
+  releases its locks as the operating system releases a dead process's.
+- **A participant of the replay's own stays attached for the life of the model's state.** The
+  shared implementation's state lives as long as some participant is attached to it, where the
+  model's survives every process's death until a crash. The replay's keeper recovers the state
+  first, as the model's starts recovered, lets go of exclusion, and stays attached until a crash,
+  after which it attaches again.
+- **What a call returns is compared with where the model's process ends it.** An acquisition must
+  report recovery required exactly when the model's holder is told, an operation that opens or
+  closes must succeed or fail as the model's does, and a call the model ends must have returned
+  while one it continues must be held before its next step.
+- **Each implementation replays the traces that are its behaviours.** The file-based
+  implementation's crash cannot set a fence that was clear, and the shared implementation's
+  publication of the count cannot fail and its crash always leaves the state fenced. A trace is
+  replayed against each implementation whose behaviour it is, and `Coordination-WritersShared`
+  gives the shared implementation walks of its own.
+- **Recovery cannot stop between publishing the count and clearing the fence (decided with the
+  engineer).** `complete_recovery` does both in one call. `RecStop` is therefore not enabled at
+  `recClear`; a recoverer may still die there. Every item-tier configuration held with the
+  refinement before it was made.
+- **A host crash may leave the fence set where it was clear (decided with the engineer).** The
+  shared implementation's state ends with a crash, and the state it rebuilds is untrusted and
+  fenced. `Crash` lets the fence be either, and under `CrashFences` always set. Every item-tier
+  configuration held with the refinement before it was made.
+- **An implementation's narrower behaviour is stated by constants, so TLC checks it.**
+  `PublicationsFail` says whether a publication of the count can fail, and `CrashFences` whether a
+  crash always leaves the fence set. Every configuration but `Coordination-WritersShared` keeps
+  the model's wider behaviour, which covers both implementations (decided with the engineer).
+
+## [Superseded 2026-12-11] An unlogged write that fails after its record fails unresolved,
+2026-11-15
+
+Once an unlogged write has appended its publication record, the record decides the write's
+outcome: any later failure -- the record's fsync, a replica's rename or sync, the clear -- marks the
+write unresolved, so its modification ends with the fence set and the count odd, and recovery
+finishes the publication. A failure of the append itself leaves no complete record and closes
+settled. Decided with the engineer when the `SharedPublication` replay mapped the store to the
+model[^m11-6].
+
+- **Closing settled breaks a client guarantee.** With the fence clear and the count even, a reader
+  sees a settled store that still has a publication pending: it reads the old version, and a later
+  operation's settle moves the document to the new one with no write to it. A scratch copy of
+  [SharedPublication.tla](spec/SharedPublication.tla) in which such a write closes settled violates
+  `OutcomeIsFixedOnceRecovered`. The model's rule, that a failure after the first effect fails
+  unresolved ("Composing the publication model with the coordination contract"), is what the
+  store now does.
+- **The cost is availability after such a failure.** Writes are refused with
+  `StoreError::RecoveryRequired` until a recovery runs, where the next write used to finish the
+  publication itself. Recovery's settle does the same work.
+- **The settle before every operation stays.** Under the contract a holder that is not told
+  recovery is required finds no record pending; the settle is defence in depth, and its tests
+  reach a pending record by completing the contract's recovery without touching the documents.
+- **The split is in the store, not the caller.** `Store::append_publication` is the first effect
+  and `Store::publication_durable` makes it durable, so the write knows which side of its first
+  effect a failure is on.
+
+[^m11-6]: `M11-6` in [COMPLETED-CHECKLIST.md](COMPLETED-CHECKLIST.md#m11-6) [completed 2026-11-16; `dfcd5be`]
+
+## The model recovers and rolls back as the store does, 2026-11-15
+
+Mapping `Store::recover` to [SharedPublication.tla](spec/SharedPublication.tla) found the store's
+recovery and rollback ordered differently from the client-side recovery
+[Coordination.tla](spec/Coordination.tla) models, which the composition reuses. Each difference was
+weighed for what it does to the system, not only for whether the model accepts it, and in every
+case the store's behaviour is the sounder design. The model is refined to describe it -- the
+abstract client's recovery and abort in `Coordination`, and recovery in units in the composition --
+rather than the store changed to match the model (decided with the engineer)[^m11-6]. Rationale
+and the alternatives are in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#recovery-and-rollback-order); the analysis is
+[DESIGN-SESSION-2026-11-15-store-recovery-order.md](design-sessions/DESIGN-SESSION-2026-11-15-store-recovery-order.md).
+
+- **A rolled-back transaction's log records stay until recovery completes.** The store's
+  transaction unit only sweeps the staging; the log is emptied at completion. The `begin` record
+  is the only durable list of where the transaction may have ingested blobs (`D329`), and the
+  collection unit reads it, so a crash before collection still finds the work. Emptying the log
+  right after the sweep would lose that list and leak what was ingested. Ordinary writes are not
+  held up by it: the fence refuses them for the whole run. A begun or ended transaction never
+  blocks a reset; only a prepare without its end does.
+- **Completion empties the log before it publishes the count and clears the fence.** The fence
+  comes off a store whose log is already clean, so no writer can begin between the fence clearing
+  and the reset with stale records ahead of its own. Either failure is safe: a reset that fails is
+  ignored and retried by the next write's quiescence; a completion that fails after the reset
+  leaves the fence for a recovery that finds an empty log.
+- **A transaction rolled back before its prepare collects what it ingested**, in a live rollback
+  and in recovery, and recovery collects what a rolled-forward transaction superseded, in a phase
+  of its own (`D330`). A live rollback collects before it empties the log, so a collection that
+  fails fails the rollback and escalates to recovery with the log still naming the targets: a
+  cleanup failure costs availability on a rare path rather than leaking space. Modelling the
+  collections checks what they risk: that none deletes a blob a pointer names
+  (`LivePointerHasBlob`, `DurablePointerHasBlob`).
+- **Recovery takes writer exclusion once per unit** ("Recovery is a run the caller drives").
+  Between units another writer acquires exclusion, is told recovery is required and fails fast
+  with `StoreError::RecoveryRequired` rather than waiting for the run to end, and a second
+  recoverer may interleave units with the first. A run restarts when the modification count
+  changed between its steps, which is what keeps it from acting on stale progress after another
+  recoverer completed and a writer began; modelling the units is what checks that guard.
+- **The per-unit cost is known and bounded.** Each unit is a fresh acquisition: in the file-based
+  implementation it writes the ownership record and advances the generation durably, and it
+  resets the handle's per-holder state, so the next settle syncs the root again. A run takes the
+  begin's acquisition, the publication's, two per transaction in the log, the claims' and the
+  completion's; the log is emptied after every write, so it holds at most a transaction or two.
+  Recovery is rare, and this is the cost of a run a caller can stop and resume.
+
+## State-space reduction for recovery-unit verification, 2026-11-16
+
+> **SUPERSEDED in part, 2026-11-16, by "A reduction keeps the original it answers to".** The
+> unreduced composition is not retired or folded once the reduction is established; it is kept
+> as the reference the reduction answers to.
+
+The composition's recovery units are verified with a justified state-space reduction. A
+reduction may identify states only when the distinction cannot change a checked outcome or
+the future actions that lead to one. Fresh exclusion acquisitions, a writer refused between
+units, competing recovery runs, restart when the observed modification count changes, and
+process and host failures remain part of the model. The coordination implementations and
+their ordering primitives are unchanged.
+
+The unreduced composition remains the reference while the reduction is established. Each
+discarded state distinction needs an explicit argument; small configurations are compared
+against the reference, and the collection, completion, refusal and stale-progress witnesses
+and negative controls must retain their outcomes. A schedule-specific witness supplements
+the general safety checks; it does not replace them. The duplication is retired or folded
+only after this comparison establishes the reduction, as part of the bridge work[^m11-6].
+
+The engineer chose this work over continuing the expensive exhaustive enumeration. The
+verification cost and alternatives are recorded in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#recovery-unit-verification-cost).
+
+## Directory-debt units in the publication composition, 2026-11-16
+
+The publication composition includes the directory-debt phase before publication recovery,
+with a separate exclusion hold for each directory sync and for the record clear. A clear
+whose live truncation is not durable can be exposed again by a host crash. A recovery that
+resumes after its observed count changes measures directory work before publication work.
+
+The bridge's fixtures have a fixed document set and initialize every document's blob and
+pointer paths. Blob shards are selected by document path, not content version, so subsequent
+versions use those same directories. The boundary cases supply an explicit initial durable
+directory-debt record, which a crash exposes. Directory creation, path collisions and torn
+directory-intent appends remain the separate namespace-model work in [CHECKLIST.md](CHECKLIST.md).
+The phase boundaries are part of the publication bridge work[^m11-6], as agreed with the
+engineer; they may not be omitted by treating the record as invisible cleanup.
+
+## The SharedPublication Store replay, 2026-11-16
+
+[SharedPublication.tla](spec/SharedPublication.tla) owns the publication composition with
+caller-driven recovery units. [SharedPublicationCheck.tla](spec/SharedPublicationCheck.tla)
+checks its recovery-request over-approximation with a state view; the concrete model remains
+the source of replay traces. The separate experimental Units modules are merged into these
+two responsibilities, not retained as competing protocol definitions. Coordination remains
+the independent lower contract model.
+
+The bridge in [shared_publication.rs](src/tests/conformance/shared_publication.rs) infers each
+action from consecutive states, drives Store calls in independently paused simulated processes,
+and compares live and durable documents, publication and transaction records, directory debt,
+coordination state and returned recovery progress. Failure points follow the operation being
+modelled, not a count of filesystem calls. A trace ending mid-operation leaves the call paused
+before its next effect. Control traces must leave the Store at their declared departure step.
+
+File-backed traces preserve only ownership and fence files that existed before a crash; a
+crash does not create a missing fence file. Shared-backed traces use non-failing count
+publications and fenced restart, and do not request an interruption inside the shared
+completion primitive. The generic checker retains its broader behaviors. These are bindings
+to the implementations' specified primitives, not changes to those primitives.
+
+Walk selection uses declared control-state transitions when TLC labels every action with the
+same enclosing operator. Explicit reachable-state witnesses supplement random walks, so
+collection, directory clear durability and stale-recovery restart remain replay obligations.
+The corpus table is [corpus.psd1](spec/corpus.psd1); the bridge work is tracked separately[^m11-6].
+
+## A writer's request ends served, withdrawn or dead, 2026-11-16
+
+A request for writer exclusion ends in exactly one of three outcomes: it is served when the lock
+is granted, withdrawn when its requester gives up, or dead with its process. Whenever the lock is
+free, acquisition is enabled for every waiter, and the checker chooses among them.
+[Coordination.tla](spec/Coordination.tla) has no per-request eligibility, no external event that
+disqualifies a waiter, and no refusal of a pending request.
+
+Schema compatibility is checked when a handle attaches, under the tiers it needs, and is refused
+there. An attached writer holds the writer tier shared while it waits for exclusion, and an
+upgrade cannot finish without holding that tier exclusively. So no upgrade makes a waiting writer
+inadmissible while it stays attached, and the model needs no second admission check on its wait.
+Rationale is in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#writer-request-outcomes).
+
+## A reduction keeps the original it answers to, 2026-11-16
+
+Where a check is made through a reduction -- a `VIEW` that identifies states, an
+over-approximation, or any other loss of information -- the unreduced form stays in the
+repository beside it, generated from the same tables. The reduced form is what is checked as the
+model is revised; the unreduced form stays runnable, so a result reached through the reduction can
+always be checked against the original. An unreduced form is dropped only when it is superseded,
+or when it is too large to keep, which is decided with the engineer. For the publication
+composition, each `SharedPublicationCheck`
+configuration keeps its `SharedPublication` counterpart. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#reductions-keep-their-original).
+
+## The queued client contract is the public model, 2026-11-16
+
+M14 is organized around a standalone TLA+ contract that a dependent can instantiate. The contract,
+not the asynchronous Rust API or an implementation model, is the opaque boundary clients compose
+with. The API and the ring are one realization of it; ring, coordination, publication and
+filesystem models project into it. A change within a valid projection is not visible to a client.
+
+- **A dependent instantiates one abstract store and the command vocabulary it uses.** The contract
+  owns sessions, pairs, request identities, submission outcomes, completion outcomes, logical
+  contents and recovery-required state. A dependent supplies the document/value domain and maps
+  its operations to canopy commands. Queue slots, doorbells, scheduler position, a `started` bit,
+  locks, fences, generations, logs, replicas and filesystem state are absent. A toy dependent must
+  compile and model-check without naming any of them.
+- **A request identity is correlation, not a durable receipt.** Submission returns
+  `Accepted(RequestId)` or `Refused(SubmissionRefusal)`. An identifier is unique only for the
+  lifetime of its pair and is useful only to match a local completion. Submission refusal means no
+  store command was accepted and has no store effect. The refusal distinguishes `PairClosed` from
+  `CompletionQueueFull`; both are caller-actionable local outcomes. No global or durable lookup by
+  `RequestId` exists, and resubmitting a command does not deduplicate it.
+- **An accepted command has one visible endpoint.** While its pair is live, it completes exactly
+  once with a command-specific result and one effect classification: `DefinitelyNoEffect`,
+  `DefinitelyApplied` or `EffectUnknown`. A read has a visible observation, which may be disturbed
+  rather than settled, and never claims a write effect. The write command's result says whether its
+  application was definite or unresolved; recovery-required state explains when resolution waits
+  on recovery. No completion is duplicated or reordered within its pair.
+- **Pair loss hides the internal queued/running distinction.** Dropping or losing a pair changes all
+  of its outstanding accepted requests to `CompletionUnavailable`. Their effect may be absent,
+  may have been applied, or may wait for recovery; those alternatives are represented in logical
+  store and recovery state, not by exposing a `started` or `withdrawn` variable. A pre-start
+  withdrawal is checked only by the ring mechanism's no-effect property. A client can never treat
+  `CompletionUnavailable` as proof that the command did not run.
+- **Ambiguity is resolved by an application fact, not by a universal read-back rule.** A later read
+  can establish the state it observes, but another operation can overwrite an arbitrary command's
+  effect. A caller that needs to distinguish a retry from a prior uncertain completion places a
+  unique idempotency token or equivalent durable evidence in the same transaction. The fundamental
+  transaction submit operation is one-shot and never retries. `transform` is a separate optimistic
+  helper: its closure may run more than once and must perform no external side effect; attempts are
+  explicitly bounded, and every retry reconstructs a transaction outside exclusion.
+- **A push is local and a notification may batch.** Queue capacity is fixed. Submission reserves a
+  completion slot before acceptance, and posting a completion never blocks the engine on the
+  client. Pushing only queues; a separate submission-doorbell action makes a batch visible to the
+  engine. Completion readiness is level-like, and a client may drain it, wait with a timeout or
+  register it with an event loop. A synchronous method is only submit-one-and-wait.
+- **Ready pairs receive bounded-bypass service.** Each live pair that has an eligible head is placed
+  in one round-robin service ring. The engine services one head and then moves to the next ready
+  pair, so another ready pair cannot pass it indefinitely. A head blocked on coordination is
+  parked without holding an engine thread and is reinserted at the back when notification makes it
+  eligible. Strict FIFO remains local to a pair: a later command cannot bypass its head. This
+  protects one active pair from another without imposing an order among waiters in the separate
+  coordination contract. It does not promise a wall-clock bound or eventual store progress.
+- **Safety and liveness are separate contracts.** The base `ClientSpec` permits the outcomes above
+  and checks exactly-once local completion, per-pair order, bounded completion capacity and the
+  uncertainty of lost completions. `ClientLiveSpec` adds weak fairness on pair readiness, completion
+  drainage and engine progress, and explicit assumptions that a selected store command can finish
+  and the coordination environment permits progress. A dependent must state which liveness
+  assumptions it supplies; the existing unordered coordination policy remains in force below the
+  ring. Round-robin service was chosen because it removes cross-pair starvation with a small,
+  checkable rule. Stronger store-fairness mechanisms are not justified without evidence that these
+  assumptions fail.
+- **The exported contract is versioned as an API.** A compatible implementation may refine the
+  contract by removing admitted behaviors. A change that adds an allowed outcome, weakens an
+  ordering or completion guarantee, changes the meaning of effect classification, or adds a new
+  environmental requirement to `ClientLiveSpec` is a major client-contract change. Additive
+  commands and parameters are compatible only when old dependents need not match or handle them.
+  A breaking TLA+ contract gets a new module name and the old module remains as a composition
+  target; the Rust crate's major version carries the same boundary.
+- **The boundary is proved by composition.** `ClientContract.tla` is independently checkable. A toy
+  dependent builds only on its exported names. The composed ring, coordination and publication
+  models prove their projection, and controls break completion correlation, effect classification,
+  pair order, uncertainty on loss and ready-pair service. A mechanism variable is never a client
+  dependency even if a public projection reads it.
+
+The exact vocabulary is implemented in M14-1 and checked from the mechanisms in M14-7. Alternatives
+and the cost comparison are recorded in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#the-queued-client-contract).
+
+## Store-evaluated transaction primitives stay byte-oriented, 2026-11-17
+
+- **Bodies remain opaque.** The store does not own a numeric, text or structured body format.
+  A transaction primitive therefore states an operation on raw bytes, or it is not admitted to
+  this layer. `add` and `maximum` would require a width, signedness, overflow rule and byte order;
+  canopy does not infer those choices from a builder method, so neither primitive is adopted.
+- **Append is the first adopted primitive.** `TransactionBuilder::append` names a document and a
+  raw suffix. Under writer exclusion, the store reads the settled current body, treats absence as
+  an empty body, concatenates the suffix without interpretation, and submits the resulting body
+  through the ordinary transaction prepare and recovery path. This avoids optimistic read-check
+  conflicts for append-only hot documents without running caller code under exclusion.
+- **The operation is bounded.** One suffix is limited to `MAX_APPEND_BYTES`, and one resulting body
+  to `MAX_APPEND_RESULT_BYTES`. The builder rejects an oversized suffix; submission refuses an
+  oversized result before a prepare record. Existing direct writes retain their body-size policy.
+- **The representation stays private.** The builder is the public primitive surface. A transaction's
+  operation list is opaque, and dependents do not receive an exhaustive enum to match. At apply
+  time each append becomes an ordinary `Swap`, so commit-log durability, recovery, observer output
+  and atomic multi-target application use the same path as other writes.
+
+## Ring and store outcomes refine the opaque client contract, 2026-11-17
+
+- **The composition has one public request history.** Ring acceptance, pair-local identity,
+  per-pair order, round-robin ready-pair service and completion availability project into
+  [ClientContract.tla](spec/ClientContract.tla). A queued or running request is `pending`; a
+  delivered request retains one completion; a pre-start withdrawal or pair loss is
+  `CompletionUnavailable`. The projection contains no `started` field and exposes no ring queue,
+  notification, cursor or engine state.
+- **Store outcomes supply contents and recovery.** A live request completes with one client
+  result and a definite-applied, definite-no-effect or uncertain effect. Uncertain effect can
+  require recovery. If the pair is already lost, no completion appears: the same store outcome can
+  settle later, changing logical contents while the request remains unavailable and uncertain to
+  the client. Recovery is an internal mechanism transition that clears the uncertainty flag; it
+  cannot change the completion unavailable outcome.
+- **The refinement is separate from the toy dependent.** [ToyClient.tla](spec/ToyClient.tla)
+  still instantiates only the public contract. The composition maps its state into that same
+  instance and checks the toy's state and delivery properties unchanged. A mechanism change is
+  admitted only if it is either invisible in this projection or expressible as an existing client
+  transition.
+- **Controls pin each promise.** Outcome, per-pair order, pair-loss ambiguity and ready-pair
+  service each have a negative control. The projection keeps the uncertainty state reachable,
+  and mutation probes require the refinement or the service property to fail when a promise is
+  altered.
+
+## Store creation is idempotent, 2026-11-17
+
+`Store::init(root, config)` succeeds when, on return, the root holds a finished store with the
+identity `config` describes, whichever creator built it, and it never rewrites that store. It is
+refused only for a root holding something else: a store of another identity, another
+implementation's reservation, or entries no creation makes. The outcome does not depend on how
+creators interleave. Rationale is in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md), "Creation is
+idempotent, and a store's nonce is set by its first user", and the discussion in
+[DESIGN-SESSION-2026-11-17-idempotent-creation.md](design-sessions/DESIGN-SESSION-2026-11-17-idempotent-creation.md).
+The work is canopy's milestone M15 in [CHECKLIST.md](CHECKLIST.md).
+
+- **`Store::init` creates through `Creation::create`.** The blob tree, the namespace tree and the
+  marker are the creation's artifacts, the marker last, each made idempotently. Taking over an
+  interrupted creation and the ordering of creators are the contract's: a creator reads the root,
+  takes the creation exclusion, reads it again and decides from that second reading. No reading
+  made before the exclusion refuses a root that the creation it shares a reservation with could
+  have produced.
+- **Identity is compared; provenance is recorded.** A creation's inputs, which its reservation
+  records and every creator compares, are the store's identity: the store id, the genesis format
+  version, the replica counts and shard width, and the agent's version-independent identifier,
+  which an opener must also match. The creation time, the agent's software version and
+  description and the schemas are provenance: the creator that makes the marker writes its own,
+  and no other creator compares them.
+- **A creator that finds the store finished opens it.** Finding the marker under a reservation of
+  its implementation and identity, before or under the exclusion, is success. The store is then
+  opened by the ordinary open rules, with their refusals. `init` returns the store either way and
+  does not say whether this call made it: a caller that seeds a store does so idempotently, since a
+  creator can die between finishing the store and seeding it, and the next call cannot tell that
+  the seeding never happened.
+- **The root holds nothing but creation's own entries beforehand**, chosen with the engineer over
+  a caller-defined set of entries to ignore: dotfiles are not ignored. The marker is published with
+  `Vfs::publish_new`, whose staging sibling the contract reads as the marker's, so a crash during
+  its publication leaves a creation to finish (acadia's
+  [DESIGN-NOTES.md](../acadia/DESIGN-NOTES.md) "A creation's own publication leftovers are its
+  artifacts'").
+- **The reservation's nonce is zero.** Two creators with one identity make one creation, so the
+  nonce tells nothing apart, and a zero nonce keeps creation idempotent across processes.
+- **The store's nonce is set by its first user, under writer exclusion.** A canopy-owned record
+  in the root, `.store-nonce`, holds a per-store nonce, absent after creation, and
+  `Store::store_nonce` returns it to canopy and to a dependent alike: what tells this store apart
+  from another of its identity made later at the same path. A call holds writer exclusion, reads
+  it, and when it is unset draws one from its handle's nonce source
+  -- canopy has no random source of its own -- publishes it atomically and makes it durable before
+  using it, so a value is never used and then lost to a crash. The reservation, which creators of
+  every implementation read and compare, is never rewritten after it is published.
+
+### T33 -- an identical creator looks while the store is half built, and finds it
+
+Status: `[verified]` against the model, replayed by TLC from its scenario table in the constants of
+[Creation-TwoCreators.cfg](spec/Creation-TwoCreators.cfg) with two artifacts and neither death,
+crash nor intrusion. A and B are creators of one implementation with the same inputs; the marker is
+the second artifact. Step `LOOK2` is where `Store::init`'s check made before any exclusion refused
+the root as not empty: what it finds is an artifact of a creation it could resume, which is no
+reason to refuse.
+
+| step | actor | event | durable effect |
+|---|---|---|---|
+| 1 `LOOK1` | A | reads the root and finds nothing, and decides to create | -- |
+| 2 `LOCK1` | A | takes the creation exclusion | creation exclusion: A |
+| 3 `PUB` | A | publishes its reservation | reservation: A's, complete, not durable |
+| 4 `SYNR` | A | makes the reservation durable | reservation: durable |
+| 5 `WRA1` | A | makes the first artifact | artifact 1: exists |
+| 6 `LOOK2` | B | reads the root, finds A's reservation for its implementation and inputs, the first artifact and no marker, and decides to resume | -- |
+| 7 `SYA1` | A | makes the first artifact durable | artifact 1: durable |
+| 8 `WRM` | A | makes the marker | marker: exists |
+| 9 `SYM` | A | makes the marker durable and lets go of the exclusion | marker: durable; creation exclusion: none |
+| 10 `LOCK2` | B | takes the creation exclusion | creation exclusion: B |
+| 11 `FIND` | B | reads the root again, finds the marker under the reservation of its implementation and inputs, makes the marker durable, lets go of the exclusion and ends with the store existing | creation exclusion: none |
+
+Both creators succeed with one store, which A made: A's outcome is created and B's is existing.
+
+## A process ending is a termination in the formal models, 2026-11-18
+
+The models name the event of one process ending, and everything that counts or records it, as a
+termination. The names are identifiers only; what each one means is unchanged, and so is every
+model's behaviour. A committed decision, a design session or an archived checklist that cites an old
+name means the new one:
+
+| Old name | Name |
+|---|---|
+| `Die(p)`, `SDie(p)` | `Terminate(p)`, `STerminate(p)` |
+| `deaths`, `MaxDeaths`, `Deaths` | `terminations`, `MaxTerminations`, `Terminations` |
+| `diedIn`, `DiedKinds` | `terminatedIn`, `TerminatedKinds` |
+| the state and report value `"dead"` | `"terminated"` |
+| `Dies`, `Death`, `Dead` within a property, witness or configuration name | `Terminates`, `Termination`, `Terminated` |
+| probe names `die-*` | `terminate-*` |
+
+For example `DeathLeavesTheFilesystemAsItWas` is `TerminationLeavesTheFilesystemAsItWas`,
+`Witness_AnUpgraderDiesWhileDraining` is `Witness_AnUpgraderTerminatesWhileDraining`, and
+`Coordination-RegistryThreeProcsDeath.cfg` is `Coordination-RegistryThreeProcsTermination.cfg`. The
+replay harness's `Verdict::Die` and `Kind::Die` are `Terminate` likewise. Timeline step ids, and
+prose in comments and configuration headers, are left as they are[^voc-1].
+
+[^voc-1]: `VOC-1` in [COMPLETED-CHECKLIST.md](../../COMPLETED-CHECKLIST.md#voc-1)
+    [completed 2026-11-18; `e0c0fa8`]
+
+## Caller-derived names are lowercase in Canopy schema 2, 2026-11-19
+
+Canopy canonicalizes caller-derived `NodePath` components, `DocumentName` values and `Nonce`
+values to lowercase ASCII. It continues to accept either ASCII case at the input boundary, so two
+spellings that differ only in case name one logical object. Nonce values, path hashes, base32 blob
+and digest renderings, shard directories, artifact extensions and persisted path strings emitted by
+this schema are lowercase. Canopy-owned root and control names remain unchanged.
+
+Lowercase canonicalization is a Canopy schema-2 layout rule, independent of the genesis JSON format
+version. New stores record schema 2 in the marker and attachment payload. Schema-1 stores are not
+admitted for reading or writing by this build and are not migrated: no important existing stores
+require a data-path migration, and treating uppercase-derived paths as schema 2 would let one logical
+document acquire a different path hash and on-disk address. Decoders continue to accept either
+base32 case so a filesystem or external transport may fold spelling without making a persisted
+name unparsable. This decision schedules no migration unit.
+
+## Coordination cancellation is a client nonblocking loop, 2026-11-20
+
+A pending acquisition is cancelled by a client that stops retrying the production nonblocking
+path. Attachment and writer exclusion use `Waiting::Never`; `CoordError::WouldWait` ends only that
+attempt, and the contract's all-or-nothing cleanup leaves no partial hold. There is no cancellable
+blocking acquire in the coordination interface. A trace that withdraws or gives up an attachment
+therefore drives the same `WouldWait` path a production client uses, and the process remains alive.
+Upgrade drains have a distinct production cancellation because a drain has already been admitted:
+its lease token is cancelled while the handle keeps its shared tiers.
+
+The `Coordination` replay binds every non-writer trace through those acquisition, attachment,
+registry, listing, lease, upgrade-conversion, read and discovery calls. A listing thread uses a
+same-process `MemFs` view, so its claim semantics match a thread of the participant rather than a
+second process. A scenario that represents a rejected implementation rule names the step at which
+correct code departs from it; a scenario whose rejected rule belongs to Store schema or migration
+client work states that the coordination-only bridge follows it.
+
+## Unreduced closures wait for a frozen boundary, 2026-11-22
+
+The pair gate[^m11-9] checks each `SharedPublicationCheck` configuration against its unreduced
+`SharedPublication` counterpart. It closes the unreduced side of every control and witness, which
+stop at the violation they name, and of the positive references whose closure is affordable while
+the model is revised. Each other positive configuration is listed in the `$boundaryClosure` table of
+[gen-shared-publication-cfgs.ps1](../../tools/gen-shared-publication-cfgs.ps1), and its unreduced
+form carries `Pair closure: boundary.` in its header; without `-Closure`,
+[check-shared-publication-pairs.ps1](../../tools/check-shared-publication-pairs.ps1) checks only
+its reduced side and reports the pair deferred. Those closures are run with `-Closure` at a frozen
+milestone or release candidate, where the next change to an action they reach does not invalidate
+the result before it is used[^g-3].
+
+While the model is revised, the evidence that the view preserves outcomes is the matching outcomes
+of the controls and witnesses, the closed positive references, and a one-step check of the view's
+soundness[^m11-11]. Random simulation of the unreduced model is not used in place of a closure.
+Rationale is in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#unreduced-closure-cost).
+
+[^m11-9]: `M11-9` in [COMPLETED-CHECKLIST.md](COMPLETED-CHECKLIST.md#m11-9) [completed 2026-11-22]
+[^g-3]: `G-3` in [CHECKLIST.md](CHECKLIST.md)
+[^m11-11]: `M11-11` in [COMPLETED-CHECKLIST.md](COMPLETED-CHECKLIST.md#m11-11) [completed 2026-11-22]
+
+## Views normalize counters; budgets bound faults, 2026-11-22
+
+A model of a protocol whose implementation keeps unbounded counters -- modification counts,
+generations, content versions -- is checked through a `VIEW` that keeps only the relations the
+protocol reads from them: equality, order, parity, successor, or a none/current/stale class against
+a saved value. A value that nothing can name again, such as a blob version no pointer, record,
+prepare or keep set refers to, is kept only as present or absent. Such a view makes each counter's
+states finite without bounding its history; `QuotientView` in
+[SharedPublicationCheck.tla](spec/SharedPublicationCheck.tla) is the worked example, and an
+unreduced form stays beside it as "A reduction keeps the original it answers to" requires.
+
+A budget constant (`MaxRequests`, `MaxWrites`, `MaxCrashes`, `MaxTerminations`) is not replaced by
+the view. In the publication composition every write may fail part-way, so a write budget also
+bounds faults, and what a failed write leaves behind is genuine protocol state. Each budget
+therefore bounds operations or faults that the checks are scoped to, and a configuration's header
+says which. `QuotientView` collapses unnamed blob versions[^m11-12]. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#cycle-closed-checking) and
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#unnamed-blob-versions).
+
+[^m11-12]: `M11-12` in [COMPLETED-CHECKLIST.md](COMPLETED-CHECKLIST.md#m11-12) [completed 2026-11-22]
+
+## The recovery view is checked one step at a time, 2026-11-22
+
+[QuotientSoundness.tla](spec/QuotientSoundness.tla) checks that `SharedPublicationCheck`'s
+`QuotientView` is sound with TLC, on a product of two copies of the composition. The first copy
+explores the reduced model. The second is given a perturbation of it that changes exactly one thing
+the view forgets: a gap opened between versions, the count and every saved count and sample moved
+by two, a stale saved count moved to another stale value, a remembered generation forgotten or made
+older, request intent, readiness or intervention outside the window in which a step reads it, the
+cached revision, or the abstract transaction cells moved together. One copy then steps, and the
+other must answer with a step that reaches the same view and gives every checked step predicate the
+same value; an unanswered step leaves TLC no successor, so it reports a deadlock whose trace ends at
+the challenging action. While a perturbation stands, both copies must have the same view and give
+every checked state predicate the same value.
+
+The perturbation list is the reduction's argument made executable: a distinction the view stops
+keeping gets a perturbation in the same change, and the step properties a configuration checks are
+written as named step predicates so the product can compare them. The second copy is generated from
+the composition's `VARIABLES` by
+[gen-quotient-soundness.ps1](../../tools/gen-quotient-soundness.ps1), which also writes the
+configurations; `QuotientSoundness-Control-ViewForgetsTheFence` checks a view that also forgets the
+fence and must deadlock, which shows the check can fail. A request's intent is read from the request
+to its release, so the view keeps it while the holder is in `InOperationStates`. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#one-step-view-soundness).
+
+## The recovery view's soundness is proved per action, 2026-12-02
+
+The evidence that `SharedPublicationCheck`'s `QuotientView` preserves outcomes is a proof that the
+view is sound, checked with Apalache action by action from every state an inductive invariant
+admits rather than from the states TLC reaches[^m13-5]. It has three parts:
+
+- **Renaming equivariance.** Each step commutes with a renaming that preserves the relations the
+  view keeps: an order-preserving bijection of versions, and one even shift of the count together
+  with every value compared against it. The renamed step is its own witness, so the obligation
+  has no existential[^m13-6].
+- **Irrelevance.** Each value the view forgets without a bijection -- versions nothing names and
+  damage recorded on them, a stale saved count's value, request intent and readiness outside the window a step reads them,
+  the cached revision -- can be replaced by another the view identifies without changing what a
+  step can do or what a checked predicate says[^m13-7].
+- **Over-approximation.** Every unreduced step, with recovery requests' contribution to the
+  request budget erased, is a `QuotientNext` step[^m13-8].
+
+Together they make a safety property's outcome through the view the unreduced model's at the same
+bounds, which is what an unreduced positive closure establishes, at a cost that does not grow with
+the bounds and that a model change re-pays only for the actions it touches. They do not make a
+violation found through the view reachable in the unreduced model, because the over-approximation
+adds behaviours. The unreduced model stays runnable, as "A reduction keeps the original it answers
+to" requires, and [QuotientSoundness.tla](spec/QuotientSoundness.tla) remains the TLC check of the
+same distinctions. "Unreduced closures wait for a frozen boundary" stays in force until the
+obligations hold; the gate's role after that, and how a violation through the view is confirmed in
+the unreduced model, are decided with the engineer then[^m13-8]. Reducing the interleavings the
+composition explores is separate, later work[^publication-interleaving-reduction]. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#view-soundness-proof).
+
+[^m13-5]: `M13-5` in [CHECKLIST.md](CHECKLIST.md)
+[^m13-6]: `M13-6` in [CHECKLIST.md](CHECKLIST.md)
+[^m13-7]: `M13-7` in [CHECKLIST.md](CHECKLIST.md)
+[^m13-8]: `M13-8` in [CHECKLIST.md](CHECKLIST.md)
+[^publication-interleaving-reduction]: [publication-interleaving-reduction](COMPLETED-CHECKLIST.md#publication-interleaving-reduction)
+
+## Waiting process local input before holder work, 2026-12-05
+
+> **CORRECTED in part, 2026-12-09.** The measurement below was not taken at depth 20: the runner
+> ignored its depth bound, so 2,864 and 1,724 are the stale-recovery control's whole closures, at
+> depth 201 -- a 39.8 percent reduction of the closure. At depth 20 that model falls from 381 to 323
+> states, 15.2 percent. On the model as it stands the reduction is measured on
+> `SharedPublicationCheck-HealthyPublication`, whose closure falls from 392,655 to 176,324 states,
+> 55.1 percent, with the same outcome and depth; a configuration with a termination or crash budget
+> shows none, because the reduction waits until no such budget remains. The decision is unchanged.
+
+The reduced publication relation keeps the original relation as its oracle. When a process holds
+writer exclusion and is changing document or per-replica work, a different process's attachment
+and request inputs run first; those inputs belong to the waiting process, while the holder's
+document phase and durable state stay unchanged. The reduction applies only while no crash,
+termination or damage budget remains. A live external event can distinguish the intermediate
+orders, so those configurations keep every original transition. Lockless repair is not holder
+work, and the `open-settles` control's admission step changes documents, so neither is reordered.
+
+The proof is decomposed because Apalache 0.63.0 exhausts the 64 GB host while inlining the exact
+two-copy publication diamond before SMT: a one-action check exhausted 24 GB, and the aggregate
+check exhausted 48 GB. The small Apalache obligation proves the disjoint local/holder shape for
+publication and transaction inputs and rejects a mutation in which the holder observes the local
+order. TLC applies that shape to the complete model: every item-tier original and reduced
+configuration has the same outcome. At fixed depth 20, the stale-recovery control falls from 2,864
+to 1,724 distinct states. A later machine with more memory may replace the decomposition with the
+same exact diamond; it need not change the reduced relation.
+
+## The quotient induction facts are explicit, 2026-12-05
+
+The view obligations are reasoned from an arbitrary state admitted by `QuotientInductive`, not
+only from states TLC has reached. The invariant names the owned assumptions: the model's type
+predicates, a holder's remembered generation while it does document work, saved recovery counts
+that do not lead, every stored or referenced version that does not lead the generation, the
+ordinary-request budget and bounded writes. `SpInit` admits those facts and each quotient step is
+checked for preservation.
+
+Apalache 0.63.0 cannot inline the 90-variable publication state at this machine's 24 GB per
+single-fact check: it exhausted the heap after 25 minutes during preprocessing without reaching
+SMT. The arithmetic and dependency skeleton therefore uses the maximum process, document and
+pointer-replica cardinalities together -- three of each -- while TLC remains the exact full-model
+check. A future verifier with enough memory can rerun the opt-in full-model probe without changing
+the invariant. The generation-leading mutation fails the stored-version conjunct, so the check can
+detect removal of the protection it exists to establish.
+
+## The quotient proof replaces positive unreduced closures, 2026-12-05
+
+The proof has four layers. M13-5 admits an arbitrary state satisfying the model, generation,
+count, request and write facts and proves their preservation. M13-6 shows that order-preserving
+version renaming, an even shift of every count value, and a common transaction-cell shift
+commute with every action family. M13-7 shows that every value the view forgets without a
+bijection can be replaced by another member of its class without changing the normalized view or
+the checked state/step facts. M13-8 then erases a recovery request's consumption of the bounded
+raw request counter and represents that raw step by `RecoveryRequest` in `QuotientNext`; ordinary
+requests, writes and recovery intent retain the same observable effect.
+
+Together these facts mean that a safety property through `QuotientView` has the same outcome in
+the unreduced model at the same finite bounds. The theorem does not cover liveness, and an
+unreduced state space is not embedded in every reachable reduced state: the quotient is an
+over-approximation. A violation found only through the view is therefore a candidate, not proof
+of a raw violation; [check-shared-publication-pairs.ps1](../../tools/check-shared-publication-pairs.ps1)
+confirms negative controls at their bounded configurations, and a new candidate is confirmed by
+its raw counterpart or by an unreduced search constrained to the reduced counterexample.
+
+The pair gate now classifies long positive raw closures as `proof-covered`. Bounded reduced/raw
+outcome checks and witnesses continue to run, but a multi-day positive closure is no longer the
+gate that establishes safety. G-3's former requirement to close every positive raw configuration
+is resolved by the theorem. `-Closure` remains available as a diagnostic, not a milestone
+correctness prerequisite.
+
+## Quotient renamings are explicit same-action diamonds, 2026-12-05
+
+Every quotient action family is checked against the distinctions the view can normalize by a
+bijection. Version-valued state moves together under an order-preserving translation. Count,
+saved counts and samples move together by an even amount, preserving parity and the current/stale
+class. The abstract transaction cells move together so their relative values and the checked
+predicates do not change. The Apalache skeleton uses the same action for the original and renamed
+states and checks the exact paired successor, rather than asking for an existential witness.
+
+The four families are coordination acquisition, publication work, recovery/count work and
+transaction-cell work. The full `QuotientSoundness` product remains the exact model oracle:
+publication and transaction configurations challenge every existing state and step predicate for
+the version, count and cell perturbations, while stale recovery covers saved-count movement and
+the fence control proves the checked view still distinguishes observable coordination state.
+Literal-comparison mutations in publication and recovery fail, so the proof detects an action
+that binds to incidental numeric values rather than the view-preserving relations.
+
+## Forgotten values are explicit irrelevance obligations, 2026-12-05
+
+Each value the quotient identifies without a bijection is named beside a same-action response:
+unreferenced live and durable blob content, stale saved-count values, forgotten or older
+remembered generations, the shared and cached revisions, and request intent, readiness and
+intervention outside the state window in which an action reads them. The obligation challenges
+each against coordination, publication, recovery and transaction action families. Within the
+selected window the value may differ, but the action reaches the same normalized view and the
+checked state and step facts still agree.
+
+The abstract Apalache checks isolate the dependence boundary at low cost. The existing
+`QuotientSoundness` product remains the exact full-model oracle and owns the concrete variable
+perturbations. Hiding the fence fails because a recovery action observes it. Hiding request
+intent while a holder waits also fails, so the view is allowed to forget the bit only outside
+that relevant window. Adding another irrelevance class to the view requires both an exact
+`QuotientSoundness` perturbation and a family obligation here.
+
+## Node-directory presence is shared across documents, 2026-12-02
+
+`nodeLive[d][r]` and `nodeDur[d][r]` are projections of the one physical node-directory replica
+`r` through each document `d`; equal values in every document are one directory, not separate
+per-document directories. Removing the namespace root removes that directory, so the root removal
+clears its projection for every document. Removing a path at or below a document does not remove the
+shared directory and leaves every projection alone. The model defect
+`NODE-REMOVAL-CLEARS-EVERY-DOCUMENT` conflated those cases by clearing every projection for any
+node-removal path.
+
+## A live transaction's first swap is its first effect, 2026-12-03
+
+In [SharedPublication.tla](spec/SharedPublication.tla) a live transaction's first effect is its
+first swap: the first `TxRen` taken while the holder is `prepared`, or the first `NodeRen` when
+the transaction only removes nodes. Directory-intent append and directory creation come before it
+and change no document, so they stay outside the effect bracket; recovery's swaps, made from
+`recSwap1`, are not first effects. The model defect `LIVE-TRANSACTION-NEVER-COMPLETES` had no live
+step call `FirstEffect`, so the `LastEffect` that ends a transaction's swaps was never enabled and
+a transaction that did not fail could not end[^m13-0].
+
+[^m13-0]: `M13-0` in [CHECKLIST.md](CHECKLIST.md)
+
+## Two simplifications the model may take, each with the engineer's sign-off, 2026-12-03
+
+The engineer permits two kinds of simplification of the formal models and of the behaviour they
+check. Neither applies by default: each use is proposed to the engineer, naming exactly what is
+limited, what it removes from the model and why, and applies only once the engineer signs it off;
+a signed-off use is then recorded as its own decision.
+
+- **A fault while handling a fault may end in a clean terminal state.** When an I/O error is being
+  recovered from -- a rollback, a recovery step, an append to or read of the commit log -- and that
+  work meets a further device or log error, the store may give up cleanly instead of recovering
+  from the second fault, as a CPU stops on a machine check. A bounded retry before giving up is
+  allowed. A clean stop permits no further writes, except repairs, through the store instance that
+  detected it; a new instance may try to recover, and if it recovers without error the store is
+  usable again. Repairs are refused while recovery is required (`RepairRefusesRecoveryRequired`),
+  so a use that permits them in a stopped instance changes that rule in `Store` and the model.
+- **A transaction may be limited in the operations it contains or the order they appear in.** This
+  narrows what a client can express and is undesirable; it is accepted where it lets a solid model
+  be built first and expanded later.
+
+A model checks the code, so each proposal also says whether `Store` enforces the limitation or the
+behaviour it removes is left unchecked. This decision schedules no work; a use is proposed in the
+checklist item that needs it. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#model-simplifications-with-sign-off).
+
+## A recovery run ends at the first acquisition that finds nothing left, 2026-12-03
+
+Concurrent recoverers each run their own steps and interleave unit by unit, as "Recovery takes
+writer exclusion once per unit" describes. Every acquisition of writer exclusion in a recovery run --
+the one that begins it and each step's -- first asks whether anything is left to recover: whether
+the acquisition found recovery required, and whether the store root holds unresolved work. When
+neither holds, the run declares success and ends there. A recoverer that arrives after another has
+finished therefore returns after one acquisition, and a run begun on a store with nothing to
+recover ends the same way. The test is not the fence alone, because a store that needs no recovery
+may still owe directory names and a pending publication, which a run must finish. Writers are
+unchanged: while recovery is unfinished they are refused with `StoreError::RecoveryRequired`.
+
+`Recovery::step` therefore may wait for other clients of the store, and may end without doing any
+work: it waits for writer exclusion while another client holds it, and when another client has
+finished the recovery in the meantime, the step ends the run having recovered nothing itself. Its
+documentation says both. It takes an optional timeout, an `Option<Duration>`: `None` waits as long as
+exclusion is held, and `Some` bounds the wait. A step whose wait runs out returns an outcome of its
+own, distinct from progress, from the run's end and from an error, and changes nothing, so the
+same run can step again. One absolute deadline bounds both the attachment-local writer gate and
+acadia's coordination acquisition. Acadia cancels a bounded coordination wait with nothing held.
+Rationale is in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#a-recovery-runs-early-end).
+
+## A long closure records where its states come from, 2026-12-02
+
+> **SUPERSEDES in part, 2026-12-06, by the engineer.** At 16 workers TLC's coverage costs the
+> transaction closures 37 percent and sampling 12 percent, so the closures run with sampling only,
+> and the attribution to actions comes from separate coverage runs: the one-process closures and a
+> two-process run bounded in depth. Rationale is in
+> [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#profiling-long-closures).
+
+> **SUPERSEDES in part, 2026-12-04, by the publication-coverage split relation below.** TLC cannot
+> unfold the publication composition's conjunctions for per-action coverage. Its coverage
+> instrument is therefore read through `tools/gen-split-next.ps1`'s generated relation; the
+> committed specification is not rewritten for instrumentation.
+
+A TLC closure expected to run for hours or more is run in a profiling mode that adds two
+instruments and changes neither its states nor its outcome: TLC's coverage, which reports each
+action's distinct and generated states, and an always-true sampling invariant that prints every
+K-th newly found state's view value with its level[^m13-9]. A run that long is otherwise paid for
+only by its outcome, yet it is the one measurement that reaches the states in question: which
+actions produce them, how they grow by level, and which variables vary together. Both instruments
+write as the run proceeds, so a run stopped before it ends still yields its data. An instrument is
+used only when its measured cost is small, and K is chosen per run from its cost estimate. A run's
+summary is committed under `tlc-results/profiles/`, stamped like the pair results; its samples are
+kept outside the repository. The first profiled closures, and the analysis that attributes the
+reduced model's size to interleaving, composition, fault residue or counters, are scheduled
+work[^profiled-transaction-closures][^publication-state-attribution]. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#profiling-long-closures).
+
+[^m13-9]: `M13-9` in [CHECKLIST.md](CHECKLIST.md)
+[^profiled-transaction-closures]: [profiled-transaction-closures](COMPLETED-CHECKLIST.md#profiled-transaction-closures)
+[^publication-state-attribution]: [publication-state-attribution](COMPLETED-CHECKLIST.md#publication-state-attribution)
+
+## A collection failure after a transaction's end is reported without fencing, 2026-12-03
+
+Once a transaction's `end` record is durable and its staging is swept, the transaction is
+committed and applied, and what follows -- the collection of what it superseded (`D328`) -- is
+cleanup. A failure there is returned to the caller as the error it is, and the writer is not marked
+unresolved: no fence is set, the ownership record is kept, and the next writer proceeds. What the
+collection did not finish stays behind as garbage, as it does when an ordinary write's collection
+fails after its publication record is cleared. The model's `CollFails` ends the operation the same
+way, and the shared-publication replay checks that the two agree[^m13-0]. A failed staging sweep is
+not cleanup in this sense: the contract fails it unresolved from `ended` (`Witness_TheSweepFails`),
+and `Store` does the same. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#collection-failure-after-a-transactions-end).
+
+## A directory intent already recorded is not appended again, 2026-12-06
+
+> **SUPERSEDED in part, 2026-12-07, by "A recovery step chooses from durable state".**
+> A retry still does not append an already named chain, but recovery no longer remembers a
+> stopped unit or resumes that saved unit. It re-reads the durable directory record at its next
+> acquisition and discharges it as one unit.
+
+`Store` records the chain of directories it is about to create in `.dir-sync-debt` before creating
+any of them, and appends only the directories the record's complete lines do not already name. It
+still flushes the record when it appends nothing, because an earlier append that reached the page
+cache may never have been flushed. A creation retried after a failure past its append -- a
+recovery run resumes the unit it stopped in rather than starting again from the directory record
+-- would otherwise add a copy of the chain on every retry, and the record would grow without bound
+while the fault lasted. The model defect `DIRECTORY-INTENT-GROWS-ON-RETRY` was that growth, exact
+in both `Store` and [SharedPublication.tla](spec/SharedPublication.tla): its record count left its
+type bound and, since recovery requests consume no budget, had no bound at all, so no closure could
+end.
+
+The model tells which chains the record names by the pointer replica whose node directory each
+creates: `directoryNamed` for the live record and `directoryNamedDurable` for the durable one,
+beside the line counts `directoryLive` and `directoryDurable` the replay compares with the real
+record. An append for a replica already named changes neither; a crash restores the live set from
+the durable one, as it does the count. With one chain per pointer replica, the record holds at
+most `InitialDirectoryDebt + NPtr` lines, the counts' type bound. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#model-defects-found-estimating-the-transaction-closures).
+
+## A node directory whose name is not durable is synced before a pointer enters it, 2026-12-06
+
+When a write's target replica has a node directory that exists but whose name is not yet durable,
+the model syncs the directory's parent, in the `dirResync` phase, before the swap renames a pointer
+into it. The intent record is left alone, since nothing is created. This is what `Store` does: it
+creates a directory and syncs its parent in one call, and when the sync fails it either removes the
+directory or remembers it, and every later `create_dir_durably` syncs the parents of remembered
+directories before anything else; a new recovery run syncs every directory the record names
+before it settles a transaction. The model defect `STOPPED-CREATION-SKIPS-THE-PARENT-SYNC` let a
+recovery stopped between a directory's creation and its parent sync resume with the swap, leaving a
+durable pointer under a directory whose name was not durable. A stop before the creation covers
+`Store`'s removed directory. `Store` is unchanged.
+
+## A recovery unit's start is judged when it starts, 2026-12-06
+
+`ARecoveryWithNothingToDoDoesNotStartAUnit` is an action property: no step that takes a holder
+from `held` or `told` into a recovery state does so while the holder asked for recovery, the store
+root is settled and nothing is reported. It was written as a state invariant over every recovery
+state, which a unit's own work can falsify -- the completion publishes the trusted state before it
+clears the fence, so the indivisible `RecClear` that follows finds nothing reported. That was
+`COMPLETION-TAIL-TRIPS-THE-NOTHING-TO-DO-CHECK`, a mistake in how the property was written rather
+than in the model. Its negative control `RecoveryContinuesAfterEmpty` now reaches the behaviour it
+names, and runs at two writers and one document without terminations or crashes, the smallest
+bounds that do.
+
+
+## <a id="a-recovery-step-chooses-from-durable-state"></a>A recovery step chooses from durable state, 2026-12-07
+
+Each acquisition of writer exclusion by `Recovery` chooses the first recovery phase with durable
+work, runs one unit and releases exclusion. It remembers only progress reporting; neither the next
+phase nor any completed transaction, collection or directory is process-local. The phases are the
+same as recovery's specified order: directory debt as one unit, pending publication, each
+unsettled transaction, collection of the settled log, claims, each upgrade unit and completion.
+A later acquisition re-reads that state, so another recoverer's work and intervening writes cannot
+leave a run following stale progress.
+
+An unprepared transaction's rollback appends `end` after sweeping its staging. The durable end
+record is its completed-unit marker, so a later acquisition distinguishes the rollback already
+done from a begun transaction it still must sweep without consulting process-local history.
+
+The directory debt is one unit because the durable record does not durably identify per-directory
+progress. Collection settles every ended transaction and resets the log before it releases the
+unit, so the next phase cannot repeatedly collect an ended transaction without a durable marker.
+A unit that leaves its phase's durable work in place is not progress: the next acquisition selects
+the same phase again. The historical recovery control that omitted this work was retired: it is
+not a current configuration or a current refusal witness. T27 ends at the unfinished durable work
+rather than reaching a completion that stale saved progress used to permit. The old unit-control
+no-guard negative control is also obsolete: stateless selection has no process-local unit-control
+state to disable. The current empty-root negative control is
+`SharedPublicationCheck-Control-RecoveryContinuesAfterEmpty.cfg`; the writer-refusal witness
+remains, restated on the recoverer's `told` state between units rather than the old `idle` state
+after a remembered run.
+
+The default hosted sweep runs the publication item and short milestone tiers. Closures that take
+hours or require large heaps stay in the evidence tier; checked runs remain selectable with
+`tools/run-tlc-all.ps1 -Spec crates/canopy/spec/SharedPublicationCheck.tla -Tier evidence -Filter
+'<configuration>'` on a machine sized for them. The raw publication family remains evidence.
+The short reader-beside-writer and one-document double-fault milestones still run by default.
+The 5-million-state reported-repair closure is evidence; the smaller scrub remains a milestone.
+The two-writer, repair, scrub and reported-repair `QuotientSoundness` pairs are evidence too: none
+has a measured closure, and each ran 37 minutes with a growing queue on 2026-12-20. The quotient
+gates' exact full-model oracle is the item-tier pairs, which stay in the sweep.
+
+## <a id="an-io-error-inside-a-recovery-unit-ends-the-instance"></a>An I/O error inside a recovery unit ends the instance, 2026-12-08
+
+> **SUPERSEDED in part, 2026-12-09, by "Storage faults are budgeted, and clients are checked
+> without them first".** The sentence below that the failure "is not budgeted, like the model's
+> other failures inside an operation" no longer holds: `RecoveryUnitFails` and the other failures
+> inside an operation are counted against `MaxStorageFaults`. The rest of this decision stands.
+
+This is a signed-off use of "A fault while handling a fault may end in a clean terminal state"
+(engineer, 2026-12-07), proposed in
+[DESIGN-SESSION-2026-12-07-what-the-transaction-profiles-show.md](design-sessions/DESIGN-SESSION-2026-12-07-what-the-transaction-profiles-show.md)
+as its third candidate. What it limits: a recovery unit that meets an I/O error is not retried by
+the store instance that met it.
+
+A recovery step that fails -- an I/O error, or a panic, while it holds writer exclusion, from the
+read that chooses its unit to the reads after the unit's work -- ends its `Store` instance. The
+fence stays set, exclusion and the ownership record are released as the step's guard drops, and
+every handle of the instance refuses writes, repairs, `resolve` and recovery steps with
+`StoreError::InstanceStopped`; reads are still served. What the unit made durable stays, and since
+every unit chooses its work from durable state ("A recovery step chooses from durable state"), a
+newly opened instance recovers from it and the store is writable again once that completes. The
+stop is a flag on the instance's writer gate, which its clones share, and the refusal is made where
+an operation enters exclusion, so no write path can miss it. Being asked for an upgrade unit the
+caller did not supply is a refusal of the call, not a failed unit, and leaves the instance usable.
+A release between completed units remains ordinary: dropping a run, or not stepping it again,
+stops nothing.
+
+`Store` enforces it, and [SharedPublication.tla](spec/SharedPublication.tla) checks it:
+`RecoveryUnitFails` may take a holder in any recovery state, sets the fence, releases exclusion and
+the record, and leaves the process detached with its handle's state forgotten, so it may attach
+again only as a new instance. The model folds the stopped handle's drop into the failure: a stopped
+`Store` instance still holds its attachment tiers until its caller drops it, which only delays an
+upgrade the model would let start sooner. The failure is not budgeted, like the model's other
+failures inside an operation; recovery requests spend no budget in the checked relation, so a
+fail-and-reattach cycle revisits states rather than growing them. Under shared coordination the
+completion unit's count publication is an atomic step that cannot fail, so `SpSharedSpec` takes no
+failure there. The replay fails the Store's recovery call at the model's failing step, checks that
+the stopped instance refuses a recovery step and writer exclusion, and drops it; a later attach is
+a new instance.
+
+Two things are deliberately left as they were. `Store::resolve`, which settles the work list in one
+call rather than as recovery units, keeps its documented retry by a later call; the sign-off was for
+recovery. [Coordination.tla](spec/Coordination.tla)'s `RecStop`, the contract's stop of a recoverer
+between steps, still lets that recoverer resume: the contract permits it, and `Store`'s narrower
+behaviour is within it. Neither schedules work.
+
+The one-process `SharedPublicationCheck` closures grow, from 662,762 to 1,273,077 distinct states
+for `HealthyTransactions` and from 1,364,952 to 2,490,626 for `RecordTxn`, still below what they
+were before stateless recovery steps; profiled-transaction-closures[^profiled-transaction-closures]
+estimates its cost from these.
+
+## <a id="a-recovery-step-reports-the-unit-it-ran"></a>A recovery step reports the unit it ran, 2026-12-09
+
+`RecoveryProgress::unit_phase` is the phase of the unit the reporting step ran, or `None` when it
+ran none: before the first step, and for a step that found nothing left. `RecoveryProgress::phase`
+keeps its meaning, the phase the next step belongs to as chosen when the last step ended, and is
+documented as advisory: a run reads nothing until its first step ("A recovery step chooses from
+durable state"), so until then it is completion although the run has not finished, and the next
+step chooses again, so another recoverer can change it. A caller that needs to know what a step did
+reads `unit_phase` from that step's result; a caller that may meet an upgrade body offers its unit
+to every step rather than predicting the next phase.
+
+Alternatives rejected (engineer's choice, 2026-12-09): making `phase` an `Option` that is `None`
+before the first step, which changes every caller and still cannot say what a step did; and
+restating the process test that kills a recoverer after each phase as killing it before each phase,
+which loses its first-phase case. Found while verifying "An I/O error inside a recovery unit ends
+the instance": callers that read `phase` before stepping mislabelled the first unit and refused to
+supply an upgrade unit, and two in-crate tests that stepped "until the next phase is completion"
+stopped before their first step.
+
+## <a id="storage-faults-are-budgeted"></a>Storage faults are budgeted, and clients are checked without them first, 2026-12-09
+
+> **SUPERSEDED in part, 2026-12-09, by "Content is ingested freely and named only by
+> transactions".** The failures below that belong to the unlogged write -- a write left unresolved
+> and the publication record's recovery -- retire with that path; the budget covers the failures
+> that remain, and ingest's staging failures, which leave nothing named, are best effort rather
+> than storage faults. The rest of this decision stands.
+
+The publication composition's storage faults -- an I/O failure inside an operation -- are counted
+against a budget, `MaxStorageFaults`: 0 checks the composition with none, 1 with a single fault and
+2 with a double fault. The budget covers every failure the composition takes inside an operation:
+a write left unresolved (`SFailUnresolved`), a torn directory intent (`DirectoryIntentTorn`), a
+failed prepare (`SPrepareFails`), a failed collection (`CollFails`), a failed rollback collection
+(`RbCollFails`), a failed recovery unit (`RecoveryUnitFails`), a failed scrub (`ScrubFails`) and a
+failed reported repair (`ReportedRepairFails`). The budget is the publication composition's, in
+[SharedPublication.tla](spec/SharedPublication.tla); [Coordination.tla](spec/Coordination.tla)'s
+own failures and its configurations are unchanged, and the composition reaches the coordination
+failures only through its wrappers. A configuration that does not budget storage faults keeps
+today's behaviour and state count.
+
+A failed rollback collection detaches the halted instance and releases its attachment tiers;
+it cannot start or continue staging while halted, even if a staging replica was in flight.
+Reopening attaches as a new instance; it does not require recovery to restore the marker first.
+
+Three neighbouring things stay outside this budget, each with its own switch. A failure of the
+count's opening or closing publication stays under `PublicationsFail` (engineer's choice). A client
+that disappears is a termination, bounded by `MaxTerminations`, and a host crash is bounded by
+`MaxCrashes`. A live rollback that no failure started is a client abandoning its transaction: it is
+ordinary behaviour, checked with no faults at all.
+
+The checking is ordered by how likely each regime is and what it costs. First several clients
+without any fault, which is the normal case and checks durability and exclusion under concurrent
+access; then clients that misbehave -- one that terminates, releasing its exclusions at any point
+of its execution, and one that stalls indefinitely; then storage faults, single and then double,
+whose closures may take days. Storage faults are rare on current hardware, and software failure of
+a client is far likelier. The fault-free composition is also two orders of magnitude smaller, so its
+profile is cheap enough to show where the states come from before the fault regime is paid for.
+The work is
+[fault-free-n-client](COMPLETED-CHECKLIST.md#fault-free-n-client),
+[client-misbehaviour](COMPLETED-CHECKLIST.md#client-misbehaviour) and
+[storage-faults](COMPLETED-CHECKLIST.md#storage-faults), in that order. Rationale and the measurements are in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#fault-free-checking-first).
+
+## <a id="unlogged-writes-exist-to-stream-content"></a>Unlogged writes exist to stream content beside transactions, 2026-12-09
+
+`write_document_replicated` is unlogged (`D332`) so that content can be streamed into a store
+without conflicting with ongoing transactions (engineer, 2026-12-09). The register `D332` belongs
+to was not imported, so this is the record of its intent here.
+
+As the store stands, the unlogged write does not deliver it. It takes the writer gate before it
+ingests and holds it through its publication record, ingest, pointer renames, clear and
+collection, exactly as `apply_transaction` holds it from `Begin` through collection, and it takes
+an in-memory `DocumentBody`, not a stream. An unlogged write therefore waits for a transaction and
+a transaction for it. What lets content arrive without holding off other writers is staging:
+`ingest_blob` lands the caller's stream in a staging file private to its nonce outside the gate,
+and only copies and renames under it. That property is independent of whether the publication
+that follows goes through the commit log.
+
+The unlogged path's cost is a second publication mechanism -- the `.publication` record, a settle
+that fsyncs it at the start of every operation, the fail-unresolved split, a recovery phase, and
+the defects that come from mixing it with transactions ("`STRANDED-VOTE` is guarded by a durable
+publication record", "The publication record's live and durable state, modelled in
+`PointerPublication.tla`") -- and the model's matching surface. How the intent is met is
+"Content is ingested freely and named only by transactions".
+
+## <a id="content-ingested-freely-named-by-transactions"></a>Content is ingested freely and named only by transactions, 2026-12-09
+
+Content coming into the store is content-indexed and replicated best effort; a transaction that
+names content requires a storage quorum of it (engineer, 2026-12-09). This meets the intent of
+"Unlogged writes exist to stream content beside transactions" without a second publication
+mechanism.
+
+- **Ingest takes no exclusion and writes no record.** Any attached client may stage a document's
+  body at any time: the caller's stream lands in staging private to its nonce, hashed on the pass
+  that writes it, and is staged on as many blob replicas as succeed, each made durable. It fails
+  only when no replica is staged durably. It appends nothing to the commit log, writes no
+  publication record and moves no pointer, so it cannot conflict with a transaction. Content is
+  named as the store already names it -- path hash, digest and artifact, collected per document --
+  and that naming is not reopened.
+- **Content stays staged until a transaction names it.** Per-document collection runs after every
+  write and keeps only what the document's pointers name, so content placed in the content store
+  before it is named would be collected from under its writer. Kept in staging, it is never seen
+  by collection. Staged content no transaction names is swept by age, as maintenance; a sweep that
+  races a transaction only makes that transaction fail its check.
+- **Naming is transactional only, and requires a quorum.** Every pointer change goes through the
+  commit log; a single-document write is ingest followed by a one-swap transaction. Under
+  exclusion and before anything is logged, the transaction requires a durable majority of blob
+  replicas holding each body it names, copies to reach it, and fails its precondition with nothing
+  logged when none is left. A replica counts without being read back: the first is hashed as the
+  stream lands, and the others are copied from it with `Vfs::copy_file`, which is trusted (acadia
+  [DESIGN-NOTES.md](../acadia/DESIGN-NOTES.md#a-copy-shares-no-storage)). A copy that went wrong
+  without saying so is a damaged replica in the quorum, found by the digest check of a read or a
+  scrub. It then places the bodies as
+  it places what it ingests today: durable before the `prepare` that names them.
+- **The unlogged publication path is retired, 2026-12-11.** `write_document_replicated` now
+  streams through staged ingest and submits one transaction. The publication record, its settle,
+  the fail-unresolved split, its recovery phase and the unlogged `STRANDED-VOTE` guard are removed.
+  Format 10 refuses format 9; no upgrade from a publication-record root is defined (engineer,
+  2026-12-09). The pointer, transaction and shared-publication models now own only transactional
+  naming, while content-ingest staging remains a distinct client operation.
+
+The work is [content-ingest](COMPLETED-CHECKLIST.md#content-ingest). Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#content-ingest-and-transactional-naming).
+
+## <a id="a-double-fault-stops-transactional-work"></a>A double fault stops transactional work, and maintenance keeps trying, 2026-12-12
+
+A double fault is an I/O fault met while handling an I/O fault: a rollback, a recovery step, or an
+append to or read of the commit log that meets a further device or log error, as "Two
+simplifications the model may take, each with the engineer's sign-off" names them. One fault can
+be both: a prepare append that fails part-way can leave the journal torn, so the rollback's read
+of it fails too. What the store does after one is the engineer's decision (engineer, 2026-12-12).
+
+- **The one obligation is not to corrupt the store further.** After a double fault the store owes
+  no forward progress to normal work. It must not make the damage worse.
+- **Code paths have a contract for a double-faulted store, and are labeled or layered by it.**
+  - *Transactional* paths are normal operations -- writes, transactions and queries. They owe no
+    forward progress once the store is double-faulted, and a transactional path stops, returning an
+    error, as soon as it holds exclusion and has checked the store's common state. A query that can
+    proceed by happenstance need not be blocked.
+  - *Maintenance* paths, `recover` among them, may not stop because the store was double-faulted
+    in the past: they must at least try to make progress.
+  - Code that serves both is labeled, or layered, so that each caller gets its own class's
+    behavior.
+- **The double fault is recorded durably, and the record stops transactional work.** The record is
+  distinct from the recovery-required state an ordinary failure leaves, so that maintenance can see
+  that a double fault occurred. Once it is made, every transactional path stops. A double fault
+  whose record could not itself be written stops only what the instance that met it refuses, and the
+  obligation not to corrupt the store still holds.
+- **The record is the absence of a healthy marker.** Format 10 genesis creates `.healthy`, a 0-byte
+  file at the store root, and a double fault deletes it, which asks the least of a failing device.
+  Every transactional path checks for it right after taking writer exclusion and returns an error
+  when it is absent, whatever removed it. A `recover` that completes without error recreates it, and
+  the store is usable again; `recover` never requires it. The append-only `.double-faults` log
+  sits beside it; each complete JSON line records the site, operation, error and, for rollback,
+  the earlier failure. It is best effort after marker deletion and remains readable through
+  `Store::double_faults` and `DiagnosticView::double_faults`.
+- **The models halt transactional work at a double fault.** The failed instance halts, but the
+  durable marker is independent of it: another instance or a reopened instance may perform
+  maintenance while the marker remains absent. Recovery, replica repair and scrub are modeled in
+  [rollback-failure-fenced](COMPLETED-CHECKLIST.md#rollback-failure-fenced); only completed recovery recreates
+  the marker. No transactional action is enabled while it is absent. `Store` enforces the same
+  boundary through the marker.
+- **Transactional paths do not recover automatically.** After a double fault, a transactional
+  path (write, transaction or query) returns `DoubleFaulted` as soon as it holds exclusion and
+  checks the marker; recovery is explicit and caller-driven. A query that happens to be able to
+  proceed without exclusion need not be blocked (engineer, 2026-12-16).
+- **An I/O error inside a recovery unit ends that instance; a new instance may retry.** The
+  recovery run/instance that meets an I/O error inside a recovery unit ends and refuses further
+  recovery steps. Maintenance's obligation to keep trying is fulfilled by allowing a newly opened
+  instance's `recover` to retry from durable state; it does not require the same failed instance
+  to retry (engineer, 2026-12-16).
+- **Replay distinguishes rollback failures and uses the durable marker.** The publication bridge
+  injects a failed prepare append followed by either an unreadable journal or a failed staging
+  sweep; each trace then follows another instance through rollback and successful recovery. The
+  coordination bridge releases exclusion and ownership for the failed instance and reopens it as
+  a new process when the model does. The marker is projected independently of process phases.
+  A completed recovery unit releases exclusion and lets the same handle request the next unit;
+  the publication model keeps recovery intent through the unit boundary and clears it when the
+  handle returns to idle.
+- **The double-fault rules have mutation coverage.** Probes break the transactional gate, marker
+  deletion and recreation, reopening, failed rollback ownership and bystander attachment,
+  recovery start and retry, repair and scrub availability, and recovery-unit isolation. The
+  budgeted double-fault configurations check those contracts, including the two-writer closures.
+
+The halt, in the store and the models, is
+[double-fault-halts](COMPLETED-CHECKLIST.md#double-fault-halts), brought ahead of the fault-free
+and fault milestones; what follows a double fault, and the agreement of both open points, is
+[rollback-failure-fenced](COMPLETED-CHECKLIST.md#rollback-failure-fenced). Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#double-faults).
+
+## <a id="stalled-client-progress-promise"></a>A stalled client never traps another client, 2026-12-14
+
+The store does not steal or evict an OS lock held by a live stalled process; instead, it promises
+bounded non-blocking progress for every other client across writes, reads and staged ingest
+(engineer, 2026-12-14).
+
+- **Attached or waiting stall.** A client stalled while attached (`idle`) or waiting for writer
+  exclusion (`waiting`) holds no exclusive OS lock, so every other client's writes, reads and
+  staged ingests proceed and complete normally.
+- **Stalled holding exclusion or the attach gate.** No other process breaks or steals the lock.
+  Every other writer's pending request or attachment attempt ends cleanly -- granted if the holder
+  later releases or terminates, or withdrawn/given up through the nonblocking client retry loop
+  ("Coordination cancellation is a client nonblocking loop").
+- **Reads never block on a stalled writer.** A read always completes: accepted when the store's
+  published count is even and settled, or rejected when a stalled holder left the count odd
+  mid-operation.
+- **Staged ingest never blocks on a stalled writer.** Because content is staged outside writer
+  exclusion ("Content is ingested freely and named only by transactions"), a non-stalled client's
+  in-progress ingest finishes its local staging steps regardless of a stalled holder.
+
+Safety under an indefinite stall needs no new action because a process taking no further steps is
+already an admissible behaviour of the fault-free and termination closures. The liveness check and
+its negative control (a waiter that cannot withdraw) are queued in
+[stalled-client](COMPLETED-CHECKLIST.md#stalled-client). Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#stalled-client-progress).
+
+## <a id="unbudgeted-transaction-closures-retired"></a>Budgeted fault closures supersede the unbudgeted transaction reruns, 2026-12-15
+
+The legacy unbudgeted two-client reruns (`SharedPublicationCheck-HealthyTransactions` and
+`SharedPublicationCheck-RecordTxn`) in
+[profiled-transaction-closures](COMPLETED-CHECKLIST.md#profiled-transaction-closures) are retired rather than
+rerun on the current model (engineer, 2026-12-15): `RecordTxn` was retired with the unlogged
+publication path in [unlogged-path-retired](COMPLETED-CHECKLIST.md#unlogged-path-retired), and
+`HealthyTransactions` is superseded by the budgeted single-fault, single-crash, and double-fault
+closures of [storage-faults](COMPLETED-CHECKLIST.md#storage-faults). The committed pre-M14 profile summaries
+remain as historical baselines. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#double-storage-fault-attribution).

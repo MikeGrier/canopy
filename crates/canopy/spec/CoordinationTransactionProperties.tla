@@ -24,18 +24,17 @@ StagingIsAlwaysAnnouncedByTheLog ==
 \* Audience: internal.
 \* Where a transaction's holder is says what the log and the staging hold.
 TransactionStateMatchesTheLog ==
-    Txn =>
-        \A p \in Procs :
-            /\ pc[p] = "begun" => (log = "begun" /\ stage = 0)
-            /\ pc[p] = "ingested" => (log = "begun" /\ stage # 0)
-            /\ pc[p] \in {"prepared", "writing", "applied"} =>
-                  (log = "prepared" /\ ptgt # 0 /\ stage = ptgt)
-            /\ pc[p] = "ended" => log = "ended"
+    \A p \in Procs :
+        /\ pc[p] = "begun" => (log = "begun" /\ stage = 0)
+        /\ pc[p] = "ingested" => (log = "begun" /\ stage # 0)
+        /\ pc[p] \in {"prepared", "writing", "applied"} =>
+              (log = "prepared" /\ ptgt # 0 /\ stage = ptgt)
+        /\ pc[p] = "ended" => log = "ended"
 
 \* Audience: internal.
 \* The namespace moves only once the prepare record is in the log.
 TheNamespaceMovesOnlyAfterPrepare ==
-    [][Txn => ((a' # a \/ b' # b) => log = "prepared")]_vars
+    [][((a' # a \/ b' # b) => log = "prepared")]_vars
 
 \* Audience: internal.
 \* The end record is written only after every swap has landed.
@@ -58,7 +57,7 @@ TheLogChangesOnlyUnderExclusion == [][log' # log => lockHolder # None]_vars
 ANewTransactionStartsFromASettledStore ==
     [][\A p \in Procs :
           (pc[p] = "open" /\ pc'[p] = "begun") =>
-              (log \in {"empty", "ended"} /\ stage = 0 /\ a = b
+              (log # "prepared" /\ stage = 0 /\ a = b
                /\ ~fence /\ trusted)]_vars
 
 \* Audience: client. A transaction that fails before it is prepared leaves the store as it was.
@@ -129,8 +128,8 @@ DiscoveryReportsAbandonedWorkWhenNobodyHoldsExclusion ==
 DiscoveryMutatesNothing ==
     [][\A p \in Procs :
           Discover(p) =>
-              UNCHANGED <<adm, pc, req, eligible, coord, store, handle, rphase,
-                          rbefore, rseenA, rseenB, rpart, scache, diedIn,
-                          requests, deaths, crashes, reads, upgrades, woken>>]_vars
+              UNCHANGED <<adm, pc, req, coord, store, handle, rphase,
+                          rbefore, rseenA, rseenB, rpart, scache, terminatedIn,
+                          requests, terminations, crashes, reads, upgrades, woken>>]_vars
 
 =============================================================================

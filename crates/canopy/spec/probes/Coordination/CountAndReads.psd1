@@ -36,20 +36,6 @@
         }
 
         @{
-            Name      = 'effect-before-opening'
-            Base      = 'Coordination'
-            Kind      = 'INVARIANTS'
-            Property  = 'CountIsOddWhileAnOperationIsUnresolved'
-            Def       = 'EffectFrom'
-            Old = @'
-    ELSE {"open"}
-'@
-            New = @'
-    ELSE {"open", "held"}
-'@
-        }
-
-        @{
             Name      = 'open-fails-raises'
             Base      = 'Coordination'
             Kind      = 'PROPERTIES'
@@ -57,12 +43,12 @@
             Def       = 'OpenFails'
             Old = @'
     /\ pc' = Set(pc, p, "closed")
-    /\ UNCHANGED <<req, eligible, coord, store, handle, reader, diedIn, counts>>
+    /\ UNCHANGED <<req, coord, store, handle, reader, terminatedIn, counts>>
 '@
             New = @'
     /\ pc' = Set(pc, p, "closed")
     /\ count' = Nx(count)
-    /\ UNCHANGED <<req, eligible, lockHolder, owner, fence, trusted, gen, store, handle, reader, diedIn, counts>>
+    /\ UNCHANGED <<req, lockHolder, owner, fence, trusted, gen, store, handle, reader, terminatedIn, counts>>
 '@
         }
 
@@ -99,25 +85,6 @@ fence' = fence
         }
 
         @{
-            Name      = 'rollback-incomplete'
-            Base      = 'Coordination'
-            Kind      = 'INVARIANTS'
-            Property  = 'UnresolvedWorkIsNeverInvisible'
-            Def       = 'Rollback'
-            Old = @'
-    /\ a' = b
-    /\ shared' = Pv(shared)
-    /\ cache' = Set(cache, p, Pv(shared))
-    /\ UNCHANGED <<req, eligible, coord, b, mygen, reader, diedIn, counts>>
-'@
-            New = @'
-    /\ shared' = Pv(shared)
-    /\ cache' = Set(cache, p, Pv(shared))
-    /\ UNCHANGED <<req, eligible, coord, a, b, mygen, reader, diedIn, counts>>
-'@
-        }
-
-        @{
             Name      = 'generation-not-advanced'
             Base      = 'Coordination'
             Kind      = 'PROPERTIES'
@@ -134,11 +101,11 @@ fence' = fence
         }
 
         @{
-            Name      = 'effect-not-in-holder-cache'
+            Name      = 'logged-record-not-in-holder-cache'
             Base      = 'Coordination'
             Kind      = 'INVARIANTS'
             Property  = 'GenerationMatchImpliesAnAccurateCache'
-            Def       = 'FirstEffect'
+            Def       = 'Logged'
             Old = @'
     /\ cache' = Set(cache, p, Nx(shared))
 '@
@@ -151,8 +118,8 @@ fence' = fence
             Name      = 'death-evens-the-count'
             Base      = 'Coordination'
             Kind      = 'PROPERTIES'
-            Property  = 'DeathLeavesTheFilesystemAsItWas'
-            Def       = 'Die'
+            Property  = 'TerminationLeavesTheFilesystemAsItWas'
+            Def       = 'Terminate'
             Old = @'
 UNCHANGED <<count>>
 '@
@@ -241,40 +208,21 @@ Cleared == scache
             Def       = 'OpenFails'
             Old = @'
     /\ pc' = Set(pc, p, "closed")
-    /\ UNCHANGED <<req, eligible, coord, store, handle, reader, diedIn, counts>>
+    /\ UNCHANGED <<req, coord, store, handle, reader, terminatedIn, counts>>
 '@
             New = @'
     /\ pc' = Set(pc, p, "closed")
     /\ count' = Nx(count)
-    /\ UNCHANGED <<req, eligible, lockHolder, owner, fence, trusted, gen, store, handle, reader, diedIn, counts>>
+    /\ UNCHANGED <<req, lockHolder, owner, fence, trusted, gen, store, handle, reader, terminatedIn, counts>>
 '@
         }
 
         @{
-            Name      = 'iso-rollback-incomplete'
-            Base      = 'Coordination'
-            Kind      = 'INVARIANTS'
-            Property  = 'AFinishedOperationLeavesTheStoreSettled'
-            Def       = 'Rollback'
-            Old = @'
-    /\ a' = b
-    /\ shared' = Pv(shared)
-    /\ cache' = Set(cache, p, Pv(shared))
-    /\ UNCHANGED <<req, eligible, coord, b, mygen, reader, diedIn, counts>>
-'@
-            New = @'
-    /\ shared' = Pv(shared)
-    /\ cache' = Set(cache, p, Pv(shared))
-    /\ UNCHANGED <<req, eligible, coord, a, b, mygen, reader, diedIn, counts>>
-'@
-        }
-
-        @{
-            Name      = 'iso-effect-not-in-holder-cache'
+            Name      = 'iso-logged-record-not-in-holder-cache'
             Base      = 'Coordination'
             Kind      = 'INVARIANTS'
             Property  = 'AHolderCacheIsAccurate'
-            Def       = 'FirstEffect'
+            Def       = 'Logged'
             Old = @'
     /\ cache' = Set(cache, p, Nx(shared))
 '@
@@ -350,7 +298,7 @@ fence' = fence
             Base      = 'Coordination'
             Kind      = 'INVARIANTS'
             Property  = 'CountIsOddWhileAnOperationIsUnresolved'
-            Def       = 'Die'
+            Def       = 'Terminate'
             Old = @'
 UNCHANGED <<count>>
 '@

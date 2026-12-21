@@ -24,6 +24,9 @@
 #              step of their own marked Omitted = $true, named for what they do, and the table's
 #              Note says why
 #   Projected  the ids of steps the timeline marks projected that the replay takes (optional)
+#   Departs    for a timeline read from a configuration that breaks a rule, the step at which that
+#              rule acts and the code as built leaves the timeline (optional; this tool ignores it,
+#              and tools/export-trace-corpus.ps1 carries it into the trace corpus)
 #   Note       anything else the table's reader needs (optional)
 #
 # An action is written as TLC names it in a trace, with its arguments, or as any action expression
@@ -41,24 +44,31 @@
 # changes no file when no table changed.
 
 [CmdletBinding()]
-param()
+param(
+    [string]$SpecDirectory = (Join-Path (Split-Path -Parent $PSScriptRoot) 'crates/canopy/spec')
+)
 
 $ErrorActionPreference = 'Stop'
-$repoRoot = Split-Path -Parent $PSScriptRoot
-$specDir = Join-Path $repoRoot 'crates/canopy/spec'
+$specDir = $SpecDirectory
 $tableRoot = Join-Path $specDir 'timelines'
 
 # What each spec calls its initial predicate and its variables, and a conjunct every step of it
 # carries beside its action.
 $specs = [ordered]@{
-    Coordination       = @{ Init = 'Init'; Vars = 'vars'; Step = $null }
+    Coordination       = @{ Init = 'Init'; Vars = 'vars'; Step = 'MarkerFrame' }
     Creation           = @{ Init = 'Init'; Vars = 'vars'; Step = $null }
     PointerPublication = @{ Init = 'Init'; Vars = 'vars'; Step = $null }
-    SharedPublication  = @{ Init = 'SpInit'; Vars = 'spvars'; Step = 'Kinds' }
+    SharedPublication  = @{ Init = 'SpInit'; Vars = 'spvars'; Step = 'SpStepFrame' }
 }
 
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 $written = 0
+function Remove-Generated([string]$path) {
+    if (-not (Test-Path -LiteralPath $path)) { return }
+    Remove-Item -LiteralPath $path
+    $script:written++
+    "removed $([IO.Path]::GetFileName($path))"
+}
 function Write-Generated([string]$path, [string]$text) {
     $text = $text.Replace("`r`n", "`n")
     if ((Test-Path -LiteralPath $path) -and [IO.File]::ReadAllText($path).Replace("`r`n", "`n") -eq $text) { return }
@@ -86,14 +96,25 @@ function Get-Constants([string]$cfgPath, $overrides, [string]$where) {
 $problems = @()
 foreach ($spec in $specs.Keys) {
     $dir = Join-Path $tableRoot $spec
-    if (-not (Test-Path -LiteralPath $dir)) { continue }
-    $tables = @(Get-ChildItem -LiteralPath $dir -Filter '*.psd1' | ForEach-Object {
-        $table = Import-PowerShellDataFile -LiteralPath $_.FullName
-        $table['File'] = "timelines/$spec/$($_.Name)"
-        $table
-    } | Sort-Object { [int]($_.Timeline -replace '\D', '') })
+    $tables = @(
+        if (Test-Path -LiteralPath $dir) {
+            Get-ChildItem -LiteralPath $dir -Filter '*.psd1' | ForEach-Object {
+                $table = Import-PowerShellDataFile -LiteralPath $_.FullName
+                $table['File'] = "timelines/$spec/$($_.Name)"
+                $table
+            } | Sort-Object { [int]($_.Timeline -replace '\D', '') }
+        }
+    )
     $settings = $specs[$spec]
     $module = "Replay$spec"
+    $expected = @($tables | ForEach-Object {
+        if ($_.Timeline -match '^T\d+$' -and [IO.Path]::GetFileName($_.File) -eq "$($_.Timeline).psd1") { "$module-$($_.Timeline).cfg" }
+    })
+    foreach ($stale in Get-ChildItem -LiteralPath $specDir -File -Filter "$module-T*.cfg") {
+        if ($stale.Name -match "^$module-T\d+\.cfg$" -and $stale.Name -notin $expected) {
+            Remove-Generated $stale.FullName
+        }
+    }
     $stepConjunct = if ($settings.Step) { " /\ $($settings.Step)" } else { '' }
     $defs = @()
     foreach ($table in $tables) {
@@ -135,7 +156,10 @@ foreach ($spec in $specs.Keys) {
             @("SPECIFICATION ReplaySpec$t", 'INVARIANT', "    Witness_${t}Replayed", 'CHECK_DEADLOCK FALSE')
         Write-Generated (Join-Path $specDir "$module-$t.cfg") (($cfg -join "`n") + "`n")
     }
-    if ($tables.Count -eq 0) { continue }
+    if ($tables.Count -eq 0) {
+        Remove-Generated (Join-Path $specDir "$module.tla")
+        continue
+    }
 
     $text = @"
 \* Copyright (c) Michael Grier.

@@ -55,8 +55,8 @@
         @{
             Name      = 'abort-keeps-the-log'
             Base      = 'Coordination-Txn'
-            Kind      = 'INVARIANTS'
-            Property  = 'AFinishedOperationLeavesTheStoreSettled'
+            Kind      = 'PROPERTIES'
+            Property  = 'AFailureBeforePrepareLeavesNothingBehind'
             Overrides = @{ MaxRequests = '1' }
             Def       = 'Abort'
             Old = @'
@@ -72,34 +72,118 @@
         }
 
         @{
-            Name      = 'sweep-skipped'
-            Base      = 'Coordination-Txn'
-            Kind      = 'INVARIANTS'
-            Property  = 'AFinishedOperationLeavesTheStoreSettled'
-            Overrides = @{ MaxRequests = '1' }
-            Def       = 'Sweep'
+            Name      = 'prepare-double-fault-keeps-store-healthy'
+            Base      = 'Coordination-Witness-PrepareFailsWithoutARecord'
+            Kind      = 'PROPERTIES'
+            Property  = 'FailedRollbackMarksStoreUnhealthy'
+            Def       = 'PrepareFails'
             Old = @'
-    /\ Logs /\ pc[p] = "ended"
-    /\ stage' = 0
+          /\ pc' = [q \in Procs |->
+                IF Control = "double-fault-continues" THEN
+                    IF q = p THEN "told" ELSE pc[q]
+                ELSE IF q = p THEN "halted" ELSE pc[q]]
 '@
             New = @'
-    /\ Logs /\ pc[p] = "ended"
-    /\ stage' = stage
+          /\ pc' = Set(pc, p, "told")
 '@
         }
 
         @{
-            Name      = 'begin-before-the-opening-raise'
-            Base      = 'Coordination-Txn'
-            Kind      = 'INVARIANTS'
-            Property  = 'CountIsOddWhileAnOperationIsUnresolved'
-            Overrides = @{ MaxRequests = '1' }
-            Def       = 'Begin'
+            Name      = 'rollback-double-fault-keeps-store-healthy'
+            Base      = 'Coordination-Witness-ARollbackFailsBeforeIngest'
+            Kind      = 'PROPERTIES'
+            Property  = 'FailedRollbackMarksStoreUnhealthy'
+            Def       = 'RollbackFails'
             Old = @'
-/\ Logs /\ pc[p] = "open"
+    /\ pc' = [q \in Procs |->
+          IF Control = "double-fault-continues" THEN
+              IF q = p THEN "told" ELSE pc[q]
+          ELSE IF q = p THEN "halted" ELSE pc[q]]
 '@
             New = @'
-/\ Logs /\ pc[p] = "held"
+    /\ pc' = Set(pc, p, "told")
+'@
+        }
+
+        @{
+            Name      = 'double-fault-transactional-gate-disabled'
+            Base      = 'Coordination-Witness-ADoubleFaultRecoveryCompletes'
+            Kind      = 'PROPERTIES'
+            Property  = 'NoActionAfterDoubleFault'
+            Overrides = @{ MaxRequests = '4' }
+            Edits = @(
+                @{ Def = 'BeginOpen'; Old = '    /\ (pc[p] = "held" \/ (Control = "double-fault-transactional" /\ ~healthy /\ pc[p] = "idle"))'; New = '    /\ (pc[p] = "held" \/ (~healthy /\ pc[p] = "idle"))' }
+                @{ Def = 'Next'; Old = '    /\ (healthy \/ Control = "double-fault-transactional" \/ ~TransactionalStep)'; New = '    /\ (healthy \/ Control = "double-fault-transactional" \/ TRUE)' }
+            )
+        }
+
+        @{
+            Name      = 'double-fault-marker-not-deleted'
+            Base      = 'Coordination-Witness-ADoubleFaultRecoveryCompletes'
+            Kind      = 'PROPERTIES'
+            Property  = 'DoubleFaultMarkerTracksRecovery'
+            Def       = 'MarkerFrame'
+            Old = @'
+    THEN healthyMarker' = FALSE
+'@
+            New = @'
+    THEN healthyMarker' = TRUE
+'@
+        }
+
+        @{
+            Name      = 'double-fault-recovery-does-not-recreate-marker'
+            Base      = 'Coordination-Witness-ADoubleFaultRecoveryCompletes'
+            Kind      = 'PROPERTIES'
+            Property  = 'DoubleFaultMarkerTracksRecovery'
+            Def       = 'MarkerFrame'
+            Old = @'
+         THEN healthyMarker' = TRUE
+'@
+            New = @'
+         THEN healthyMarker' = FALSE
+'@
+        }
+
+        @{
+            Name      = 'double-fault-halted-instance-cannot-reopen'
+            Base      = 'Coordination-Witness-ANewInstanceReopensAfterDoubleFault'
+            Kind      = 'INVARIANTS'
+            Property  = 'HaltedInstanceCanReopen'
+            Def       = 'BeginAttach'
+            Old = @'
+    /\ pc[p] \in {"new", "detached", "halted"}
+'@
+            New = @'
+    /\ pc[p] \in {"new", "detached"}
+'@
+        }
+
+        @{
+            Name      = 'double-fault-rollback-keeps-ownership'
+            Base      = 'Coordination-Witness-ARollbackFailsBeforeIngest'
+            Kind      = 'PROPERTIES'
+            Property  = 'FailedRollbackMarksStoreUnhealthy'
+            Def       = 'RollbackFails'
+            Old = @'
+    /\ lockHolder' = None /\ owner' = None
+'@
+            New = @'
+    /\ lockHolder' = None /\ owner' = owner
+'@
+        }
+
+        @{
+            Name      = 'double-fault-rollback-detaches-other-instances'
+            Base      = 'Coordination-Witness-ADoubleFaultRecoveryFromBegun'
+            Kind      = 'PROPERTIES'
+            Property  = 'FailedRollbackMarksStoreUnhealthy'
+            Def       = 'RollbackFails'
+            Old = @'
+    /\ att' = Set(att, p, "off")
+'@
+            New = @'
+    /\ att' = [q \in Procs |-> "off"]
 '@
         }
 
@@ -112,14 +196,14 @@
             Def       = 'Request'
             Old = @'
     /\ requests' = Tick(requests)
-    /\ UNCHANGED <<adm, eligible, coord, store, handle, reader, diedIn, deaths,
+    /\ UNCHANGED <<adm, coord, store, handle, reader, terminatedIn, terminations,
                    crashes, reads>>
 '@
             New = @'
     /\ requests' = Tick(requests)
     /\ log' = "empty"
-    /\ UNCHANGED <<adm, eligible, coord, a, b, shared, stage, ptgt, handle, reader,
-                   diedIn, deaths, crashes, reads>>
+    /\ UNCHANGED <<adm, coord, a, b, shared, stage, ptgt, handle, reader,
+                   terminatedIn, terminations, crashes, reads>>
 '@
         }
 
@@ -131,11 +215,11 @@
             Overrides = @{ MaxRequests = '1' }
             Def       = 'Abort'
             Old = @'
-    /\ UNCHANGED <<adm, req, eligible, coord, a, b, mygen, reader, diedIn, counts>>
+    /\ UNCHANGED <<adm, req, coord, a, b, mygen, reader, terminatedIn, counts>>
 '@
             New = @'
     /\ a' = IF stage # 0 THEN stage ELSE a
-    /\ UNCHANGED <<adm, req, eligible, coord, b, mygen, reader, diedIn, counts>>
+    /\ UNCHANGED <<adm, req, coord, b, mygen, reader, terminatedIn, counts>>
 '@
         }
 
@@ -155,25 +239,6 @@
     /\ pc[p] \in FailStates
     /\ pc' = Set(pc, p, "told")
     /\ fence' = fence
-'@
-        }
-
-        @{
-            Name      = 'prepare-failure-leaves-no-fence'
-            Base      = 'Coordination-Txn'
-            Kind      = 'PROPERTIES'
-            Property  = 'FailedOperationsLeaveTheCountOddAndFence'
-            Overrides = @{ MaxRequests = '1' }
-            Def       = 'PrepareFails'
-            Old = @'
-    /\ pc' = Set(pc, p, "told")
-    /\ fence' = TRUE
-    /\ UNCHANGED <<adm, req, eligible, lockHolder, owner, trusted, count, gen, a, b,
-'@
-            New = @'
-    /\ pc' = Set(pc, p, "told")
-    /\ fence' = fence
-    /\ UNCHANGED <<adm, req, eligible, lockHolder, owner, trusted, count, gen, a, b,
 '@
         }
 
@@ -203,7 +268,7 @@
             Base      = 'Coordination-Control-IgnoreRestart'
             Kind      = 'PROPERTIES'
             Property  = 'ANewTransactionStartsFromASettledStore'
-            Overrides = @{ MaxRequests = '2'; Txn = 'TRUE' }
+            Overrides = @{ MaxRequests = '2' }
         }
 
         @{

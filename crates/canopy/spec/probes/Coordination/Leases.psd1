@@ -118,11 +118,11 @@ Leases(p) == (IF rphase[p] # "none" THEN 1 ELSE 0)
         }
 
         @{
-            Name      = 'die-keeps-leases'
-            Base      = 'Coordination-Witness-ADeathEndsTheLeases'
+            Name      = 'terminate-keeps-leases'
+            Base      = 'Coordination-Witness-ATerminationEndsTheLeases'
             Kind      = 'INVARIANTS'
             Property  = 'AttachmentMatchesTheProcess'
-            Def       = 'Die'
+            Def       = 'Terminate'
             Old = @'
     /\ lease' = Set(lease, p, 0)
 '@
@@ -183,7 +183,7 @@ Leases(p) == (IF rphase[p] # "none" THEN 1 ELSE 0)
             Expect    = 'passes'
             Def       = 'BeginAttach'
             Old = @'
-    /\ pc[p] \in {"new", "detached"}
+    /\ pc[p] \in {"new", "detached", "halted"}
 '@
             New = @'
     /\ pc[p] = "new"

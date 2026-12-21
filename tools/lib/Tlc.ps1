@@ -1,9 +1,49 @@
 # Copyright (c) Michael Grier.
 # What the tools that run TLC share: what a TLC output file says happened.
 
+# The published v1.8.0 asset is rolling; pin both its source and its exact build for installation and gates.
+function Get-PinnedTlcToolchain {
+    return [ordered]@{
+        DownloadUrl = 'https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar'
+        Sha256 = 'B6CD3C359D6B9F5EE8AF6699FB8E0E87606CBBFF644954FBE79FD8F4B68DA6F7'
+    }
+}
+
+# The action splitter reads the raw publication source, including when the requested spec is its checked facade.
+function Get-PublicationSourceSpec([string]$spec) {
+    $path = Join-Path (Split-Path -Parent $spec) 'SharedPublication.tla'
+    if (-not (Test-Path -LiteralPath $path)) {
+        throw "publication profiling needs SharedPublication.tla beside the requested spec: $spec"
+    }
+    return (Resolve-Path -LiteralPath $path).Path
+}
+
+# The marker is distinct for a fresh invocation and is reused by a resumable run's checkpoints.
+function Write-TlcRunMarker([string]$path, [string]$runId, [bool]$append) {
+    if (-not $runId) { return }
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    $text = "run-tlc: run $runId`n"
+    if ($append) { [IO.File]::AppendAllText($path, $text, $utf8) }
+    else { [IO.File]::WriteAllText($path, $text, $utf8) }
+}
+
+# Multiple markers are valid only when a resumed log keeps the same run identity throughout.
+function Get-TlcLogRunId([string]$text) {
+    $ids = @([regex]::Matches($text, '(?m)^run-tlc: run (\S+)$') |
+        ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+    if ($ids.Count -eq 1) { return $ids[0] }
+    return $null
+}
+
+# The stamp is looked up beside its log; the run identifier still decides whether it belongs to it.
+function Get-TlcProfileStampPath([string]$outDir, [string]$name) {
+    return Join-Path $outDir "profile\$name\stamp.json"
+}
+
 # The outcome TLC's output records: PASS, the name of the first violated invariant or
-# property, DEADLOCK when it found a state with no successor, NO-OUTPUT when TLC never wrote
-# one, or OTHER for anything else (a parse error).
+# property, DEADLOCK when it found a state with no successor, STOPPED when run-tlc.ps1 stopped it
+# at its time limit with none reported, NO-OUTPUT when TLC never wrote one, or OTHER for anything
+# else (a parse error).
 function Get-Outcome([string]$outFile) {
     if (-not (Test-Path -LiteralPath $outFile)) { return 'NO-OUTPUT' }
     # TLC names a violated action property by its source location, not its name.
@@ -22,6 +62,9 @@ function Get-Outcome([string]$outFile) {
     $clean = Select-String -LiteralPath $outFile -Pattern 'No error has been found' |
         Select-Object -First 1
     if ($clean) { return 'PASS' }
+    $stopped = Select-String -LiteralPath $outFile -Pattern '^run-tlc: stopped at the time limit' |
+        Select-Object -First 1
+    if ($stopped) { return 'STOPPED' }
     return 'OTHER'
 }
 
@@ -38,4 +81,29 @@ function Get-DefinitionAt([string]$outFile, [string]$module, [int]$line) {
         if ($lines[$i] -match '^([A-Za-z_]\w*)\s*(\(.*\))?\s*==') { return $Matches[1] }
     }
     return $module
+}
+
+# A SHA-256 over every .tla and .cfg file in $specDir and the given tool files, each hashed with
+# its repository-relative path, in path order. Two results stamped with the same fingerprint were
+# produced from the same model and the same tooling.
+function Get-ModelFingerprint([string]$repoRoot, [string]$specDir, [string[]]$toolFiles) {
+    $files = @(
+        Get-ChildItem -LiteralPath $specDir -File |
+            Where-Object { $_.Extension -in @('.tla', '.cfg') }
+        Get-Item -LiteralPath $toolFiles
+    ) | Sort-Object FullName
+    $hash = [Security.Cryptography.SHA256]::Create()
+    try {
+        foreach ($file in $files) {
+            $relative = [IO.Path]::GetRelativePath($repoRoot, $file.FullName).Replace('\', '/')
+            $nameBytes = [Text.Encoding]::UTF8.GetBytes("$relative`0")
+            $contentBytes = [IO.File]::ReadAllBytes($file.FullName)
+            $hash.TransformBlock($nameBytes, 0, $nameBytes.Length, $null, 0) | Out-Null
+            $hash.TransformBlock($contentBytes, 0, $contentBytes.Length, $null, 0) | Out-Null
+        }
+        $hash.TransformFinalBlock([byte[]]@(), 0, 0) | Out-Null
+        return [Convert]::ToHexString($hash.Hash).ToLowerInvariant()
+    } finally {
+        $hash.Dispose()
+    }
 }

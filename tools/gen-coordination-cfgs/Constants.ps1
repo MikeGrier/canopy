@@ -10,18 +10,17 @@ $milestoneTier = @(
     'Coordination-CumulativeLayerPairUnsafeBody', 'Coordination-CumulativeChainBody',
     'Coordination-CumulativeChainFloorBody', 'Coordination-RegistryUpgrade',
     'Coordination-ThreeProcs', 'Coordination-TxnThreeProcs', 'Coordination-AttachmentTwoUpgraders',
-    'Coordination-RecoveryUnlogged', 'Coordination-RecoveryMixed',
-    'Coordination-HoldsEnd-Txn', 'Coordination-HoldsEnd-Unlogged', 'Coordination-HoldsEnd-UpgradeBody',
+    'Coordination-HoldsEnd-Txn', 'Coordination-HoldsEnd-UpgradeBody',
     'Coordination-HoldsEnd-Registry', 'Coordination-HoldsEnd-Unsafe', 'Coordination-Callback',
     'Coordination', 'Coordination-Attachment', 'Coordination-AttachmentUnsafe', 'Coordination-Notify',
     'Coordination-CallbackUpgradeBody', 'Coordination-CumulativeLayerPairReads',
     'Coordination-CumulativeLayersUnsafeBody', 'Coordination-HoldsEnd-Callback',
     'Coordination-NoDeadlock-TwoSafeUpgraders', 'Coordination-NoDeadlock-TwoUpgraders',
-    'Coordination-NoDeadlock-UpgradeBodyReader', 'Coordination-NoDeadlock-UpgradeBodyTwoUpgraders',
+    'Coordination-NoDeadlock-CumulativeLayerPairBody', 'Coordination-NoDeadlock-UpgradeBodyReader', 'Coordination-NoDeadlock-UpgradeBodyTwoUpgraders',
     'Coordination-RecoveryRead', 'Coordination-RegistryThreeProcs', 'Coordination-Txn',
     'Coordination-TxnReader', 'Coordination-UpgradeBody', 'Coordination-UpgradeBodyCrash',
     'Coordination-UpgradeBodyRegistry', 'Coordination-UpgradeBodySourceWriter',
-    'Coordination-UpgradeBodyTwoUpgraders', 'Coordination-Witness-AResumerDiesInTheUpgrade'
+    'Coordination-UpgradeBodyTwoUpgraders', 'Coordination-Witness-AResumerTerminatesInTheUpgrade'
 )
 
 # Configurations that take a quarter of an hour to hours: the sweep leaves them out unless asked
@@ -39,10 +38,12 @@ $exclusionInvariants = @('TypeOK', 'AtMostOneHolder', 'LockMatchesHolders', 'Own
     'NoHandleThatSpeaksOnlyTheSourceHoldsExclusionDuringAnUpgrade',
     'OldestCoversTheDataFloor', 'AnAttachedHandleCanReadTheData', 'TheOtherLayersKeepTheirOrdinaryRules')
 $exclusionProperties = @('AbandonedRecordNeverReplacedUnfenced', 'NormalAcquireFindsAHealthyStore', 'ToldOnlyWithCause',
-    'NoFalseAbandonmentReport', 'StoreDataChangesOnlyByAHealthyHolder', 'DeathLeavesTheFilesystemAsItWas',
+    'NoFalseAbandonmentReport', 'StoreDataChangesOnlyByAHealthyHolder', 'TerminationLeavesTheFilesystemAsItWas',
     'CrashLeavesNoLiveProcess', 'EveryRequestEndsInExactlyOneOutcome', 'CountIsRaisedOnlyByItsHolder',
     'EffectsAreBracketedByTheCount', 'FailedOpeningPublicationHasNoEffect',
-    'FailedOperationsLeaveTheCountOddAndFence', 'GenerationAdvancesOnEveryAcquisitionAndOnlyThen',
+    'FailedOperationsLeaveTheCountOddAndFence', 'NoActionAfterDoubleFault',
+    'FailedRollbackMarksStoreUnhealthy',
+    'GenerationAdvancesOnEveryAcquisitionAndOnlyThen',
     'SettledReadSawNoPartOfAnOperation', 'TheNamespaceMovesOnlyAfterPrepare',
     'AnEndRecordFollowsEverySwap', 'AResetNeverDiscardsAPreparedTransaction',
     'TheLogChangesOnlyUnderExclusion', 'ANewTransactionStartsFromASettledStore',
@@ -117,14 +118,14 @@ $layered = @{
     TwoLayerUpgradesFloor = @{ Name = 'TwoLayerUpgradesFloor'; Procs = 3; Upgraders = 2 }
 }
 
-function Cfg($s, $requests, $deaths, $crashes, $reads, $control, $escapes, $deadlock, $invariants, $properties, $leases = 0, $slots = 0, $listings = 0, $txn = $false, $discoveries = 0, $upSteps = 0, $unloggedRecovery = $false, $mixedWrites = $false, $spec = 'Spec', $callbacks = $false, $notifications = $false) {
+function Cfg($s, $requests, $terminations, $crashes, $reads, $control, $escapes, $deadlock, $invariants, $properties, $leases = 0, $slots = 0, $listings = 0, $txn = $false, $discoveries = 0, $upSteps = 0, $unloggedRecovery = $false, $mixedWrites = $false, $spec = 'Spec', $callbacks = $false, $notifications = $false, $publicationsFail = $true, $crashFences = $false) {
     $n = $s.Procs
     $procs = '{' + ((1..$n) -join ', ') + '}'
     $lines = @(
         'CONSTANTS',
         "    Procs = $procs",
         "    MaxRequests = $requests",
-        "    MaxDeaths = $deaths",
+        "    MaxTerminations = $terminations",
         "    MaxCrashes = $crashes",
         "    MaxReads = $reads",
         "    MaxLeases = $leases",
@@ -133,9 +134,8 @@ function Cfg($s, $requests, $deaths, $crashes, $reads, $control, $escapes, $dead
         "    MaxDiscoveries = $discoveries",
         "    MaxUpgrades = $(if ($upSteps -gt 0) { $s.Upgraders } else { 0 })",
         "    Escapes = $(if ($escapes) { 'TRUE' } else { 'FALSE' })",
-        "    Txn = $(if ($txn) { 'TRUE' } else { 'FALSE' })",
-        "    UnloggedRecovery = $(if ($unloggedRecovery) { 'TRUE' } else { 'FALSE' })",
-        "    MixedWrites = $(if ($mixedWrites) { 'TRUE' } else { 'FALSE' })",
+        "    PublicationsFail = $(if ($publicationsFail) { 'TRUE' } else { 'FALSE' })",
+        "    CrashFences = $(if ($crashFences) { 'TRUE' } else { 'FALSE' })",
         "    UpSteps = $upSteps",
         "    Callbacks = $(if ($callbacks) { 'TRUE' } else { 'FALSE' })",
         "    Notifications = $(if ($notifications) { 'TRUE' } else { 'FALSE' })",

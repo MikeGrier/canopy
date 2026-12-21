@@ -3,7 +3,7 @@
 # property that states it.
 
 # ---- controls: each breaks one rule and must violate the property that states it ----
-# Name, Control, kind, property, scenario, requests, deaths, crashes, reads, escapes, deadlock, header.
+# Name, Control, kind, property, scenario, requests, terminations, crashes, reads, escapes, deadlock, header.
 $controls = @(
     @('ReplaceWithoutFence', 'replace-without-fence', 'PROPERTIES', 'AbandonedRecordNeverReplacedUnfenced', (Plain 2), 3, 1, 0, 0, $true, $false,
       @('Negative control: an acquirer that finds an abandoned record replaces it',
@@ -120,6 +120,12 @@ $controls = @(
       @('Negative control: the namespace is changed before the prepare record is',
         'written, so a failure leaves a visible change that rolling back cannot undo.',
         'TLC must report TheNamespaceMovesOnlyAfterPrepare violated.'), 0, 0, 0, $true),
+    @('DoubleFaultContinues', 'double-fault-continues', 'PROPERTIES', 'FailedRollbackMarksStoreUnhealthy', (Plain 2), 1, 0, 0, 0, $true, $false,
+      @('Negative control: transactional work continues after a double fault. TLC',
+        'must report FailedRollbackMarksStoreUnhealthy violated.'), 0, 0, 0, $true),
+    @('DoubleFaultTransactional', 'double-fault-transactional', 'PROPERTIES', 'NoActionAfterDoubleFault', (Plain 2), 2, 0, 0, 0, $true, $false,
+      @('Negative control: a transaction starts while the double-fault marker is absent.',
+        'TLC must report NoActionAfterDoubleFault violated.'), 0, 0, 0, $true),
     @('PrepareBeforeIngest', 'prepare-before-ingest', 'INVARIANTS', 'ABodyIsStagedBeforeItIsPrepared', (Plain 2), 1, 0, 0, 0, $true, $false,
       @('Negative control: the prepare record is written before ingest has staged the',
         'bodies, so recovery would roll forward to bodies that are not there. TLC must',
@@ -177,13 +183,6 @@ $controls = @(
       @('Negative control: recovery publishes the trusted count before it has made the swaps,',
         'after a host crash that left a prepared transaction. TLC must report',
         'TrustIsRestoredOnlyByAFinishedRecovery violated.'), 0, 0, 0, $true),
-    @('CountPublishedBeforeTheNamespaceIsWholeUnlogged', 'count-published-before-the-namespace-is-whole', 'PROPERTIES', 'RecoveryPublishesTheCountOnlyOnceTheStoreIsSettled', (Plain 2), 1, 0, 0, 0, $true, $false,
-      @('Negative control: recovery of an unlogged write publishes the even count before it has',
-        'made the store whole. TLC must report',
-        'RecoveryPublishesTheCountOnlyOnceTheStoreIsSettled violated.'), 0, 0, 0, $false, 0, 0, $true),
-    @('FenceClearedAtRecoveryStartUnlogged', 'fence-cleared-at-recovery-start', 'PROPERTIES', 'TheFenceIsClearedOnlyByAFinishedRecovery', (Plain 2), 1, 0, 0, 0, $true, $false,
-      @('Negative control: recovery of an unlogged write clears the fence when it starts, before',
-        'the store is whole. TLC must report TheFenceIsClearedOnlyByAFinishedRecovery violated.'), 0, 0, 0, $false, 0, 0, $true),
     @('RecoveryRollsBackAPreparedTransaction', 'recovery-rolls-back-a-prepared-transaction', 'PROPERTIES', 'AResetNeverDiscardsAPreparedTransaction', (Plain 2), 1, 0, 0, 0, $true, $false,
       @('Negative control: recovery rolls a prepared transaction back instead of forward,',
         'discarding a commit the log says was reached. TLC must report',

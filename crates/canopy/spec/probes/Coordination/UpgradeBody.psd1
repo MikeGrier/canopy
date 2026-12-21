@@ -120,18 +120,5 @@ oldest' = oldest
 '@
         }
 
-        @{
-            Name      = 'a-failed-upgrader-resumes-its-own-upgrade'
-            Base      = 'Coordination-UpgradeBody'
-            Kind      = 'PROPERTIES'
-            Property  = 'AResumptionIsMadeOnlyByAHandleThatSpeaksTheTarget'
-            Def       = 'RecStart'
-            Old = @'
-    /\ (Txn \/ UnloggedRecovery) /\ pc[p] = "told" /\ CanWrite(p) /\ att[p] # "uBody"
-'@
-            New = @'
-    /\ (Txn \/ UnloggedRecovery) /\ pc[p] = "told" /\ CanWrite(p)
-'@
-        }
     )
 }

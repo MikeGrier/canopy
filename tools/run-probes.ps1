@@ -5,7 +5,7 @@
 #
 # Usage:
 #   pwsh tools/run-probes.ps1 -Spec crates/canopy/spec/Coordination.tla
-#   pwsh tools/run-probes.ps1 -Spec <spec.tla> -Filter 'die-*,*upgrade*' -Parallel 6
+#   pwsh tools/run-probes.ps1 -Spec <spec.tla> -Filter 'terminate-*,*upgrade*' -Parallel 6
 #   pwsh tools/run-probes.ps1 -Spec <spec.tla> -Check
 #   pwsh tools/run-probes.ps1 -Spec <spec.tla> -List
 #   pwsh tools/run-probes.ps1 -Spec <spec.tla> -Changed -Parallel 6
@@ -52,7 +52,7 @@
 # modules in the spec directory that the spec extends or instances. Exit code is 0 when every
 # probe came out as it should, 1 when any was stale, survived, was unexpected or could not be
 # judged, and 2 when the spec, its mutants, java or tla2tools.jar cannot be found. See the
-# "TLA+ / TLC" section of .github/copilot-instructions.md for when probes run.
+# "TLA+ / TLC" section of .github/instructions/tla.instructions.md for when probes run.
 #
 # A probe that comes out as it should is recorded with a digest of what its verdict depends on:
 # the mutant as written, everything its base configuration reaches (tools/lib/Impact.ps1), and
@@ -117,9 +117,26 @@ function New-ProbeConfig([string]$specDir, [string]$base, $mutant) {
         foreach ($key in $overrides.Keys) { if (-not $seen.ContainsKey($key)) { throw "$base has no constant $key to override" } }
     }
     if ($mutant.Property) {
-        $head = @()
-        foreach ($line in $result) { $head += $line; if ($line -match '^SPECIFICATION\s') { break } }
-        $result = $head + @($mutant.Kind, "    $($mutant.Property)", 'CHECK_DEADLOCK FALSE')
+        # Every check section of the base is dropped, so the run checks the one property alone,
+        # and every other section is kept: a CONSTRAINT or VIEW bounds what the probe explores. A
+        # keyword either stands alone on its line or leads the section's first item, and a word
+        # that is not one TLC knows fails the probe rather than being guessed at.
+        $sections = 'CONSTANT', 'CONSTANTS', 'INIT', 'NEXT', 'SPECIFICATION', 'CONSTRAINT', 'CONSTRAINTS',
+            'ACTION_CONSTRAINT', 'ACTION_CONSTRAINTS', 'SYMMETRY', 'VIEW', 'POSTCONDITION', 'ALIAS'
+        $checks = 'INVARIANT', 'INVARIANTS', 'PROPERTY', 'PROPERTIES', 'CHECK_DEADLOCK'
+        $kept = @()
+        $checking = $false
+        foreach ($line in $result) {
+            $keyword = [regex]::Match($line, '^([A-Z_]+)(?:\s|$)')
+            if ($keyword.Success) {
+                $word = $keyword.Groups[1].Value
+                if ($word -in $checks) { $checking = $true }
+                elseif ($word -in $sections) { $checking = $false }
+                else { throw "$base has a section $word that a probe does not know whether to keep" }
+            }
+            if (-not $checking) { $kept += $line }
+        }
+        $result = $kept + @($mutant.Kind, "    $($mutant.Property)", 'CHECK_DEADLOCK FALSE')
     }
     return ($result -join "`n") + "`n"
 }
@@ -155,11 +172,11 @@ if (-not (Test-Path -LiteralPath $corpusDir)) {
 }
 $running = -not ($Check -or $List)
 if ($running -and -not (Test-Path -LiteralPath $Jar)) {
-    Write-Error "tla2tools.jar not found at $Jar; see .github/copilot-instructions.md" -ErrorAction Continue
+    Write-Error "tla2tools.jar not found at $Jar; see .github/instructions/tla.instructions.md" -ErrorAction Continue
     exit 2
 }
 if ($running -and -not (Get-Command java -ErrorAction SilentlyContinue)) {
-    Write-Error 'java not found on PATH; see .github/copilot-instructions.md' -ErrorAction Continue
+    Write-Error 'java not found on PATH; see .github/instructions/tla.instructions.md' -ErrorAction Continue
     exit 2
 }
 

@@ -62,12 +62,11 @@
 (* PointerPublication.tla's concern, so a crash here leaves it alone.      *)
 (*                                                                         *)
 (* Waiting. A request is an individual object that ends in exactly one of  *)
-(* four outcomes: served, withdrawn, dead with its process, or refused as  *)
-(* ineligible (req). There is no queue or ticket in the state: whenever    *)
-(* the lock is free, acquisition is enabled for every eligible waiting     *)
-(* process and the checker chooses among them, so every invariant is       *)
-(* checked against every service order. "eligible" stands for the          *)
-(* admission rules and only ever goes from true to false.                  *)
+(* three outcomes: served, withdrawn, or dead with its process (req).      *)
+(* There is no queue or ticket in the state: whenever the lock is free,    *)
+(* acquisition is enabled for every waiting process and the checker        *)
+(* chooses among them, so every invariant is checked against every service *)
+(* order.                                                                  *)
 (*                                                                         *)
 (* Attachment. A process is a reader, a writer, or an upgrader of one      *)
 (* layer, and speaks a schema in each layer (Scenario). It attaches        *)
@@ -118,7 +117,7 @@
 (* if the liveness lock was held when it probed, and says whether it may   *)
 (* be incomplete. A host crash discards the registry.                      *)
 (*                                                                         *)
-(* Transactions (Txn). A write is a transaction over a commit log: begin   *)
+(* Transactions. A write is a transaction over a commit log: begin         *)
 (* appends a record, ingest stages the bodies, prepare appends a record    *)
 (* carrying the swap set, which is the commit point, the swaps move the    *)
 (* namespace cells in turn, and end appends a record, after which the      *)
@@ -128,11 +127,6 @@
 (* may be the commit: it sets the fence and leaves the count odd and the   *)
 (* log unresolved, for recovery to finish from the log. The log is reset   *)
 (* by a holder with nothing in flight, and never while it holds unresolved *)
-(* work. With Txn false a write is the one abstract operation above. With  *)
-(* MixedWrites each write chooses: it begins a transaction or makes its    *)
-(* first effect directly, and while it is between its effects the log      *)
-(* shows which, since only a transaction's leaves its prepare record there. *)
-(*                                                                         *)
 (* Recovery and discovery. A holder told that recovery is required, or     *)
 (* whose own transaction failed, may run recovery, which has a capability  *)
 (* ordinary writes do not: the fence refuses writes, not recovery.         *)
@@ -148,14 +142,6 @@
 (* state and the ownership record together with whether anyone holds       *)
 (* exclusion, reports whether recovery is required, and changes nothing.   *)
 (* The work of a live holder is not abandoned, so it is not reported.      *)
-(*                                                                         *)
-(* Recovery of an unlogged write (UnloggedRecovery). An unlogged write has *)
-(* no log for recovery to read, and its half-applied store is left for the *)
-(* STRANDED-VOTE guard to settle, which may roll it either way. With       *)
-(* UnloggedRecovery a told holder may recover without Txn: it makes a      *)
-(* store half applied whole, forward or back, and then ends as a           *)
-(* transaction's recovery does. Without it and without Txn nothing         *)
-(* recovers, and a fence once set stays set.                               *)
 (*                                                                         *)
 (* The upgrade body (UpSteps). An upgrader that holds its tiers takes      *)
 (* writer exclusion as a writer does, and starts only from a store that    *)
@@ -347,27 +333,43 @@
 EXTENDS Naturals, Integers, FiniteSets, Sequences, TLC
 
 CONSTANTS
+    \* @type: Set(Int);
     Procs,        \* the processes that open the root, 1..Len(RoleOf)
+    \* @type: Int;
     MaxRequests,  \* bound on exclusion requests, to keep the model finite
-    MaxDeaths,    \* bound on process deaths
+    \* @type: Int;
+    MaxTerminations,    \* bound on process terminations
+    \* @type: Int;
     MaxCrashes,   \* bound on host crashes
+    \* @type: Int;
     MaxReads,     \* bound on reads
+    \* @type: Int;
     MaxLeases,    \* bound on the operations one handle's clones have in flight
+    \* @type: Int;
     NSlots,       \* how many entries the registry has; 0 leaves it out
+    \* @type: Int;
     MaxListings,  \* bound on registry listings
+    \* @type: Int;
     MaxDiscoveries, \* bound on recovery discovery calls
+    \* @type: Int;
     MaxUpgrades,  \* bound on upgrade starts when the body is modelled (UpSteps > 0)
+    \* @type: Bool;
     Escapes,      \* whether a waiter may give up or be refused; FALSE makes a wait
                   \* that never ends a deadlock instead of a request that ends
-    Txn,          \* whether a write is a transaction over a commit log and not
-                  \* one abstract operation
-    UnloggedRecovery, \* whether a told holder recovers an unlogged write
-    MixedWrites,  \* whether each write chooses to be a transaction or not
+    \* @type: Bool;
+    PublicationsFail, \* whether a publication of the count can fail
+    \* @type: Bool;
+    CrashFences,  \* whether a host crash always leaves the fence set
+    \* @type: Int;
     UpSteps,      \* how many migration steps an upgrade's body makes; 0 leaves the
                   \* body out, and an upgrade completes in one step
+    \* @type: Bool;
     Callbacks,    \* whether the store calls back into a caller under exclusion
+    \* @type: Bool;
     Notifications, \* whether a waiter sleeps until a notification wakes it
+    \* @type: Str;
     Scenario,     \* which of the Scenarios the processes are
+    \* @type: Str;
     Control       \* the fault under test
 
 None == 0   \* a number, since TLC compares only values of one kind
@@ -381,6 +383,15 @@ NoVal == -1
 \* configuration file cannot state a sequence. The layers of a scenario start at
 \* different schemas, so that a step that confuses one layer with another changes
 \* something a property can see.
+\* @type: (a) => (Int -> a);
+One(value) == [index \in {1} |-> value]
+\* @type: (a, a) => (Int -> a);
+Two(left, right) == [index \in 1..2 |-> IF index = 1 THEN left ELSE right]
+\* @type: (a, a, a) => (Int -> a);
+Three(first, second, third) ==
+    [index \in 1..3 |-> CASE index = 1 -> first [] index = 2 -> second [] OTHER -> third]
+
+\* @type: (Int -> Str, Int -> (Int -> Int), Int -> Int, Int -> Int, Int -> Int, Int -> Int) => {roles: Int -> Str, speaks: Int -> (Int -> Int), oldest: Int -> Int, current: Int -> Int, upl: Int -> Int, upf: Int -> Int};
 ScenL(roles, speaks, o, c, upl, upf) ==
     [roles   |-> roles,
      speaks  |-> speaks,
@@ -391,66 +402,69 @@ ScenL(roles, speaks, o, c, upl, upf) ==
 
 \* One layer, whose upgrader is safe for readers when every reader schema that is
 \* admissible can read what it leaves, and unsafe when only the schema it moves to can.
+\* @type: (Int -> Str, Int -> Int, Int, Int, Int) => {roles: Int -> Str, speaks: Int -> (Int -> Int), oldest: Int -> Int, current: Int -> Int, upl: Int -> Int, upf: Int -> Int};
 Scen(roles, speaks, o, c, t) ==
-    ScenL([p \in 1..Len(roles) |->
+    ScenL([p \in 1..Cardinality(DOMAIN roles) |->
               IF roles[p] \in {"safeUpgrader", "unsafeUpgrader"} THEN "upgrader"
                                                                  ELSE roles[p]],
-          [p \in 1..Len(roles) |-> <<speaks[p]>>], <<o>>, <<c>>,
-          [p \in 1..Len(roles) |-> 1],
-          [p \in 1..Len(roles) |-> IF roles[p] = "unsafeUpgrader" THEN t ELSE o])
+          [p \in 1..Cardinality(DOMAIN roles) |-> One(speaks[p])], One(o), One(c),
+          [p \in 1..Cardinality(DOMAIN roles) |-> 1],
+          [p \in 1..Cardinality(DOMAIN roles) |-> IF roles[p] = "unsafeUpgrader" THEN t ELSE o])
 
+\* @type: () => (Str -> {roles: Int -> Str, speaks: Int -> (Int -> Int), oldest: Int -> Int, current: Int -> Int, upl: Int -> Int, upf: Int -> Int});
 Scenarios ==
-       "Plain2" :> Scen(<<"writer", "writer">>, <<1, 1>>, 1, 1, 1)
-    @@ "Plain3" :> Scen(<<"writer", "writer", "writer">>, <<1, 1, 1>>, 1, 1, 1)
-    @@ "ReaderAndWriter" :> Scen(<<"reader", "writer">>, <<1, 2>>, 1, 2, 3)
-    @@ "ReaderAndWriterTooNew" :> Scen(<<"reader", "writer">>, <<3, 3>>, 1, 2, 3)
-    @@ "SafeAndReader" :> Scen(<<"safeUpgrader", "reader">>, <<2, 1>>, 1, 2, 3)
-    @@ "SafeAndTargetReader" :> Scen(<<"safeUpgrader", "reader">>, <<2, 3>>, 1, 2, 3)
-    @@ "UnsafeAndReader" :> Scen(<<"unsafeUpgrader", "reader">>, <<2, 1>>, 1, 2, 3)
-    @@ "SafeAndWriter" :> Scen(<<"safeUpgrader", "writer">>, <<2, 2>>, 1, 2, 3)
-    @@ "SafeAndTargetWriter" :> Scen(<<"safeUpgrader", "writer">>, <<2, 3>>, 1, 2, 3)
-    @@ "UnsafeAndWriter" :> Scen(<<"unsafeUpgrader", "writer">>, <<2, 2>>, 1, 2, 3)
-    @@ "TwoSafe" :> Scen(<<"safeUpgrader", "safeUpgrader">>, <<2, 2>>, 1, 2, 3)
+      "Plain1" :> Scen(One("writer"), One(1), 1, 1, 1)
+    @@ "Plain2" :> Scen(Two("writer", "writer"), Two(1, 1), 1, 1, 1)
+    @@ "Plain3" :> Scen(Three("writer", "writer", "writer"), Three(1, 1, 1), 1, 1, 1)
+    @@ "ReaderAndWriter" :> Scen(Two("reader", "writer"), Two(1, 2), 1, 2, 3)
+    @@ "ReaderAndWriterTooNew" :> Scen(Two("reader", "writer"), Two(3, 3), 1, 2, 3)
+    @@ "SafeAndReader" :> Scen(Two("safeUpgrader", "reader"), Two(2, 1), 1, 2, 3)
+    @@ "SafeAndTargetReader" :> Scen(Two("safeUpgrader", "reader"), Two(2, 3), 1, 2, 3)
+    @@ "UnsafeAndReader" :> Scen(Two("unsafeUpgrader", "reader"), Two(2, 1), 1, 2, 3)
+    @@ "SafeAndWriter" :> Scen(Two("safeUpgrader", "writer"), Two(2, 2), 1, 2, 3)
+    @@ "SafeAndTargetWriter" :> Scen(Two("safeUpgrader", "writer"), Two(2, 3), 1, 2, 3)
+    @@ "UnsafeAndWriter" :> Scen(Two("unsafeUpgrader", "writer"), Two(2, 2), 1, 2, 3)
+    @@ "TwoSafe" :> Scen(Two("safeUpgrader", "safeUpgrader"), Two(2, 2), 1, 2, 3)
     @@ "UnsafeAndTwoReaders" :>
-          Scen(<<"unsafeUpgrader", "reader", "reader">>, <<2, 1, 1>>, 1, 2, 3)
+          Scen(Three("unsafeUpgrader", "reader", "reader"), Three(2, 1, 1), 1, 2, 3)
     @@ "SafeWriterReader" :>
-          Scen(<<"safeUpgrader", "writer", "reader">>, <<2, 2, 1>>, 1, 2, 3)
+          Scen(Three("safeUpgrader", "writer", "reader"), Three(2, 2, 1), 1, 2, 3)
     @@ "UnsafeWriterReader" :>
-          Scen(<<"unsafeUpgrader", "writer", "reader">>, <<2, 2, 1>>, 1, 2, 3)
+          Scen(Three("unsafeUpgrader", "writer", "reader"), Three(2, 2, 1), 1, 2, 3)
     @@ "SafeUnsafeWriter" :>
-          Scen(<<"safeUpgrader", "unsafeUpgrader", "writer">>, <<2, 2, 2>>, 1, 2, 3)
+          Scen(Three("safeUpgrader", "unsafeUpgrader", "writer"), Three(2, 2, 2), 1, 2, 3)
     @@ "TwoSafeWriter" :>
-          Scen(<<"safeUpgrader", "safeUpgrader", "writer">>, <<2, 2, 2>>, 1, 2, 3)
+          Scen(Three("safeUpgrader", "safeUpgrader", "writer"), Three(2, 2, 2), 1, 2, 3)
     @@ "SafeTargetWriterReader" :>
-          Scen(<<"safeUpgrader", "writer", "reader">>, <<2, 3, 1>>, 1, 2, 3)
+          Scen(Three("safeUpgrader", "writer", "reader"), Three(2, 3, 1), 1, 2, 3)
     @@ "UnsafeTargetWriterReader" :>
-          Scen(<<"unsafeUpgrader", "writer", "reader">>, <<2, 3, 1>>, 1, 2, 3)
+          Scen(Three("unsafeUpgrader", "writer", "reader"), Three(2, 3, 1), 1, 2, 3)
     @@ "SafeTwoTargetWriters" :>
-          Scen(<<"safeUpgrader", "writer", "writer">>, <<2, 3, 3>>, 1, 2, 3)
+          Scen(Three("safeUpgrader", "writer", "writer"), Three(2, 3, 3), 1, 2, 3)
     @@ "ChainSafe" :>
-          ScenL(<<"upgrader", "upgrader", "reader">>, <<<<1>>, <<2>>, <<1>>>>,
-                <<1>>, <<1>>, <<1, 1, 1>>, <<1, 1, 1>>)
+          ScenL(Three("upgrader", "upgrader", "reader"), Three(One(1), One(2), One(1)),
+                One(1), One(1), Three(1, 1, 1), Three(1, 1, 1))
     @@ "ChainFloor" :>
-          ScenL(<<"upgrader", "upgrader", "reader">>, <<<<1>>, <<2>>, <<1>>>>,
-                <<1>>, <<1>>, <<1, 1, 1>>, <<1, 2, 1>>)
+          ScenL(Three("upgrader", "upgrader", "reader"), Three(One(1), One(2), One(1)),
+                One(1), One(1), Three(1, 1, 1), Three(1, 2, 1))
     @@ "TwoLayersSafe" :>
-          ScenL(<<"upgrader", "writer", "reader">>, <<<<1, 3>>, <<2, 3>>, <<1, 1>>>>,
-                <<1, 1>>, <<1, 3>>, <<1, 1, 1>>, <<1, 1, 1>>)
+          ScenL(Three("upgrader", "writer", "reader"), Three(Two(1, 3), Two(2, 3), Two(1, 1)),
+                Two(1, 1), Two(1, 3), Three(1, 1, 1), Three(1, 1, 1))
     @@ "TwoLayersUnsafe" :>
-          ScenL(<<"upgrader", "writer", "reader">>, <<<<1, 3>>, <<2, 3>>, <<1, 1>>>>,
-                <<1, 1>>, <<1, 3>>, <<1, 1, 1>>, <<2, 1, 1>>)
+          ScenL(Three("upgrader", "writer", "reader"), Three(Two(1, 3), Two(2, 3), Two(1, 1)),
+                Two(1, 1), Two(1, 3), Three(1, 1, 1), Three(2, 1, 1))
     @@ "TwoLayerUpgradesSafe" :>
-          ScenL(<<"upgrader", "upgrader", "reader">>,
-                <<<<1, 3>>, <<2, 3>>, <<1, 1>>>>,
-                <<1, 1>>, <<1, 3>>, <<1, 2, 1>>, <<1, 1, 1>>)
+          ScenL(Three("upgrader", "upgrader", "reader"),
+                Three(Two(1, 3), Two(2, 3), Two(1, 1)),
+                Two(1, 1), Two(1, 3), Three(1, 2, 1), Three(1, 1, 1))
     @@ "TwoLayerUpgradesUnsafe" :>
-          ScenL(<<"upgrader", "upgrader", "reader">>,
-                <<<<1, 3>>, <<2, 3>>, <<1, 1>>>>,
-                <<1, 1>>, <<1, 3>>, <<1, 2, 1>>, <<1, 4, 1>>)
+          ScenL(Three("upgrader", "upgrader", "reader"),
+                Three(Two(1, 3), Two(2, 3), Two(1, 1)),
+                Two(1, 1), Two(1, 3), Three(1, 2, 1), Three(1, 4, 1))
     @@ "TwoLayerUpgradesFloor" :>
-          ScenL(<<"upgrader", "upgrader", "reader">>,
-                <<<<1, 3>>, <<2, 3>>, <<1, 1>>>>,
-                <<1, 1>>, <<1, 3>>, <<1, 2, 1>>, <<1, 3, 1>>)
+          ScenL(Three("upgrader", "upgrader", "reader"),
+                Three(Two(1, 3), Two(2, 3), Two(1, 1)),
+                Two(1, 1), Two(1, 3), Three(1, 2, 1), Three(1, 3, 1))
 
 RoleOf == Scenarios[Scenario].roles
 SpeaksOf == Scenarios[Scenario].speaks
@@ -472,18 +486,16 @@ Room(c, m) == c < m
 Tick(c) == c + 1
 
 ASSUME Scenario \in DOMAIN Scenarios
-ASSUME Procs # {} /\ Procs = 1..Len(RoleOf)
-ASSUME MaxRequests \in Nat /\ MaxDeaths \in Nat /\ MaxCrashes \in Nat
+ASSUME Procs # {} /\ Procs = DOMAIN RoleOf
+ASSUME MaxRequests \in Nat /\ MaxTerminations \in Nat /\ MaxCrashes \in Nat
 ASSUME MaxReads \in Nat /\ MaxLeases \in Nat /\ Escapes \in BOOLEAN
-ASSUME Txn \in BOOLEAN /\ UnloggedRecovery \in BOOLEAN
-ASSUME UnloggedRecovery => ~Txn
-ASSUME MixedWrites \in BOOLEAN /\ (MixedWrites => UnloggedRecovery)
-ASSUME UpSteps \in Nat /\ (UpSteps > 0 => Txn)
+ASSUME PublicationsFail \in BOOLEAN /\ CrashFences \in BOOLEAN
+ASSUME UpSteps \in Nat
 ASSUME UpSteps > 0 => Control # "upgrader-holds-exclusion"
 ASSUME NSlots \in Nat /\ MaxListings \in Nat /\ MaxDiscoveries \in Nat
 ASSUME MaxUpgrades \in Nat /\ Callbacks \in BOOLEAN /\ Notifications \in BOOLEAN
 ASSUME \A p \in Procs : RoleOf[p] \in {"reader", "writer", "upgrader"}
-ASSUME \A l \in 1..Len(Oldest) : Oldest[l] <= Current[l]
+ASSUME \A l \in DOMAIN Oldest : Oldest[l] <= Current[l]
 ASSUME Control \in {"none", "replace-without-fence", "unlock-before-clear",
                     "ignore-restart", "assembled-sample", "late-invalidation",
                     "read-untrusted-as-stored", "cache-always-kept",
@@ -501,7 +513,7 @@ ASSUME Control \in {"none", "replace-without-fence", "unlock-before-clear",
                     "reuse-without-liveness-probe",
                     "listing-infers-from-fullness",
                     "reset-during-a-transaction", "reset-while-recovery-required",
-                    "apply-before-prepare", "prepare-before-ingest",
+                    "apply-before-prepare", "double-faults", "double-fault-continues", "double-fault-transactional", "double-fault-journal", "double-fault-sweep", "prepare-before-ingest",
                     "end-before-the-swaps", "failure-after-prepare-is-rolled-back",
                     "discovery-trusts-the-ownership-record",
                     "discovery-ignores-the-fence", "discovery-ignores-the-restart",
@@ -518,7 +530,7 @@ ASSUME Control \in {"none", "replace-without-fence", "unlock-before-clear",
                     "unsafe-upgrade-raises-every-layer",
                     "upgrade-rules-apply-to-every-layer"}
 
-Layers == 1..Len(Oldest)
+Layers == DOMAIN Oldest
 
 \* The most acquisitions of exclusion: one for each request, and one for each upgrade
 \* that takes it for its body.
@@ -534,94 +546,159 @@ MaxCount == 3 * Acquisitions + 1
 MaxShared == 6 * Acquisitions
 
 VARIABLES
+    \* @type: Int -> Str;
     pc,          \* [Procs -> process states]: each process's execution state
+    \* @type: Int -> Str;
     req,         \* [Procs -> request states]: the state of its latest request
-    eligible,    \* [Procs -> BOOLEAN]: whether the admission rules admit it
+    \* @type: Int;
     lockHolder,  \* the process holding the OS lock, or None
+    \* @type: Int;
     owner,       \* the process the ownership record names, or None
+    \* @type: Bool;
     fence,       \* recovery is required until it is cleared; survives a death
+    \* @type: Bool;
     trusted,     \* the coordination state is known to have been maintained
+    \* @type: Int;
     count,       \* the published modification count
+    \* @type: Int;
     gen,         \* the generation, advanced on every acquisition of exclusion
-    a, b,        \* the two cells of a write; a # b is a store half applied
+    \* @type: Int;
+    a,
+    \* @type: Int;
+    b,           \* the two cells of a write; a # b is a store half applied
+    \* @type: Int;
     shared,      \* durable state a holder may cache
+    \* @type: Str;
     log,         \* the commit log's tail: "empty", or the latest transaction's
                  \* last record: "begun", "prepared" or "ended"
+    \* @type: Int;
     stage,       \* the version whose bodies are staged, or 0
+    \* @type: Int;
     ptgt,        \* the version the prepare record's swap set moves to, or 0
+    \* @type: Int -> Int;
     mygen,       \* [Procs -> gen or NoVal]: what each handle last advanced to
+    \* @type: Int -> Int;
     cache,       \* [Procs -> shared or NoVal]: each handle's knowledge of it
+    \* @type: Int -> Str;
     rphase,      \* [Procs -> reader phase]: where each reader is in its read
+    \* @type: Int -> Int;
     rbefore,     \* [Procs -> sample or NoVal]: a reader's first sample
+    \* @type: Int -> Int;
     rseenA,      \* [Procs -> a or NoVal]: what a reader observed of a
+    \* @type: Int -> Int;
     rseenB,      \* [Procs -> b or NoVal]: what a reader observed of b
+    \* @type: Int -> Int;
     rpart,       \* [Procs -> part or NoVal]: half an assembled sample
+    \* @type: Int -> Int;
     scache,      \* [Procs -> sample or NoVal]: each reader's cached sample
+    \* @type: Int -> Str;
     disc,        \* [Procs -> report]: what each handle's last discovery said
+    \* @type: Int -> Str;
     att,         \* [Procs -> attachment states]: where each is in attaching or
                  \* converting, which fixes the gate and tiers it holds
+    \* @type: Int -> Str;
     areq,        \* [Procs -> request states]: the state of its latest attach or
                  \* upgrade request
+    \* @type: Int -> Int;
     lease,       \* [Procs -> 0..MaxLeases]: operations its clones have in flight
+    \* @type: Int -> Int;
     cl,          \* [Slots -> Procs or None]: who holds each entry's claim lock
+    \* @type: Int -> Int;
     ll,          \* [Slots -> Procs or None]: who holds each entry's liveness lock
+    \* @type: Int -> Int;
     etok,        \* [Slots -> Procs or None]: the token written in each entry
+    \* @type: Int -> Bool;
     edr,         \* [Slots -> BOOLEAN]: whether the entry says its handle drains
+    \* @type: Bool;
     ovf,         \* some handle attached unregistered because no entry was free
+    \* @type: Int -> Str;
     rst,         \* [Procs -> registry state]: where each is in registering,
                  \* updating or unregistering its entry
+    \* @type: Int -> Set(Int);
     rscan,       \* [Procs -> SUBSET Slots]: the entries a registrant has not tried
+    \* @type: Int -> Int;
     rcur,        \* [Procs -> Slots or None]: the entry a registrant works on
+    \* @type: Int -> Str;
     lph,         \* [Procs -> listing phase]: where each one's listing thread is
+    \* @type: Int -> Int;
     lcur,        \* [Procs -> 1..NSlots+1]: the next entry its listing visits
+    \* @type: Int -> Int;
     ltok,        \* [Procs -> token or None]: the token its listing has read
+    \* @type: Int -> <<Int, Int, Str>>;
     lrep,        \* [Procs -> report]: the entry its listing last reported on
+    \* @type: Int -> Bool;
     lunk,        \* [Procs -> BOOLEAN]: its listing met an entry it could not claim
+    \* @type: Int -> Bool;
     lfree,       \* [Procs -> BOOLEAN]: its listing met an entry that was not live
+    \* @type: Int -> Str;
     lres,        \* [Procs -> listing result]: what its last listing said
+    \* @type: Int;
     lists,       \* how many listings have been started
+    \* @type: Int -> Int;
     oldest,      \* [Layers -> schema]: the oldest admissible reader schema
+    \* @type: Int -> Int;
     current,     \* [Layers -> schema]: the current schema
+    \* @type: Str;
     upState,     \* "ordinary", or an upgrade in progress, "safe" or "unsafe" for
                  \* readers; it survives its upgrader's death
+    \* @type: Int;
     ustep,       \* how many migration steps of the recorded upgrade are durable
+    \* @type: Int;
     ulayer,      \* 0, or the layer the recorded upgrade moves
+    \* @type: Int;
     utgt,        \* the schema the recorded upgrade moves that layer to
+    \* @type: Int;
     ufloor,      \* the oldest reader schema that can read what it leaves
+    \* @type: Int -> Int;
     dfloor,      \* [Layers -> schema]: the oldest reader schema that can read the
                  \* data of each layer as it is
+    \* @type: Int -> Bool;
     rtier,       \* [Procs -> BOOLEAN]: whether an upgrader holds the reader tier
                  \* exclusively, decided when it takes its first tier
-    diedIn,      \* ghost: where the latest holder died with the record present
+    \* @type: Str;
+    terminatedIn,      \* ghost: where the latest holder died with the record present
+    \* @type: Int;
     requests,
-    deaths,
+    \* @type: Int;
+    terminations,
+    \* @type: Int;
     crashes,
+    \* @type: Int;
     reads,
+    \* @type: Int;
     discoveries,
+    \* @type: Int;
     upgrades,
-    woken        \* [Procs -> Notices]: whether each process samples what it waits
+    \* @type: Int -> Str;
+    woken,       \* [Procs -> Notices]: whether each process samples what it waits
                  \* for, sleeps registered for a notification, or has lost it
+    \* @type: Bool;
+    healthyMarker \* durable store-wide double-fault record; FALSE means absent
 
-vars == <<pc, req, eligible, lockHolder, owner, fence, trusted, count, gen,
+vars == <<pc, req, lockHolder, owner, fence, trusted, count, gen,
           a, b, shared, log, stage, ptgt, mygen, cache, rphase, rbefore, rseenA,
           rseenB, rpart, scache, disc, att, areq, lease, cl, ll, etok, edr, ovf,
           rst, rscan, rcur, lph, lcur, ltok, lrep, lunk, lfree, lres, lists,
           oldest, current, upState, ustep, ulayer, utgt, ufloor, dfloor, rtier,
-          diedIn, requests, deaths, crashes, reads,
-          discoveries, upgrades, woken>>
+          terminatedIn, requests, terminations, crashes, reads,
+          discoveries, upgrades, woken, healthyMarker>>
+
+healthy == healthyMarker
 
 coord  == <<lockHolder, owner, fence, trusted, count, gen>>
 store  == <<a, b, shared, log, stage, ptgt>>
+\* @type: () => <<Int -> Int, Int -> Int>>;
 handle == <<mygen, cache>>
 reader == <<rphase, rbefore, rseenA, rseenB, rpart, scache, disc>>
 \* The bounded steps' counters, and each process's notice of a change, which only the
 \* notification's own steps change, so that every step that names counts leaves it alone.
-counts == <<requests, deaths, crashes, reads, discoveries, upgrades, woken>>
+counts == <<requests, terminations, crashes, reads, discoveries, upgrades, woken>>
 \* What the store records about schemas and the upgrade in progress.
 recorded == <<oldest, current, dfloor, upState, ulayer, utgt, ufloor, ustep>>
 schema == <<recorded, rtier>>
 \* The registry: the entries' locks and data, each handle's place in keeping its
 \* entry, and each listing's.
+\* @type: () => <<Int -> Int, Int -> Int>>;
 rlock  == <<cl, ll>>
 rdata  == <<etok, edr>>
 rown   == <<rst, rscan, rcur>>
@@ -630,7 +707,7 @@ reg    == <<rlock, rdata, ovf, rown, rlist>>
 adm    == <<att, areq, lease, reg, schema>>
 \* Everything but the process state, the attachment state, its request, the
 \* leases, the registry and the schema state.
-bystanders == <<req, eligible, coord, store, handle, reader, diedIn, counts>>
+bystanders == <<req, coord, store, handle, reader, terminatedIn, counts>>
 rest   == <<lease, reg, bystanders>>
 \* Everything but the registry.
 core   == <<pc, att, areq, lease, schema, bystanders>>
@@ -645,7 +722,7 @@ core   == <<pc, att, areq, lease, schema, bystanders>>
 \* before the first effect; "writing" between the effects; "wrote" after the last;
 \* "observed" once a callback has returned, under Callbacks;
 \* "closing" while the closing raise is prepared and not yet published; and
-\* "closed" once the operation is over. Under Txn an operation goes from "open"
+\* "closed" once the operation is over. An operation goes from "open"
 \* through "begun" (the begin record is in the log), "ingested" (the bodies are
 \* staged), "prepared" (the prepare record is in the log: the commit point),
 \* "writing" (between the swaps), "applied" (every swap has
@@ -654,9 +731,8 @@ core   == <<pc, att, areq, lease, schema, bystanders>>
 \* unresolved, and may only release it or run recovery. A recoverer is in
 \* "recSwap1" and "recSwap2" while it makes the swaps a prepared transaction
 \* names, "recEnd" while it appends that transaction's end record or sweeps one
-\* that was begun, "recReset" while it resets the log of one that was, "recSweep"
-\* while it sweeps the staging, "recWhole" while it makes an unlogged write's
-\* half-applied store whole, "recCount" while it publishes the even count
+\* that was begun, "recReset" while completion attempts to reset the log, "recSweep"
+\* while it sweeps the staging, "recCount" while it publishes the even count
 \* together with the trusted state, and "recClear" while it clears the fence.
 \* Under UpSteps an upgrader holds exclusion for its body and goes through
 \* "locked", "held", "opening" and "open" as a writer does; "upBody" is it, or a
@@ -673,13 +749,12 @@ LiveStates == {"attaching", "converting", "convertingX", "idle", "waiting",
                "prepared", "writing", "applied", "ended", "wrote", "observed",
                "closing", "closed", "told", "releasing", "unlocked", "detached",
                "detaching", "recSwap1", "recSwap2", "recEnd", "recReset",
-               "recSweep", "recCount", "recClear", "upBody", "recUp",
-               "recWhole"}
+               "recSweep", "recCount", "recClear", "upBody", "recUp"}
 \* Where a process is inside an operation of its own: a write from its request
 \* to its release. A read is inside one while rphase is not "none".
 InOperationStates == LiveStates \ {"attaching", "converting", "convertingX",
                                    "idle", "detached", "detaching"}
-States == {"new", "exited", "dead"} \cup LiveStates
+States == {"new", "exited", "terminated", "halted"} \cup LiveStates
 OpenStates == {"open", "begun", "ingested", "prepared", "writing",
                "applied", "ended", "wrote", "observed", "closing", "upBody"}
 \* Where a holder is inside a transaction, between its begin record and the
@@ -687,14 +762,14 @@ OpenStates == {"open", "begun", "ingested", "prepared", "writing",
 TxnStates == {"begun", "ingested", "prepared", "writing", "applied",
               "ended"}
 \* Where a holder is running recovery, which holds exclusion and the record.
-RecStates == {"recWhole", "recSwap1", "recSwap2", "recEnd", "recReset", "recSweep",
+RecStates == {"recSwap1", "recSwap2", "recEnd", "recReset", "recSweep",
               "recCount", "recClear", "recUp"}
 DiscReports == {"none", "required", "notRequired"}
 OwnsRecord == OpenStates \cup {"held", "opening", "closed", "told", "convertingX"}
                          \cup RecStates
 HoldsLock == OwnsRecord \cup {"locked", "releasing"}
-Outcomes == {"served", "withdrawn", "dead", "refused"}
-DiedKinds == {"none", "crash", "unlocked"} \cup OwnsRecord
+Outcomes == {"served", "withdrawn", "terminated", "refused"}
+TerminatedKinds == {"none", "crash", "unlocked"} \cup OwnsRecord
 ReaderPhases == {"none", "before2", "obsA", "obsB", "after1", "after2"}
 \* A process "sample"s what it waits for before it waits, and again once woken; "asleep" is
 \* registered for a notification; "lost" was, and its notification will never come.
@@ -728,10 +803,11 @@ RegistryOn == NSlots > 0
 RegStates == {"out", "scan", "claimed", "locked", "written", "in", "upd", "uc",
               "ucl", "unreg"}
 ListPhases == {"none", "next", "held", "read"}
-ListStatuses == {"free", "dead", "live", "unknown"}
+ListStatuses == {"free", "terminated", "live", "unknown"}
 NoRep == <<0, 0, "none">>
 HoldsAttachment == {"registering", "attached", "unregistering", "draining"}
 
+\* @type: (Int -> a, Int, a) => (Int -> a);
 Set(f, k, v) == [f EXCEPT ![k] = v]
 Odd(n) == n % 2 = 1
 Even(n) == n % 2 = 0
@@ -812,8 +888,8 @@ Admissible(p) ==
 \* A store with its write half applied.
 Partial == a # b
 
-\* A commit log whose latest transaction is neither ended nor rolled back.
-UnresolvedLog == log \in {"begun", "prepared"}
+\* A prepare still requires its swaps; a begin requires the sweep of its staging.
+UnresolvedLog == log = "prepared" \/ (log = "begun" /\ stage # 0)
 
 \* An upgrade whose intent is recorded and not yet cleared, whether or not its
 \* upgrader lives.
@@ -839,7 +915,7 @@ UnresolvedWork == Partial \/ UnresolvedLog \/ stage # 0 \/ IntentStands
 
 \* A store with nothing left for recovery to finish: the namespace whole, the log
 \* resolved, no staging and no upgrade intent standing.
-Settled == a = b /\ log \in {"empty", "ended"} /\ stage = 0 /\ ~IntentStands
+Settled == a = b /\ log # "prepared" /\ stage = 0 /\ ~IntentStands
 
 \* What a sampler finds when it reads the published count. State that cannot be
 \* vouched for reads as odd, whatever is stored.
@@ -857,23 +933,20 @@ Undisturbed(x, y) == x = y /\ Even(x)
 
 -----------------------------------------------------------------------------
 \* Audience: internal.
-TypeOK ==
+TypeOKCore ==
     /\ pc \in [Procs -> States]
-    /\ req \in [Procs -> {"none", "pending"} \cup Outcomes]
-    /\ eligible \in [Procs -> BOOLEAN]
+    /\ req \in [Procs -> {"none", "pending"} \cup (Outcomes \ {"refused"})]
     /\ lockHolder \in Procs \cup {None}
     /\ owner \in Procs \cup {None}
     /\ fence \in BOOLEAN
     /\ trusted \in BOOLEAN
     /\ count \in 0..MaxCount
-    /\ gen \in 0..Acquisitions
     /\ a \in 0..MaxRequests
     /\ b \in 0..MaxRequests
     /\ shared \in 0..MaxShared
     /\ log \in {"empty", "begun", "prepared", "ended"}
     /\ stage \in 0..MaxRequests
     /\ ptgt \in 0..MaxRequests
-    /\ mygen \in [Procs -> NoVal..Acquisitions]
     /\ cache \in [Procs -> NoVal..MaxShared]
     /\ rphase \in [Procs -> ReaderPhases]
     /\ rbefore \in [Procs -> NoVal..MaxCount]
@@ -905,24 +978,30 @@ TypeOK ==
     /\ current \in [Layers -> Nat]
     /\ upState \in {"ordinary", "safe", "unsafe"}
     /\ ustep \in 0..UpSteps
-    /\ ulayer \in 0..Len(Oldest)
+    /\ ulayer \in 0..Cardinality(DOMAIN Oldest)
     /\ utgt \in Nat
     /\ ufloor \in Nat
     /\ dfloor \in [Layers -> Nat]
     /\ rtier \in [Procs -> BOOLEAN]
-    /\ diedIn \in DiedKinds
+    /\ terminatedIn \in TerminatedKinds
     /\ requests \in 0..MaxRequests
-    /\ deaths \in 0..MaxDeaths
+    /\ terminations \in 0..MaxTerminations
     /\ crashes \in 0..MaxCrashes
     /\ reads \in 0..MaxReads
     /\ discoveries \in 0..MaxDiscoveries
     /\ upgrades \in 0..MaxUpgrades
     /\ woken \in [Procs -> Notices]
+    /\ healthyMarker \in BOOLEAN
+
+\* Audience: internal.
+TypeOK ==
+    /\ TypeOKCore
+    /\ gen \in 0..Acquisitions
+    /\ mygen \in [Procs -> NoVal..Acquisitions]
 
 Init ==
     /\ pc = [p \in Procs |-> "new"]
     /\ req = [p \in Procs |-> "none"]
-    /\ eligible = [p \in Procs |-> TRUE]
     /\ lockHolder = None
     /\ owner = None
     /\ fence = FALSE
@@ -972,14 +1051,15 @@ Init ==
     /\ ufloor = 0
     /\ dfloor = [l \in Layers |-> Oldest[l]]
     /\ rtier = [p \in Procs |-> FALSE]
-    /\ diedIn = "none"
+    /\ terminatedIn = "none"
     /\ requests = 0
-    /\ deaths = 0
+    /\ terminations = 0
     /\ crashes = 0
     /\ reads = 0
     /\ discoveries = 0
     /\ upgrades = 0
     /\ woken = [p \in Procs |-> "sample"]
+    /\ healthyMarker = TRUE
 
 \* What a process forgets when it ends: its handle's memory and any read.
 Forget(p) ==

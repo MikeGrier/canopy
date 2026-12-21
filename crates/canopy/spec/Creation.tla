@@ -17,19 +17,25 @@
 (* exclusive publish-if-absent that leaves the complete file or none, and  *)
 (* whoever publishes it owns the creation.                                 *)
 (*                                                                         *)
-(* A creator reads the root and decides. A marker means the root is a      *)
-(* store and it stops. Something under the root that creation does not     *)
-(* make means the root is not one to create in, and it stops. A            *)
-(* reservation means a creation was begun: it stops if the reservation     *)
-(* names another implementation or other inputs, and otherwise resumes it. *)
-(* With no reservation it creates. Either way it then takes its own        *)
-(* implementation's creation exclusion and reads the root again under it.  *)
-(* A creator publishes the reservation; a resumer finds the marker still   *)
-(* absent and the reservation unchanged; and each finds the root still     *)
-(* unoccupied. It then makes the reservation durable and only then makes   *)
-(* the artifacts, in order, making each durable before it makes the next.  *)
-(* The last artifact is the marker. It releases the exclusion when the     *)
-(* marker is durable.                                                      *)
+(* A creator reads the root and decides. A marker under a reservation that *)
+(* names its implementation and records its inputs is the store it asked   *)
+(* for: it makes the marker durable, as an opener does, and ends with the  *)
+(* store existing. Any other marker means the root is another store, and   *)
+(* it stops. Something under the root that creation does not make means    *)
+(* the root is not one to create in, and it stops. A reservation means a   *)
+(* creation was begun: it stops if the reservation names another           *)
+(* implementation or other inputs, and otherwise resumes it. With no       *)
+(* reservation it creates. Either way it then takes its own                *)
+(* implementation's creation exclusion, reads the root again under it, and *)
+(* decides again in the same order. A marker ends it as at its first look, *)
+(* and something creation does not make stops it. A creator that finds no  *)
+(* reservation publishes one, and one that finds a reservation published   *)
+(* since it looked resumes it as its own if it names the creator's         *)
+(* implementation and inputs, and otherwise stops. A resumer stops unless  *)
+(* the reservation is the one it read. It then makes the reservation       *)
+(* durable and only then makes the artifacts, in order, making each        *)
+(* durable before it makes the next. The last artifact is the marker. It   *)
+(* releases the exclusion when the marker is durable.                      *)
 (*                                                                         *)
 (* Whether a file is durable is its own state, apart from whether it       *)
 (* exists. A process's death changes no file and releases its exclusion.   *)
@@ -39,11 +45,13 @@
 (* directory entry durable.                                                *)
 (*                                                                         *)
 (* An opener takes its implementation's creation exclusion, which a        *)
-(* creator holds until its marker is in place, reads the root, and opens   *)
-(* it if there is a marker and the reservation names the opener's          *)
-(* implementation. It makes the marker durable before it relies on it,     *)
-(* since the creator may have died between publishing the marker and       *)
-(* making it durable.                                                      *)
+(* creator holds until its marker is in place, and reads the root. With no *)
+(* reservation the root is not a store, and a reservation that names       *)
+(* another implementation refuses the opener. With its own                 *)
+(* implementation's it opens the root if there is a marker, and otherwise  *)
+(* the root is not yet a store. It makes the marker durable before it      *)
+(* relies on it, since the creator may have died between publishing the    *)
+(* marker and making it durable.                                           *)
 (*                                                                         *)
 (* Steps are sequentially consistent, and reading the root is one step.    *)
 (*                                                                         *)
@@ -73,6 +81,9 @@
 (*                                   a creator does not refuse a root that *)
 (*                                   holds something creation does not     *)
 (*                                   make.                                 *)
+(*   "stop-at-the-store"             a creator that finds the marker       *)
+(*                                   stops, whatever the reservation       *)
+(*                                   records.                              *)
 (*                                                                         *)
 (* The Witness_ properties are false on purpose: a run that checks one     *)
 (* must report it violated, which shows the state or step it names is      *)
@@ -84,7 +95,7 @@ EXTENDS Naturals, FiniteSets, Sequences, TLC
 CONSTANTS
     Procs,       \* the processes that create or open the root, 1..Len(RoleOf)
     NArt,        \* how many artifacts creation makes; the last is the marker
-    MaxDeaths,   \* bound on process deaths
+    MaxTerminations,   \* bound on process terminations
     MaxCrashes,  \* bound on host crashes
     Intrusion,   \* whether something creation does not make may appear under
                  \* the root while a creation is under way
@@ -127,7 +138,7 @@ Marker == NArt
 
 ASSUME Scenario \in DOMAIN Scenarios
 ASSUME Procs # {} /\ Procs = 1..Len(RoleOf)
-ASSUME NArt \in Nat /\ NArt >= 1 /\ MaxDeaths \in Nat /\ MaxCrashes \in Nat
+ASSUME NArt \in Nat /\ NArt >= 1 /\ MaxTerminations \in Nat /\ MaxCrashes \in Nat
 ASSUME Intrusion \in BOOLEAN
 ASSUME \A p \in Procs : RoleOf[p] \in {"creator", "opener"}
 ASSUME \A p \in Procs : ImplOf[p] \in Impls /\ InOf[p] \in Inputs
@@ -136,7 +147,7 @@ ASSUME Control \in {"none", "reservation-in-two-writes", "reservation-not-synced
                     "publish-without-exclusion", "resume-without-exclusion",
                     "resume-without-reread", "resume-ignores-inputs",
                     "open-ignores-implementation", "open-trusts-a-live-marker",
-                    "creation-ignores-foreign-content"}
+                    "creation-ignores-foreign-content", "stop-at-the-store"}
 
 VARIABLES
     pc,         \* [Procs -> process states]
@@ -152,18 +163,18 @@ VARIABLES
     path,       \* [Procs -> "none", "fresh" or "resume"]: what a creator decided
     ak,         \* [Procs -> Arts or None]: the artifact a creator is making
     sawPartial, \* ghost: some process read a reservation that was not complete
-    relied,     \* ghost: some open succeeded
+    relied,     \* ghost: some open succeeded, or a creator found its store
     everPub,    \* ghost: a reservation has been published
-    deaths,
+    terminations,
     crashes
 
 vars == <<pc, out, cx, res, rdur, aliv, ainp, adur, foreign, seen, path, ak,
-          sawPartial, relied, everPub, deaths, crashes>>
+          sawPartial, relied, everPub, terminations, crashes>>
 
 root   == <<res, rdur, aliv, ainp, adur, foreign>>
 mine   == <<seen, path, ak>>
 ghost  == <<sawPartial, relied, everPub>>
-counts == <<deaths, crashes>>
+counts == <<terminations, crashes>>
 
 \* Process states. "new" has not started; a creator is "wantX" once it has
 \* decided and waits for its creation exclusion, "holdsX" while it holds the
@@ -174,10 +185,10 @@ counts == <<deaths, crashes>>
 CreatingStates == {"syncRes", "writeArt", "syncArt"}
 HoldingStates == {"holdsX", "partialPub"} \cup CreatingStates
 LiveStates == {"wantX"} \cup HoldingStates
-States == {"new", "done", "dead"} \cup LiveStates
-Outcomes == {"none", "created", "resumed", "exists", "occupied", "otherImpl",
-             "differentInputs", "lostRace", "changed", "partial", "opened",
-             "notAStore", "mismatch"}
+States == {"new", "done", "terminated"} \cup LiveStates
+Outcomes == {"none", "created", "resumed", "exists", "existing", "occupied",
+             "otherImpl", "differentInputs", "lostRace", "changed", "partial",
+             "opened", "notAStore", "mismatch"}
 
 NoRes == [st |-> "none", impl |-> 0, inp |-> 0, nonce |-> 0]
 Half == [st |-> "partial", impl |-> 0, inp |-> 0, nonce |-> 0]
@@ -190,6 +201,10 @@ MarkerLive == aliv[Marker]
 \* Whether a creator finds the root free of anything creation does not make.
 Unoccupied == ~foreign \/ Control = "creation-ignores-foreign-content"
 ReleaseX(p) == [i \in Impls |-> IF cx[i] = p THEN None ELSE cx[i]]
+\* The reservation records this creator's implementation and inputs.
+Identical(p) == res.st = "whole" /\ res.impl = ImplOf[p] /\ res.inp = InOf[p]
+\* Whether a creator that finds the marker has found the store it asked for.
+FindsItsStore(p) == Identical(p) /\ Control # "stop-at-the-store"
 
 -----------------------------------------------------------------------------
 \* Audience: internal.
@@ -209,7 +224,7 @@ TypeOK ==
     /\ sawPartial \in BOOLEAN
     /\ relied \in BOOLEAN
     /\ everPub \in BOOLEAN
-    /\ deaths \in 0..MaxDeaths
+    /\ terminations \in 0..MaxTerminations
     /\ crashes \in 0..MaxCrashes
 
 Init ==
@@ -228,7 +243,7 @@ Init ==
     /\ sawPartial = FALSE
     /\ relied = FALSE
     /\ everPub = FALSE
-    /\ deaths = 0
+    /\ terminations = 0
     /\ crashes = 0
 
 -----------------------------------------------------------------------------
@@ -239,28 +254,38 @@ EndAs(p, why) ==
     /\ pc' = Set(pc, p, "done")
     /\ out' = Set(out, p, why)
 
+\* A creator that finds the store it asked for makes the marker durable, as an
+\* opener does, and ends with the store existing.
+FindStore(p) ==
+    /\ EndAs(p, "existing")
+    /\ adur' = Set(adur, Marker, TRUE)
+    /\ relied' = TRUE
+
 \* A creator reads the root, which is one step, and decides.
 Look(p) ==
     /\ pc[p] = "new" /\ RoleOf[p] = "creator"
     /\ \/ /\ res.st = "partial"
           /\ EndAs(p, "partial")
           /\ sawPartial' = TRUE
-          /\ UNCHANGED <<seen, path>>
-       \/ /\ res.st # "partial" /\ MarkerLive
-          /\ EndAs(p, "exists")
+          /\ UNCHANGED <<seen, path, adur, relied>>
+       \/ /\ res.st # "partial" /\ MarkerLive /\ FindsItsStore(p)
+          /\ FindStore(p)
           /\ UNCHANGED <<sawPartial, seen, path>>
+       \/ /\ res.st # "partial" /\ MarkerLive /\ ~FindsItsStore(p)
+          /\ EndAs(p, "exists")
+          /\ UNCHANGED <<sawPartial, seen, path, adur, relied>>
        \/ /\ res.st # "partial" /\ ~MarkerLive /\ ~Unoccupied
           /\ EndAs(p, "occupied")
-          /\ UNCHANGED <<sawPartial, seen, path>>
+          /\ UNCHANGED <<sawPartial, seen, path, adur, relied>>
        \/ /\ res.st = "whole" /\ ~MarkerLive /\ Unoccupied
           /\ res.impl # ImplOf[p]
           /\ EndAs(p, "otherImpl")
-          /\ UNCHANGED <<sawPartial, seen, path>>
+          /\ UNCHANGED <<sawPartial, seen, path, adur, relied>>
        \/ /\ res.st = "whole" /\ ~MarkerLive /\ Unoccupied
           /\ res.impl = ImplOf[p]
           /\ res.inp # InOf[p] /\ Control # "resume-ignores-inputs"
           /\ EndAs(p, "differentInputs")
-          /\ UNCHANGED <<sawPartial, seen, path>>
+          /\ UNCHANGED <<sawPartial, seen, path, adur, relied>>
        \/ /\ res.st = "whole" /\ ~MarkerLive /\ Unoccupied
           /\ res.impl = ImplOf[p]
           /\ (res.inp = InOf[p] \/ Control = "resume-ignores-inputs")
@@ -268,13 +293,13 @@ Look(p) ==
                                  THEN "holdsX" ELSE "wantX")
           /\ seen' = Set(seen, p, res)
           /\ path' = Set(path, p, "resume")
-          /\ UNCHANGED <<out, sawPartial>>
+          /\ UNCHANGED <<out, sawPartial, adur, relied>>
        \/ /\ res.st = "none" /\ ~MarkerLive /\ Unoccupied
           /\ pc' = Set(pc, p, IF Control = "publish-without-exclusion"
                                  THEN "holdsX" ELSE "wantX")
           /\ path' = Set(path, p, "fresh")
-          /\ UNCHANGED <<out, sawPartial, seen>>
-    /\ UNCHANGED <<cx, root, ak, relied, everPub, counts>>
+          /\ UNCHANGED <<out, sawPartial, seen, adur, relied>>
+    /\ UNCHANGED <<cx, res, rdur, aliv, ainp, foreign, ak, everPub, counts>>
 
 \* The creation exclusion of the creator's own implementation, taken whenever
 \* it is free, so every service order is checked.
@@ -289,7 +314,7 @@ Lock(p) ==
 CanPublish == res.st = "none" \/ Control = "publish-replaces"
 
 Publish(p) ==
-    /\ pc[p] = "holdsX" /\ path[p] = "fresh" /\ CanPublish /\ Unoccupied
+    /\ pc[p] = "holdsX" /\ path[p] = "fresh" /\ CanPublish /\ Unoccupied /\ ~MarkerLive
     /\ IF Control = "reservation-in-two-writes"
           THEN /\ res' = Half
                /\ pc' = Set(pc, p, "partialPub")
@@ -307,40 +332,81 @@ SecondWrite(p) ==
     /\ pc' = Set(pc, p, "syncRes")
     /\ UNCHANGED <<cx, out, rdur, aliv, ainp, adur, foreign, mine, ghost, counts>>
 
-\* A reservation was there: the creator stops.
+\* A reservation was published since the creator looked. One that names
+\* another implementation or other inputs is not this creator's to use, and it
+\* stops; one that is not complete stops it too.
 LoseRace(p) ==
-    /\ pc[p] = "holdsX" /\ path[p] = "fresh" /\ ~CanPublish
-    /\ EndAs(p, "lostRace")
+    /\ pc[p] = "holdsX" /\ path[p] = "fresh" /\ ~CanPublish /\ Unoccupied
+    /\ ~MarkerLive
+    /\ \/ /\ res.st = "partial"
+          /\ EndAs(p, "partial")
+          /\ sawPartial' = TRUE
+       \/ /\ res.st = "whole"
+          /\ \/ res.impl # ImplOf[p]
+             \/ res.inp # InOf[p] /\ Control # "resume-ignores-inputs"
+          /\ EndAs(p, "lostRace")
+          /\ UNCHANGED sawPartial
     /\ cx' = ReleaseX(p)
-    /\ UNCHANGED <<root, mine, ghost, counts>>
+    /\ UNCHANGED <<root, mine, relied, everPub, counts>>
+
+\* One that names this creator's implementation and inputs was published by a
+\* creator of its implementation that has died, since a live one would still
+\* hold the exclusion: this creator resumes that creation.
+TakeOver(p) ==
+    /\ pc[p] = "holdsX" /\ path[p] = "fresh" /\ ~CanPublish /\ Unoccupied
+    /\ ~MarkerLive /\ res.st = "whole" /\ res.impl = ImplOf[p]
+    /\ (res.inp = InOf[p] \/ Control = "resume-ignores-inputs")
+    /\ pc' = Set(pc, p, "syncRes")
+    /\ path' = Set(path, p, "resume")
+    /\ seen' = Set(seen, p, res)
+    /\ UNCHANGED <<cx, out, root, ak, ghost, counts>>
+
+\* The marker was put in place while the creator waited: the root is a store,
+\* the one it asked for when the reservation records its implementation and
+\* inputs.
+CreatedUnderExclusion(p) ==
+    /\ pc[p] = "holdsX" /\ path[p] = "fresh" /\ MarkerLive
+    /\ \/ FindsItsStore(p) /\ FindStore(p)
+       \/ /\ ~FindsItsStore(p)
+          /\ EndAs(p, "exists")
+          /\ UNCHANGED <<adur, relied>>
+    /\ cx' = ReleaseX(p)
+    /\ UNCHANGED <<res, rdur, aliv, ainp, foreign, mine, sawPartial, everPub,
+                   counts>>
 
 \* The root was occupied when the creator read it again under the exclusion.
 OccupiedUnderExclusion(p) ==
-    /\ pc[p] = "holdsX" /\ path[p] = "fresh" /\ CanPublish /\ ~Unoccupied
+    /\ pc[p] = "holdsX" /\ path[p] = "fresh" /\ ~MarkerLive /\ ~Unoccupied
     /\ EndAs(p, "occupied")
     /\ cx' = ReleaseX(p)
     /\ UNCHANGED <<root, mine, ghost, counts>>
 
 \* A resumer reads the root again under the exclusion. The creation it read is
-\* gone if the marker is in place, is not the one it read if the reservation
-\* changed, and cannot be resumed if the root holds something else.
+\* finished if the marker is in place, cannot be resumed if the root holds
+\* something else, and is not the one it read if the reservation changed.
 Reconfirm(p) ==
     /\ pc[p] = "holdsX" /\ path[p] = "resume"
     /\ \/ /\ MarkerLive /\ Control # "resume-without-reread"
-          /\ EndAs(p, "exists")
+          /\ \/ FindsItsStore(p) /\ FindStore(p)
+             \/ /\ ~FindsItsStore(p)
+                /\ EndAs(p, "exists")
+                /\ UNCHANGED <<adur, relied>>
           /\ cx' = ReleaseX(p)
-       \/ /\ ~MarkerLive /\ res # seen[p] /\ Control # "resume-without-reread"
-          /\ EndAs(p, "changed")
-          /\ cx' = ReleaseX(p)
-       \/ /\ ~MarkerLive /\ res = seen[p] /\ ~Unoccupied
-          /\ Control # "resume-without-reread"
+       \/ /\ ~MarkerLive /\ ~Unoccupied /\ Control # "resume-without-reread"
           /\ EndAs(p, "occupied")
           /\ cx' = ReleaseX(p)
+          /\ UNCHANGED <<adur, relied>>
+       \/ /\ ~MarkerLive /\ Unoccupied /\ res # seen[p]
+          /\ Control # "resume-without-reread"
+          /\ EndAs(p, "changed")
+          /\ cx' = ReleaseX(p)
+          /\ UNCHANGED <<adur, relied>>
        \/ /\ (Control = "resume-without-reread"
                \/ (~MarkerLive /\ res = seen[p] /\ Unoccupied))
           /\ pc' = Set(pc, p, "syncRes")
-          /\ UNCHANGED <<out, cx>>
-    /\ UNCHANGED <<root, mine, ghost, counts>>
+          /\ UNCHANGED <<out, cx, adur, relied>>
+    /\ UNCHANGED <<res, rdur, aliv, ainp, foreign, mine, sawPartial, everPub,
+                   counts>>
 
 \* The reservation, and with it its directory entry, is made durable before
 \* any other artifact exists.
@@ -382,22 +448,27 @@ SyncArt(p) ==
 (* An opener.                                                              *)
 
 \* An opener reads the root while no creator of its implementation holds the
-\* exclusion, and opens it if there is a marker and the reservation names its
-\* implementation.
+\* exclusion. It looks at the reservation first: with none the root is not a
+\* store, and one that names another implementation refuses the opener. With
+\* its own implementation's, it opens the root if there is a marker.
 OpenLook(p) ==
     /\ pc[p] = "new" /\ RoleOf[p] = "opener" /\ cx[ImplOf[p]] = None
     /\ \/ /\ res.st = "partial"
           /\ EndAs(p, "partial")
           /\ sawPartial' = TRUE
           /\ UNCHANGED <<relied, adur>>
-       \/ /\ res.st # "partial" /\ ~MarkerLive
+       \/ /\ res.st = "none"
           /\ EndAs(p, "notAStore")
           /\ UNCHANGED <<sawPartial, relied, adur>>
-       \/ /\ res.st # "partial" /\ MarkerLive
+       \/ /\ res.st = "whole"
           /\ res.impl # ImplOf[p] /\ Control # "open-ignores-implementation"
           /\ EndAs(p, "mismatch")
           /\ UNCHANGED <<sawPartial, relied, adur>>
-       \/ /\ res.st # "partial" /\ MarkerLive
+       \/ /\ res.st = "whole" /\ ~MarkerLive
+          /\ (res.impl = ImplOf[p] \/ Control = "open-ignores-implementation")
+          /\ EndAs(p, "notAStore")
+          /\ UNCHANGED <<sawPartial, relied, adur>>
+       \/ /\ res.st = "whole" /\ MarkerLive
           /\ (res.impl = ImplOf[p] \/ Control = "open-ignores-implementation")
           /\ EndAs(p, "opened")
           /\ relied' = TRUE
@@ -411,12 +482,12 @@ OpenLook(p) ==
 
 \* EXTERNAL: one process dies at any step. The OS releases its exclusion;
 \* nothing it left in the root changes.
-Die(p) ==
-    /\ deaths < MaxDeaths
+Terminate(p) ==
+    /\ terminations < MaxTerminations
     /\ pc[p] \in LiveStates
-    /\ pc' = Set(pc, p, "dead")
+    /\ pc' = Set(pc, p, "terminated")
     /\ cx' = ReleaseX(p)
-    /\ deaths' = deaths + 1
+    /\ terminations' = terminations + 1
     /\ seen' = Set(seen, p, NoRes)
     /\ path' = Set(path, p, "none")
     /\ ak' = Set(ak, p, 0)
@@ -427,7 +498,7 @@ Die(p) ==
 \* survives or is lost, each on its own, and what survives is durable.
 Crash ==
     /\ crashes < MaxCrashes
-    /\ pc' = [p \in Procs |-> IF pc[p] \in LiveStates THEN "dead" ELSE pc[p]]
+    /\ pc' = [p \in Procs |-> IF pc[p] \in LiveStates THEN "terminated" ELSE pc[p]]
     /\ cx' = [i \in Impls |-> None]
     /\ res' \in IF rdur \/ res.st = "none" THEN {res} ELSE {res, NoRes}
     /\ rdur' = (res'.st # "none")
@@ -439,7 +510,7 @@ Crash ==
     /\ path' = [p \in Procs |-> "none"]
     /\ ak' = [p \in Procs |-> 0]
     /\ crashes' = crashes + 1
-    /\ UNCHANGED <<out, foreign, ghost, deaths>>
+    /\ UNCHANGED <<out, foreign, ghost, terminations>>
 
 \* EXTERNAL: something creation does not make appears under the root, and
 \* stays.
@@ -451,14 +522,15 @@ Intrude ==
 \* Every process has ended. It is the only step then, so a state in which a
 \* process is stuck waiting is the only kind of deadlock.
 Terminal ==
-    /\ \A p \in Procs : pc[p] \in {"done", "dead"}
+    /\ \A p \in Procs : pc[p] \in {"done", "terminated"}
     /\ UNCHANGED vars
 
 Next ==
     \/ \E p \in Procs :
           \/ Look(p) \/ Lock(p) \/ Publish(p) \/ SecondWrite(p) \/ LoseRace(p)
+          \/ TakeOver(p) \/ CreatedUnderExclusion(p)
           \/ Reconfirm(p) \/ OccupiedUnderExclusion(p) \/ SyncRes(p)
-          \/ WriteArt(p) \/ SyncArt(p) \/ OpenLook(p) \/ Die(p)
+          \/ WriteArt(p) \/ SyncArt(p) \/ OpenLook(p) \/ Terminate(p)
     \/ Crash
     \/ Intrude
     \/ Terminal
@@ -557,6 +629,23 @@ AnOpenSucceedsOnlyThroughTheRecordedImplementation ==
           (out[p] # "opened" /\ out'[p] = "opened")
              => (MarkerLive /\ res.impl = ImplOf[p])]_vars
 
+\* Audience: client. A create of a store that already exists with its implementation and inputs
+\* succeeds with that store. Shows through: the outcome of a create that finds the store made.
+\* A creator stops at a finished store only when the reservation records another
+\* implementation or other inputs.
+ACreatorFindsItsOwnStore ==
+    [][\A p \in Procs :
+          (out[p] # "exists" /\ out'[p] = "exists") => ~Identical(p)]_vars
+
+\* Audience: client. A create reports an existing store only where the store it asked for is.
+\* Shows through: the outcome of a create that finds the store made.
+\* A creator ends with the store existing only at a marker whose reservation
+\* records its implementation and inputs.
+AStoreIsFoundOnlyWhereItIs ==
+    [][\A p \in Procs :
+          (out[p] # "existing" /\ out'[p] = "existing")
+             => (MarkerLive /\ Identical(p))]_vars
+
 \* Audience: client. A create or open that is refused changes nothing in the root. Shows through:
 \* the outcome of create and of open.
 \* An attempt that ends without creating or opening changes nothing in the
@@ -564,14 +653,14 @@ AnOpenSucceedsOnlyThroughTheRecordedImplementation ==
 ARefusalChangesNothing ==
     [][\A p \in Procs :
           (pc[p] # "done" /\ pc'[p] = "done"
-           /\ out'[p] \notin {"created", "resumed", "opened"})
+           /\ out'[p] \notin {"created", "resumed", "existing", "opened"})
              => UNCHANGED root]_vars
 
 \* Audience: client. A process dying changes nothing in the root, so its creation can be resumed.
 \* Shows through: the outcome of a create that resumes.
 \* A process's death changes nothing in the root.
-DeathLeavesTheRootAsItWas ==
-    [][deaths' # deaths => UNCHANGED root]_vars
+TerminationLeavesTheRootAsItWas ==
+    [][terminations' # terminations => UNCHANGED root]_vars
 
 \* Audience: client. A creation never begins in a root that holds something creation does not
 \* make. Shows through: the outcome of create.
@@ -602,8 +691,8 @@ Witness_ACreationCompletes ==
 Witness_AnInterruptedCreationIsResumed ==
     ~(\E p \in Procs : out[p] = "resumed")
 
-Witness_AResumeFollowsAProcessDeath ==
-    ~((\E p \in Procs : out[p] = "resumed") /\ deaths > 0 /\ crashes = 0)
+Witness_AResumeFollowsAProcessTermination ==
+    ~((\E p \in Procs : out[p] = "resumed") /\ terminations > 0 /\ crashes = 0)
 
 Witness_AResumeFollowsAHostCrash ==
     ~((\E p \in Procs : out[p] = "resumed") /\ crashes > 0)
@@ -642,10 +731,13 @@ Witness_AResumerFindsTheRootOccupiedUnderTheExclusion ==
                           /\ out'[p] = "occupied")]_vars
 
 Witness_ACreatorFindsTheStoreCreated ==
-    [][~(\E p \in Procs : pc[p] = "new" /\ out'[p] = "exists")]_vars
+    [][~(\E p \in Procs : pc[p] = "new" /\ out'[p] = "existing")]_vars
 
 Witness_AResumerFindsTheStoreCreatedWhileItWaited ==
-    [][~(\E p \in Procs : pc[p] = "holdsX" /\ out'[p] = "exists")]_vars
+    [][~(\E p \in Procs : pc[p] = "holdsX" /\ out'[p] = "existing")]_vars
+
+Witness_ACreatorStopsAtAnotherStore ==
+    [][~(\E p \in Procs : out[p] # "exists" /\ out'[p] = "exists")]_vars
 
 Witness_AnOpenOpens ==
     ~(\E p \in Procs : out[p] = "opened")

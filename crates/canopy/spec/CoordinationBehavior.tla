@@ -9,17 +9,17 @@ EXTENDS CoordinationOperations
 \* EXTERNAL: one process dies at any step. The OS releases its lock; nothing
 \* it left in the filesystem changes, and the ownership record and the count
 \* stay as published.
-Die(p) ==
-    /\ deaths < MaxDeaths
+Terminate(p) ==
+    /\ terminations < MaxTerminations
     /\ pc[p] \in LiveStates
-    /\ pc' = Set(pc, p, "dead")
+    /\ pc' = Set(pc, p, "terminated")
     /\ lockHolder' = IF lockHolder = p THEN None ELSE lockHolder
-    /\ req' = IF pc[p] = "waiting" THEN Set(req, p, "dead") ELSE req
-    /\ diedIn' = IF owner = p THEN pc[p] ELSE diedIn
-    /\ deaths' = deaths + 1
+    /\ req' = IF pc[p] = "waiting" THEN Set(req, p, "terminated") ELSE req
+    /\ terminatedIn' = IF owner = p THEN pc[p] ELSE terminatedIn
+    /\ terminations' = terminations + 1
     /\ att' = Set(att, p, "off")
     /\ rtier' = Set(rtier, p, FALSE)
-    /\ areq' = IF areq[p] = "pending" THEN Set(areq, p, "dead") ELSE areq
+    /\ areq' = IF areq[p] = "pending" THEN Set(areq, p, "terminated") ELSE areq
     /\ lease' = Set(lease, p, 0)
     /\ Forget(p)
     /\ cl' = [s \in Slots |-> IF cl[s] = p THEN None ELSE cl[s]]
@@ -35,23 +35,26 @@ Die(p) ==
     /\ lfree' = Set(lfree, p, FALSE)
     /\ lres' = Set(lres, p, "none")
     /\ UNCHANGED <<rdata, ovf, lists>>
-    /\ UNCHANGED <<recorded, eligible, owner, fence, trusted, count, gen, store,
+    /\ UNCHANGED <<recorded, owner, fence, trusted, count, gen, store,
                    requests, crashes, reads, discoveries, upgrades, woken>>
 
 \* EXTERNAL: power loss. Every process dies and every lock is released. The
 \* coordination state cannot be vouched for afterwards, and the record, the
 \* fence and the count may or may not have survived: the count may roll back
-\* over a writer that was mid-operation.
+\* over a writer that was mid-operation. The fence may also be found set where
+\* it was clear, as a coordination state rebuilt untrusted is fenced; under
+\* CrashFences it always is.
 Crash ==
+    /\ healthy
     /\ crashes < MaxCrashes
-    /\ pc' = [p \in Procs |-> IF pc[p] \in LiveStates THEN "dead" ELSE pc[p]]
-    /\ req' = [p \in Procs |-> IF pc[p] = "waiting" THEN "dead" ELSE req[p]]
+    /\ pc' = [p \in Procs |-> IF pc[p] \in LiveStates THEN "terminated" ELSE pc[p]]
+    /\ req' = [p \in Procs |-> IF pc[p] = "waiting" THEN "terminated" ELSE req[p]]
     /\ lockHolder' = None
     /\ owner' \in {owner, None}
-    /\ fence' \in {fence, FALSE}
+    /\ fence' \in IF CrashFences THEN {TRUE} ELSE BOOLEAN
     /\ trusted' = FALSE
     /\ count' \in {count, IF Odd(count) THEN count - 1 ELSE count}
-    /\ diedIn' = IF owner # None THEN "crash" ELSE diedIn
+    /\ terminatedIn' = IF owner # None THEN "crash" ELSE terminatedIn
     /\ crashes' = crashes + 1
     /\ mygen' = [p \in Procs |-> NoVal]
     /\ cache' = [p \in Procs |-> NoVal]
@@ -64,7 +67,7 @@ Crash ==
     /\ disc' = [p \in Procs |-> "none"]
     /\ att' = [p \in Procs |-> "off"]
     /\ rtier' = [p \in Procs |-> FALSE]
-    /\ areq' = [p \in Procs |-> IF areq[p] = "pending" THEN "dead" ELSE areq[p]]
+    /\ areq' = [p \in Procs |-> IF areq[p] = "pending" THEN "terminated" ELSE areq[p]]
     /\ lease' = [p \in Procs |-> 0]
     /\ cl' = [s \in Slots |-> None]
     /\ ll' = [s \in Slots |-> None]
@@ -81,7 +84,7 @@ Crash ==
     /\ lunk' = [p \in Procs |-> FALSE]
     /\ lfree' = [p \in Procs |-> FALSE]
     /\ lres' = [p \in Procs |-> "none"]
-    /\ UNCHANGED <<recorded, eligible, gen, store, requests, deaths, reads, lists,
+    /\ UNCHANGED <<recorded, gen, store, requests, terminations, reads, lists,
                    discoveries, upgrades, woken>>
 
 -----------------------------------------------------------------------------
@@ -106,7 +109,7 @@ WaitSteps(p) ==
 \* What a waiter waits for is there: one of WaitSteps(p) is enabled, which
 \* ReadyMatchesTheWaits checks.
 Ready(p) ==
-    \/ pc[p] = "waiting" /\ eligible[p] /\ lockHolder = None
+    \/ pc[p] = "waiting" /\ lockHolder = None
     \/ att[p] = "wGate" /\ ~GateXHeld
     \/ att[p] = "hasGate" /\ ~ReaderXHeld
     \/ /\ \/ att[p] = "rd" /\ Control # "check-before-writer-tier"
@@ -126,8 +129,8 @@ Ready(p) ==
 Sampling(p) == ~Notifications \/ woken[p] = "sample"
 
 \* Everything but the notices.
-Unnoticed == <<pc, att, areq, lease, schema, reg, req, eligible, coord, store, handle,
-               reader, diedIn, requests, deaths, crashes, reads, discoveries, upgrades>>
+Unnoticed == <<pc, att, areq, lease, schema, reg, req, coord, store, handle,
+               reader, terminatedIn, requests, terminations, crashes, reads, discoveries, upgrades>>
 
 \* A waiter that samples and finds what it waits for absent registers and sleeps.
 Register(p) ==
@@ -152,12 +155,12 @@ LoseNotification(p) ==
 \* Every process has ended. It is the only step then, so a state in which a
 \* process is stuck waiting is the only kind of deadlock.
 Terminal ==
-    /\ \A p \in Procs : pc[p] \in {"exited", "dead"}
+    /\ \A p \in Procs : pc[p] \in {"exited", "terminated", "halted"}
     /\ UNCHANGED vars
 
-Next ==
+NextCore ==
     \/ \E p \in Procs :
-          \/ Exit(p) \/ Disqualify(p)
+          \/ Exit(p)
           \/ BeginAttach(p) \/ DropGate(p) \/ KeepGate(p) \/ CheckEarly(p) \/ Admit(p)
           \/ GiveUp(p) \/ BeginOp(p) \/ EndOp(p)
           \/ StartUpgrade(p) \/ RefuseUpgrade(p)
@@ -171,23 +174,36 @@ Next ==
           \/ ListStart(p) \/ ListClaim(p) \/ ListRead(p) \/ ListProbe(p)
           \/ ListDone(p)
           \/ BeginUpgrade(p) \/ UpgradeMoved(p) \/ EndUpgrade(p)
-          \/ Request(p) \/ Withdraw(p) \/ Refuse(p)
+          \/ Request(p) \/ Withdraw(p)
           \/ SetFence(p) \/ Record(p)
           \/ BeginOpen(p) \/ EndOpen(p) \/ OpenFails(p)
-          \/ Begin(p) \/ Ingest(p) \/ Prepare(p) \/ PrepareFails(p) \/ Abort(p)
+          \/ Begin(p) \/ Ingest(p) \/ Prepare(p) \/ PrepareFails(p)
+          \/ RollbackFails(p) \/ Abort(p)
           \/ End(p) \/ Sweep(p) \/ Quiesce(p)
-          \/ RecStart(p) \/ RecWhole(p) \/ RecSwap1(p) \/ RecSwap2(p) \/ RecEnd(p) \/ RecReset(p)
+          \/ RecStart(p) \/ RecSwap1(p) \/ RecSwap2(p) \/ RecEnd(p) \/ RecReset(p)
           \/ RecSweep(p) \/ RecCount(p) \/ RecClear(p) \/ RecStop(p) \/ Discover(p)
           \/ RecordIntent(p) \/ UpStep(p) \/ UpAdvance(p) \/ UpClear(p) \/ UpFails(p)
           \/ FirstEffect(p) \/ LastEffect(p) \/ FailUnresolved(p)
-          \/ EndEmpty(p) \/ Rollback(p)
+          \/ EndEmpty(p)
           \/ Observe(p) \/ BeginClose(p) \/ EndClose(p) \/ CloseFails(p)
           \/ Release(p) \/ Unlock(p) \/ ClearRecord(p)
           \/ ReadBefore(p) \/ ReadBefore2(p) \/ ObserveA(p) \/ ObserveB(p)
           \/ ReadAfter(p) \/ ReadAfter1(p) \/ ReadAfter2(p) \/ Invalidate(p)
-          \/ Die(p)
+          \/ Terminate(p)
     \/ Crash
     \/ Terminal
+
+\* A double fault leaves only maintenance and instance reopening enabled. Ordinary requests
+\* may wait, but they cannot enter or continue a transaction while the marker is absent.
+TransactionalStep ==
+    \E p \in Procs :
+        \/ BeginOpen(p) \/ EndOpen(p) \/ OpenFails(p) \/ Begin(p) \/ Ingest(p) \/ Prepare(p)
+        \/ FirstEffect(p) \/ LastEffect(p) \/ End(p) \/ Sweep(p) \/ Quiesce(p)
+        \/ EndEmpty(p) \/ BeginClose(p) \/ EndClose(p) \/ CloseFails(p) \/ Abort(p)
+        \/ PrepareFails(p) \/ FailUnresolved(p) \/ RollbackFails(p)
+
+Next == NextCore /\ MarkerFrame
+    /\ (healthy \/ Control = "double-fault-transactional" \/ ~TransactionalStep)
 
 Spec == Init /\ [][Next]_vars
 

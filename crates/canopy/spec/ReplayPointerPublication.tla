@@ -16,112 +16,25 @@ VARIABLE tstep
 
 ReplayInit == Init /\ tstep = 0
 
-\* T24, from timelines/PointerPublication/T24.psd1.
+\* T32, from timelines/PointerPublication/T32.psd1.
 \* Each disjunct is one action, numbered from 0, with the step it belongs to.
-ReplayT24 ==
-    \/ tstep = 0 /\ StartWrite("B")  \* ING
-    \/ tstep = 1 /\ IngestRename  \* ING
-    \/ tstep = 2 /\ IngestSync  \* ING
-    \/ tstep = 3 /\ IngestRename  \* ING
-    \/ tstep = 4 /\ IngestSync  \* ING
-    \/ tstep = 5 /\ RecWrite  \* REC
-    \/ tstep = 6 /\ Fail  \* RSF
-    \/ tstep = 7 /\ Quiesce  \* OPN
-    \/ tstep = 8 /\ Close  \* OPN
-    \/ tstep = 9 /\ Open  \* OPN
-    \/ tstep = 10 /\ RfRename  \* RFA
-    \/ tstep = 11 /\ RfSync  \* RFA
-    \/ tstep = 12 /\ RfRename  \* RFB
-    \/ tstep = 13 /\ RfSync  \* RFB
-    \/ tstep = 14 /\ Crash  \* PWR
-    \/ tstep = 15 /\ Open  \* OP2
-    \/ tstep = 16 /\ StartWrite("C")  \* WR2
-    \/ tstep = 17 /\ IngestRename  \* WR2
-    \/ tstep = 18 /\ IngestSync  \* WR2
-    \/ tstep = 19 /\ IngestRename  \* WR2
-    \/ tstep = 20 /\ IngestSync  \* WR2
-    \/ tstep = 21 /\ RecWrite  \* WR2
-    \/ tstep = 22 /\ RecSync  \* WR2
-    \/ tstep = 23 /\ PtrRename  \* PRN
-    \/ tstep = 24 /\ Fail  \* FAI
+ReplayT32 ==
+    \/ tstep = 0 /\ Damage(2)  \* DMG
+    \/ tstep = 1 /\ StartOp("repair")  \* REP
+    \/ tstep = 2 /\ RepRead  \* REP
+    \/ tstep = 3 /\ RepRename  \* REP
+    \/ tstep = 4 /\ RepRename  \* REP
+    \/ tstep = 5 /\ Fail  \* REP
+    \/ tstep = 6 /\ StartOp("collect")  \* COL
+    \/ tstep = 7 /\ CollRead  \* COL
+    \/ tstep = 8 /\ CollSync  \* COL
+    \/ tstep = 9 /\ CollSync  \* COL
+    \/ tstep = 10 /\ CollSync  \* COL
 
-ReplayNextT24 == ReplayT24 /\ tstep' = tstep + 1
+ReplayNextT32 == ReplayT32 /\ tstep' = tstep + 1
 
-ReplaySpecT24 == ReplayInit /\ [][ReplayNextT24]_<<vars, tstep>>
+ReplaySpecT32 == ReplayInit /\ [][ReplayNextT32]_<<vars, tstep>>
 
-\* T24's last action has been taken.
-Witness_T24Replayed == tstep # 25
-
-\* T25, from timelines/PointerPublication/T25.psd1.
-\* Each disjunct is one action, numbered from 0, with the step it belongs to.
-ReplayT25 ==
-    \/ tstep = 0 /\ StartWrite("A")  \* WR1
-    \/ tstep = 1 /\ IngestRename  \* WR1
-    \/ tstep = 2 /\ IngestSync  \* WR1
-    \/ tstep = 3 /\ IngestRename  \* WR1
-    \/ tstep = 4 /\ IngestSync  \* WR1
-    \/ tstep = 5 /\ RecWrite  \* WR1
-    \/ tstep = 6 /\ RecSync  \* WR1
-    \/ tstep = 7 /\ PtrRename  \* SW1
-    \/ tstep = 8 /\ PtrSync  \* SW1
-    \/ tstep = 9 /\ PtrRename  \* SW1
-    \/ tstep = 10 /\ PtrSync  \* SW1
-    \/ tstep = 11 /\ PtrRename  \* SW1
-    \/ tstep = 12 /\ PtrSync  \* SW1
-    \/ tstep = 13 /\ RecClear  \* CLR
-    \/ tstep = 14 /\ Fail  \* CLF
-    \/ tstep = 15 /\ StartTx("B")  \* TX
-    \/ tstep = 16 /\ IngestRename  \* ING
-    \/ tstep = 17 /\ IngestSync  \* ING
-    \/ tstep = 18 /\ IngestRename  \* ING
-    \/ tstep = 19 /\ IngestSync  \* ING
-    \/ tstep = 20 /\ TxPrepare  \* PRP
-    \/ tstep = 21 /\ PtrRename  \* SW2
-    \/ tstep = 22 /\ PtrSync  \* SW2
-    \/ tstep = 23 /\ PtrRename  \* SW2
-    \/ tstep = 24 /\ PtrSync  \* SW2
-    \/ tstep = 25 /\ PtrRename  \* SW2
-    \/ tstep = 26 /\ PtrSync  \* SW2
-    \/ tstep = 27 /\ TxEnd  \* END
-    \/ tstep = 28 /\ CollRead  \* COL
-    \/ tstep = 29 /\ CollSync  \* COL
-    \/ tstep = 30 /\ CollSync  \* COL
-    \/ tstep = 31 /\ CollSync  \* COL
-    \/ tstep = 32 /\ CollRemove  \* COL
-    \/ tstep = 33 /\ CollFsync  \* COL
-    \/ tstep = 34 /\ CollRemove  \* COL
-    \/ tstep = 35 /\ CollFsync  \* COL
-    \/ tstep = 36 /\ Crash  \* PWR
-    \/ tstep = 37 /\ Open  \* OPN
-    \/ tstep = 38 /\ RfRecSync  \* OPN
-    \/ tstep = 39 /\ RfRename  \* RFA
-
-ReplayNextT25 == ReplayT25 /\ tstep' = tstep + 1
-
-ReplaySpecT25 == ReplayInit /\ [][ReplayNextT25]_<<vars, tstep>>
-
-\* T25's last action has been taken.
-Witness_T25Replayed == tstep # 40
-
-\* T26, from timelines/PointerPublication/T26.psd1.
-\* Each disjunct is one action, numbered from 0, with the step it belongs to.
-ReplayT26 ==
-    \/ tstep = 0 /\ Damage(2)  \* LOS
-    \/ tstep = 1 /\ StartWrite("B")  \* WRT
-    \/ tstep = 2 /\ RfRecSync  \* WRT
-    \/ tstep = 3 /\ IngestRename  \* ING
-    \/ tstep = 4 /\ IngestSync  \* ING
-    \/ tstep = 5 /\ IngestRename  \* ING
-    \/ tstep = 6 /\ IngestSync  \* ING
-    \/ tstep = 7 /\ RecWrite  \* REC
-    \/ tstep = 8 /\ RecSync  \* REC
-    \/ tstep = 9 /\ PtrRename  \* PRN
-    \/ tstep = 10 /\ Fail  \* FAI
-
-ReplayNextT26 == ReplayT26 /\ tstep' = tstep + 1
-
-ReplaySpecT26 == ReplayInit /\ [][ReplayNextT26]_<<vars, tstep>>
-
-\* T26's last action has been taken.
-Witness_T26Replayed == tstep # 11
+\* T32's last action has been taken.
+Witness_T32Replayed == tstep # 11
 ====

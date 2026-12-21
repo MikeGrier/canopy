@@ -24,7 +24,7 @@ Completes(p) ==
     \/ EndOpen(p) \/ FirstEffect(p) \/ LastEffect(p) \/ Observe(p) \/ BeginClose(p)
     \/ EndClose(p)
     \/ Ingest(p) \/ Prepare(p) \/ End(p) \/ Sweep(p) \/ Unlock(p)
-    \/ RecWhole(p) \/ RecSwap1(p) \/ RecSwap2(p) \/ RecEnd(p) \/ RecReset(p)
+    \/ RecSwap1(p) \/ RecSwap2(p) \/ RecEnd(p) \/ RecReset(p)
     \/ RecSweep(p) \/ RecCount(p) \/ RecClear(p)
     \/ ReadBefore2(p) \/ ObserveA(p) \/ ObserveB(p) \/ ReadAfter(p) \/ ReadAfter1(p)
     \/ ReadAfter2(p)
@@ -57,14 +57,18 @@ OwnSteps(p) == Completes(p) \/ Advances(p) \/ Registers(p)
 
 WriterProcs == {p \in Procs : CanWrite(p)}
 
+\* Each fair action is the step as Next takes it, with the durable marker's frame: an action
+\* alone leaves healthyMarker' unconstrained, which TLC cannot evaluate under WF or SF.
+AsTaken(A) == A /\ MarkerFrame
+
 \* Strong fairness, since a holder's own choice interrupts it: a recovery stopped and
 \* started again keeps a told holder from its release.
-FairRelease == \A p \in WriterProcs : SF_vars(Release(p))
-FairOwnSteps == \A p \in Procs : SF_vars(OwnSteps(p))
+FairRelease == \A p \in WriterProcs : SF_vars(AsTaken(Release(p)))
+FairOwnSteps == \A p \in Procs : SF_vars(AsTaken(OwnSteps(p)))
 \* A clone's operation ends; while its handle drains no new one starts.
-FairLeases == \A p \in Procs : WF_vars(EndOp(p))
+FairLeases == \A p \in Procs : WF_vars(AsTaken(EndOp(p)))
 \* A sleeping waiter whose wait is over is notified.
-FairNotify == \A p \in Procs : WF_vars(Notify(p))
+FairNotify == \A p \in Procs : WF_vars(AsTaken(Notify(p)))
 
 HoldSpec == Spec /\ FairRelease /\ FairOwnSteps /\ FairLeases /\ FairNotify
 
@@ -103,7 +107,7 @@ ADetachCompletes == \A p \in Procs : (att[p] = "unregistering") ~> (att[p] # "un
 \* An upgrade holding every tier it needs ends: it begins and completes, or finds the
 \* schema moved and gives up; one whose process dies ends with it.
 AnUpgradeHoldingItsTiersCompletes ==
-    \A p \in Procs : (att[p] = "uTiers") ~> (att[p] \notin {"uTiers", "uBody"} \/ pc[p] = "dead")
+    \A p \in Procs : (att[p] = "uTiers") ~> (att[p] \notin {"uTiers", "uBody"} \/ pc[p] = "terminated")
 
 \* Audience: client. A recovery that is driven completes. Shows through: the return of the
 \* recovery run.

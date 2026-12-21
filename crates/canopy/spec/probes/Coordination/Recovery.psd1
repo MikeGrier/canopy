@@ -21,21 +21,6 @@
         }
 
         @{
-            Name      = 'recovery-end-record-skipped'
-            Base      = 'Coordination-Recovery'
-            Kind      = 'PROPERTIES'
-            Property  = 'RecoveryPublishesTheCountOnlyOnceTheStoreIsSettled'
-            Overrides = @{ MaxRequests = '1' }
-            Def       = 'RecEnd'
-            Old = @'
-          /\ log' = "ended"
-'@
-            New = @'
-          /\ log' = log
-'@
-        }
-
-        @{
             Name      = 'recovery-second-swap-skipped'
             Base      = 'Coordination-Recovery'
             Kind      = 'PROPERTIES'
@@ -119,13 +104,13 @@
             Def       = 'RecStop'
             Old = @'
     /\ pc' = Set(pc, p, "told")
-    /\ UNCHANGED <<adm, req, eligible, coord, store, handle, reader, diedIn, counts>>
+    /\ UNCHANGED <<adm, req, coord, store, handle, reader, terminatedIn, counts>>
 '@
             New = @'
     /\ pc' = Set(pc, p, "told")
     /\ fence' = FALSE
-    /\ UNCHANGED <<adm, req, eligible, lockHolder, owner, trusted, count, gen, store,
-                   handle, reader, diedIn, counts>>
+    /\ UNCHANGED <<adm, req, lockHolder, owner, trusted, count, gen, store,
+                   handle, reader, terminatedIn, counts>>
 '@
         }
 
@@ -134,12 +119,12 @@
             Base      = 'Coordination-Recovery'
             Kind      = 'INVARIANTS'
             Property  = 'StagingIsAlwaysAnnouncedByTheLog'
-            Overrides = @{ MaxRequests = '1' }
+            Overrides = @{ MaxRequests = '2' }
             Def       = 'RecEnd'
             Old = @'
        \/ /\ log = "begun"
           /\ stage' = 0
-          /\ pc' = Set(pc, p, "recReset")
+             /\ pc' = Set(pc, p, "recSweep")
 '@
             New = @'
        \/ /\ log = "begun"

@@ -48,7 +48,7 @@
 # .scratch/tlc/<config-name>.out. Exit code is 0 when every checked configuration matched,
 # 1 when any did not (including one TLC produced no output for), and 2 when the spec, its
 # configurations, java or tla2tools.jar cannot be found. See the "TLA+ / TLC" section of
-# .github/copilot-instructions.md for the pinned toolchain.
+# .github/instructions/tla.instructions.md for the pinned toolchain.
 #
 # This is what keeps a negative control honest: a control that stops failing, or a witness
 # whose state becomes unreachable, shows up here as a mismatch rather than as a pass.
@@ -78,6 +78,11 @@ param(
     [int]$Parallel = 1,
     [string]$Workers = 'auto',
     [int]$HeapGB = 0,
+    [switch]$Profile,
+    [ValidateSet('all', 'coverage', 'sampling')]
+    [string]$ProfileInstruments = 'all',
+    [int]$ProfileEvery = 10000,
+    [int]$CoverageMinutes = 1,
     [string]$Jar = (Join-Path $env:USERPROFILE '.tla\1.8.0\tla2tools.jar')
 )
 
@@ -88,11 +93,11 @@ if (-not (Test-Path -LiteralPath $Spec)) {
     exit 2
 }
 if (-not (Test-Path -LiteralPath $Jar)) {
-    Write-Error "tla2tools.jar not found at $Jar; see .github/copilot-instructions.md" -ErrorAction Continue
+    Write-Error "tla2tools.jar not found at $Jar; see .github/instructions/tla.instructions.md" -ErrorAction Continue
     exit 2
 }
 if (-not (Get-Command java -ErrorAction SilentlyContinue)) {
-    Write-Error 'java not found on PATH; see .github/copilot-instructions.md' -ErrorAction Continue
+    Write-Error 'java not found on PATH; see .github/instructions/tla.instructions.md' -ErrorAction Continue
     exit 2
 }
 
@@ -192,6 +197,10 @@ if ($Parallel -gt 1 -and $FailFast) {
     Write-Error '-Parallel cannot be combined with -FailFast' -ErrorAction Continue
     exit 2
 }
+if ($ProfileEvery -lt 1 -or $CoverageMinutes -lt 1) {
+    Write-Error '-ProfileEvery and -CoverageMinutes must be positive' -ErrorAction Continue
+    exit 2
+}
 $workers = $Workers
 $heap = $HeapGB
 if ($Parallel -gt 1) {
@@ -222,7 +231,7 @@ foreach ($config in $configs) {
 if ($Parallel -gt 1) {
     $checked | ForEach-Object -ThrottleLimit $Parallel -Parallel {
         $clock = [Diagnostics.Stopwatch]::StartNew()
-        & pwsh -NoProfile -File $using:runTlc -Spec $using:specPath -Config $_.Config.FullName -Workers $using:workers -HeapGB $using:heap -Jar $using:Jar *> $null
+        & pwsh -NoProfile -File $using:runTlc -Spec $using:specPath -Config $_.Config.FullName -Workers $using:workers -HeapGB $using:heap -Jar $using:Jar -Profile:$using:Profile -ProfileInstruments $using:ProfileInstruments -ProfileEvery $using:ProfileEvery -CoverageMinutes $using:CoverageMinutes *> $null
         $_.Seconds = [int]$clock.Elapsed.TotalSeconds
     }
 }
@@ -233,7 +242,7 @@ foreach ($item in $checked) {
     $seconds = $item.Seconds
     if ($Parallel -le 1) {
         $clock = [Diagnostics.Stopwatch]::StartNew()
-        & pwsh -NoProfile -File $runTlc -Spec $specPath -Config $config.FullName -Workers $workers -HeapGB $heap -Jar $Jar *> $null
+        & pwsh -NoProfile -File $runTlc -Spec $specPath -Config $config.FullName -Workers $workers -HeapGB $heap -Jar $Jar -Profile:$Profile -ProfileInstruments $ProfileInstruments -ProfileEvery $ProfileEvery -CoverageMinutes $CoverageMinutes *> $null
         $seconds = [int]$clock.Elapsed.TotalSeconds
     }
     $actual = Get-Outcome $outFile

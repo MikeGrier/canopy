@@ -30,6 +30,11 @@ fallback or platform-specific loss of protection is permitted.
 
 ## D107 elaboration -- the fault-injection rule model
 
+> **SUPERSEDED in part, 2026-11-17, by "Fourth review fixes: markers, plan names, recovery order,
+> foreign roots and MemFs locks" below.** Selecting a rule runs every matcher, predicates
+> included, with nothing locked; only the chosen rule's call count is taken under the lock. The
+> rest of this section stands.
+
 [D107](../../DESIGN-NOTES.md) fixes what `acadia` guarantees every consumer for injecting and
 observing storage faults. This section is the mechanism: how a rule is written and how a call is
 evaluated against it. The implementation is [src/fault.rs](src/fault.rs); the conformance suite
@@ -322,6 +327,17 @@ private copy instead of being rebuilt per test.
 
 ## Locks on a file or a range of one, taken without waiting, 2026-11-12
 
+> **SUPERSEDED in part, 2026-11-18, by "Three failures, two events: a panic, a process ending, a
+> host restart" below.** A `MemFs` crash is a host restart: it ends every process view from before
+> it, releasing their locks, failing their waits and refusing their later operations. An abandoned
+> view's later operations are refused too. Read that decision before acting on the crash and
+> abandonment bullets here.
+
+> **SUPERSEDED in part, 2026-11-17, by "Fourth review fixes: markers, plan names, recovery order,
+> foreign roots and MemFs locks" below.** A `MemFs` lock belongs to the file it was taken on, not
+> to the name: it follows the file through a rename, and a lock on a file that a crash erased does
+> not block a file made later at that name. The rest of this decision stands.
+
 `Vfs::try_lock` takes a shared or exclusive lock on a whole file or a byte range of one, fails at
 once with `Locked` on a conflict, and is released when its guard drops or its process dies. It
 is the primitive canopy's file-based coordination builds its admission gate, attachment tiers
@@ -354,9 +370,11 @@ may open one store").
   the other. `MemFs` treats `lock_exclusive` as an exclusive whole-file hold, the stricter
   reading, and creates its file without truncating it, as `OsFs` does.
 - **A Unix lock is released explicitly before its handle closes.** A child forked by another
-  thread holds a duplicate of the description until it execs, and `flock` and
-  open-file-description locks last as long as the description, so a lock released only by the
-  close outlives its guard for that window. A Linux run of the cross-process root-lock suite
+  thread holds a duplicate of the description until it closes or execs, and `flock` and
+  open-file-description locks last as long as the description. A forked child can therefore
+  retain a lock across the parent's death; callers that fork a process holding `VfsLock` must
+  arrange for inherited descriptions to close or be replaced by exec before relying on death to
+  release them. Normal guard drop explicitly unlocks, so it does not depend on that window. A Linux run of the cross-process root-lock suite
   once saw a holder refused a root whose only other holder had already dropped its guard, which
   this window explains. On Windows, `UnlockFileEx` before the close makes the release prompt,
   where a closed handle's locks go only when the system gets to them.
@@ -369,6 +387,10 @@ may open one store").
   `vfs-lock-holder` fixture, killed outright on both platforms.
 
 ## Publishing a file only where nothing is, 2026-11-12
+
+> **SUPERSEDED in part, 2026-11-17, by "A publication is a move on Windows".** On Windows `OsFs`
+> no longer hard-links the staged file: it moves it into place without replacing, and the sibling
+> is removed only when the move fails. The Unix bullet below still holds.
 
 `Vfs::publish_new` creates a file holding exactly the given bytes if nothing is at the path, and
 fails with `AlreadyExists` otherwise. The file is never visible incomplete, and a power loss
@@ -447,6 +469,10 @@ a wait through it sees the level `Signal::wait` sees.
 
 ## A lock may be waited for, without a bound, 2026-11-12
 
+> **SUPERSEDED in part, 2026-12-03, by "A bounded lock wait is a separate acquisition mode"
+> below.** `Vfs::lock` still waits without a bound; `Vfs::lock_until` now owns the bounded form,
+> so the no-bound bullet below applies only to `lock`.
+
 `Vfs::lock` takes the same locks as `Vfs::try_lock` and waits while another holder's lock
 conflicts, for canopy's writer exclusion, which waits rather than refusing ([canopy's
 DESIGN-NOTES.md](../canopy/DESIGN-NOTES.md) "Writer exclusion and its ownership record, modelled in
@@ -479,6 +505,11 @@ DESIGN-NOTES.md](../canopy/DESIGN-NOTES.md) "Writer exclusion and its ownership 
 [^ac-2]: `AC-2` in [COMPLETED-CHECKLIST.md](COMPLETED-CHECKLIST.md#ac-2) [completed 2026-11-12; `f63b76f`]
 
 ## The platform's own wait on a borrowed signal, 2026-11-12
+
+> **SUPERSEDED in part, 2026-11-18, by "Eighth review fixes: a hold from an ended boot, the
+> recovered count, a missing generation, mutexes free of filesystem calls" below.** On Windows
+> `wait_native` takes an event through the sealed `NativeEvent`, never a borrowed handle of any kind:
+> a wait on a mutex would take it. The Linux form is unchanged.
 
 `wait_native` waits on a borrowed event (`BorrowedHandle`, Windows, through `win-sync-sys`'s
 `wait_for_single_object`) or descriptor (`BorrowedFd`, Linux, through `poll`) with the platform's
@@ -532,15 +563,14 @@ drop failed the test that a drop waits for a running callback.
 
 [^ac-4]: `AC-4` in [COMPLETED-CHECKLIST.md](COMPLETED-CHECKLIST.md#ac-4) [completed 2026-11-13; `191fbf2`]
 
-## A signal's operations are ordered as acquire-release operations, 2026-11-13
+## A signal's synchronization edges, 2026-11-13
 
-`Signal` promises that `raise`, `lower` and `wait` are each ordered with the calling thread's own
-memory accesses as an acquire-release read-modify-write of the signal's level would be. A protocol
-over a signal -- canopy's doorbell is the one there is -- may then treat the level as one more
-atomic location, and order it with its own atomics by acquire and release alone ([canopy's
-DESIGN-NOTES.md](../canopy/DESIGN-NOTES.md) "The doorbell's orderings, checked by loom")[^rg-2-2].
-The contract is the engineer's: it is the obvious one, and it follows from what each platform
-documents of the operations behind it.
+`Signal` promises that a successful `wait` observes a prior `raise` with the synchronization
+needed to order the raiser's preceding memory before the waiter's following work. `lower` promises
+only that the signal is reset before it returns; it is not an independent acquire or release edge
+on every platform. A protocol that needs one uses an explicit atomic in its own state, as canopy's
+doorbell does ([canopy's DESIGN-NOTES.md](../canopy/DESIGN-NOTES.md) "The doorbell's orderings,
+checked by loom")[^rg-2-2].
 
 - **Windows, `EventSignal`.** Microsoft's documentation of the Win32 synchronization functions
   ([Synchronization and Multiprocessor
@@ -565,3 +595,2060 @@ would be a data point for an ambiguity here, not a proof of the contract, so non
 
 [^rg-2-2]: `RG-2.2` in [canopy's COMPLETED-CHECKLIST.md](../canopy/COMPLETED-CHECKLIST.md#rg-22)
     [completed 2026-11-13; `d01bc42`]
+
+## The coordination interface is acadia's, as a layer of its own above `Vfs`, 2026-11-13
+
+The coordination interface of canopy's several-process design -- the contract for writer exclusion,
+the fence and generation, the admission gate, the registry of attached handles, the modification
+count and its notification, and creation exclusion ([canopy's
+DESIGN-NOTES.md](../canopy/DESIGN-NOTES.md) "Several processes may open one store", "The
+coordination contract") -- lives in this crate, with its implementations and its conformance
+suite[^m6-1].
+
+- **A layer, not part of the seam.** The interface is the module `acadia::coord` and the modules
+  beneath it, apart from `Vfs`, its backends and `Signal`. It depends on them; none of them depends
+  on it, which review holds rather than the compiler. A consumer of the seam
+  alone -- a storage engine's data path -- names nothing of coordination, which is the relation the
+  contract has to `Vfs`: it decides who may act on a root and when, and the data operations stay
+  `Vfs` calls.
+- **It names no type of canopy's.** This crate is a dependency of canopy and cannot name what
+  canopy defines, so the interface speaks in its own types -- an implementation identity, a nonce, a
+  generation, a count -- and carries what only canopy can interpret as bytes the caller supplies.
+  The creation reservation records every creation input (the genesis configuration, the agent, the
+  schemas) as one such byte string, and an interrupted creation is resumed only when a resumer's
+  bytes are identical. Canopy encodes them canonically, so identity of inputs is identity of bytes.
+- **What canopy decides stays canopy's.** Admission by schema is canopy's check, made after the
+  interface grants the shared tiers, as the contract orders it; the interface provides the tiers
+  and the gate and knows no schema. A registry entry's contents -- the agent, the schemas spoken,
+  how to find the process -- are a payload canopy supplies and a listing returns; the interface
+  owns the entry's slot, its token and its liveness. A notification runs a callback the caller
+  registers, so canopy rings its own doorbell and lends the interface nothing of it. The agent's
+  version stamp and canopy's other durable records are written through `Vfs`, not through the
+  interface, which provides only the generation that tells a handle its caches of them are stale.
+- **Every implementation lives here.** The file-based one is built from `Vfs` primitives and so runs
+  over `OsFs`, `MemFs` and `FaultyFs`; the shared-memory one is built from OS facilities `Vfs` does
+  not model, as `Signal` already is, and carries the `unsafe` that needs, kept in modules of its own.
+- **The conformance suite lives here,** since it is what states the contract, and every
+  implementation, including the second one tests use, runs it. Its cross-process helpers are this
+  crate's own test binary run again, so they depend on nothing but this crate (see "The
+  coordination interface, defined").
+- **The crate's description and documentation change with it:** the seam is one layer of the crate
+  and coordination is the other.
+
+[^m6-1]: `M6-1` in [canopy's COMPLETED-CHECKLIST.md](../canopy/COMPLETED-CHECKLIST.md#m6-1)
+    [completed 2026-11-13; `d7daade`]
+
+## The coordination interface, defined, 2026-11-13
+
+> **SUPERSEDED in part, 2026-12-03, by "A bounded lock wait is a separate acquisition mode"
+> below.** `Waiting::Until` now offers a caller-owned deadline; the paragraph below about not
+> offering to give up a wait applies to `Waiting::Wait`, not to `Waiting::Until`.
+
+`acadia::coord` states every part of the contract as a trait of its own, with each operation's
+contract on it[^m6-1]:
+
+- **One trait per part, joined into `Coordination` when implemented.** `Creation`,
+  `RestartRecognition`, `ModificationCount`, `WriterExclusion`, `Admission` with `Attachment` and
+  `Upgrade`, `Registry`, and `CountNotification`. `Coordination` itself names a participant's
+  implementation and abandons it; a part becomes a supertrait of `Coordination` in the change that
+  gives every implementation that part, so the interface a caller holds as `dyn Coordination` never
+  carries an operation that is not built, and no implementation carries a stub.
+- **What only the holder may do is reachable only through its hold.** Raising the count,
+  completing recovery and releasing exclusion are methods of the `ExclusionHold` that acquiring
+  returns; converting for an upgrade is a method of the `Attachment` it consumes; a registration
+  lives inside the attachment or upgrade it describes, so dropping either removes the entry before
+  releasing the tiers, in the order the registry's contract requires, without the caller arranging
+  it. Holds are `'static` boxed trait objects, so a participant can be held as `dyn Coordination`.
+- **Every acquisition says whether it may wait.** `Waiting::Wait` waits as the contract states,
+  without bound or order; `Waiting::Never` refuses with `WouldWait` and holds nothing. Work that must
+  not hold a thread tries, and is woken to try again by a notification or its deadline. Giving up a
+  wait is not offered, because `Vfs::lock` cannot be cancelled; the non-waiting form is what an
+  engine that holds no thread uses instead.
+- **A participant is the unit of death.** Each participant keeps every lock it takes in a table of
+  its own. `Coordination::abandon` empties the table without any bookkeeping -- a record stays, an
+  entry is left uncleared -- which is what the operating system does for a dead process, and makes
+  every later operation of the participant fail with `Abandoned`. Two participants in one process
+  are as separate as two processes, since every `Vfs` lock guard is its own holder.
+- **The file-based layout.** Beneath the root, the reservation (`.coord-reservation`), the
+  creation exclusion's lock file, and the state directory `.coord`; in it, data files for the boot
+  identity, the count, the ownership record, the fence, the generation, one file per registry
+  entry and the registry's overflow record, and lock files for exclusion, the gate, the tiers (a
+  byte each) and the registry (a claim byte and a liveness byte per entry). Every name beneath the
+  root begins with `RESERVED_PREFIX`, `.coord`, in every implementation, so a creator's reading of
+  the root knows them for coordination's own; no artifact of creation's may begin with it. A lock
+  file holds no data and a data file is never locked, because what a read or write does to a byte
+  another holder has locked is the platform's (`Vfs::try_lock`).
+- **The second implementation** is the file-based one with another identity and another creation
+  lock file. Two implementations need only those two differences to exercise the cases between
+  them: their creation exclusions do not exclude each other, and the reservation is what decides.
+- **Cross-process helpers are the test binary itself.** A cross-process case runs the same test
+  binary again on one ignored test, telling it through its environment what to hold, and reads
+  the line it writes once it holds it. The helpers live beside the cases and depend on nothing but
+  this crate, which `canopy-lock-holder` could not offer, since it depends on canopy. The cases run
+  on Windows and, under WSL, on Linux.
+
+## Creating a root through the file-based implementation, 2026-11-13
+
+> **SUPERSEDED in part, 2026-11-17, by "Fourth review fixes: markers, plan names, recovery order,
+> foreign roots and MemFs locks" below.** The maker does not make the marker: it returns the
+> marker's bytes, and coordination publishes them with `Vfs::publish_new` and syncs the root. The
+> rest of this decision stands.
+
+The file-based implementation builds `Creation` as canopy's creation design states it ([canopy's
+DESIGN-NOTES.md](../canopy/DESIGN-NOTES.md) "Creating a store root, modelled in
+`Creation.tla`")[^m6-2], with these choices of its own:
+
+- **The reading under the exclusion decides.** A creator reads the root, waits for its creation
+  exclusion, and reads it again; what the second reading finds is what it does, and a resumer whose
+  reservation's nonce differs between the two readings is refused. The first reading only spares a
+  root that is plainly not to be created in from taking the lock.
+- **An artifact with no reservation occupies the root.** The reservation is durable before any
+  artifact exists, so no creation leaves an artifact without one, and something bearing an
+  artifact's name with no reservation is someone else's.
+- **The reservation is published with `Vfs::publish_new`**, which leaves it complete or absent
+  across a power loss, and its directory entry is made durable before the first artifact. A
+  publication that finds a reservation already there refuses the creation: only another
+  implementation, whose creation exclusion does not exclude this one's, can have put it there.
+- **The reservation is kept** after creation, as the record of which implementation coordinates the
+  root. Its encoding -- magic, version, identity, nonce, inputs -- is versioned by its own byte, and
+  anything that is not exactly what the encoder writes reads as malformed.
+- **An opener takes the creation exclusion shared**, as the contract states, so openers do not
+  exclude each other and an open that meets a creation in progress waits for it. Canopy's notes
+  record that the model finds this wait unnecessary for safety; it is kept because the contract
+  states it, at the cost of an open waiting for a creation that is slow.
+- **An open syncs the marker and the root before relying on it** (`UNSYNCED-MARKER`): the maker
+  syncs each artifact, the implementation syncs the root after each, and an open repeats both for
+  the marker. A crash after an open has done so keeps the marker; the conformance case that omits
+  the open shows the same crash losing it.
+
+Revert-probes: reading the root once instead of again under the exclusion, publishing the
+reservation with a plain write, and opening without syncing the marker each failed the cases built
+for them -- the resumer that waited, the intruder that appeared during the wait, the creator whose
+reservation was published second, the simultaneous creators, and the marker made durable by an
+open.
+
+[^m6-2]: `M6-2` in [canopy's COMPLETED-CHECKLIST.md](../canopy/COMPLETED-CHECKLIST.md#m6-2)
+    [completed 2026-11-13; `d7daade`]
+
+## A host restart is recognised from the boot identity the filesystem reports, 2026-11-13
+
+> **SUPERSEDED in part, 2026-11-18, by "Fifth review fixes: recovery's commit point, restart
+> repair, foreign roots and the marker under abandonment" below.** A completed recovery vouches
+> for the state through the count record alone; the file implementation never records the boot
+> vouched. Read the banner below as well.
+
+> **SUPERSEDED in part, 2026-11-17, by "Fourth review fixes: markers, plan names, recovery order,
+> foreign roots and MemFs locks" below.** The file implementation's state is also trusted when
+> the count record is vouched and from this boot, whatever the boot record says: the vouched count
+> is recovery's commit point. The rest of this decision stands.
+
+The coordination state is trusted only within the boot it was made in, and only once a completed
+recovery has vouched for it (canopy's DESIGN-NOTES.md, "Several processes may open one store",
+Survival)[^m6-3].
+
+- **The boot identity is a `Vfs` operation.** `Vfs::boot_identity` names the current boot of the
+  host the filesystem lives on, so a restart follows the backend: `OsFs` reports the operating
+  system's, and `MemFs` counts its simulated crashes, since `simulate_crash` is its power loss and
+  so its restart. The coordination is built from `Vfs` primitives, and this is the one it needed
+  that the seam did not have. `FaultyFs` forwards it and can fail it (`FaultOp::BootIdentity`,
+  matched against the empty path). The default, and `OsFs` on a platform with no identity, is
+  `Unsupported`, which the coordination reads as state it cannot vouch for, never as trusted.
+- **Linux: `/proc/sys/kernel/random/boot_id`**, which the kernel generates at each boot.
+  **Windows: the `BootId` field of `KUSER_SHARED_DATA`**, the boot sequence number the kernel
+  advances at each boot and shares, read-only, with every user-mode process at a fixed address;
+  `windows-sys` gives the layout, and the read is one volatile load. Both stay the same across a
+  sleep or hibernation, which preserves the state, and change across a boot, which loses it. On
+  Windows the number is a counter kept in the system's registry, so restoring an older copy of the
+  registry could repeat one: that is the one way the identity could fail to change across a boot,
+  and it is accepted.
+- **The boot record**, in the state directory, holds the boot identity the state was made in and
+  whether a recovery has vouched for it since. State is trusted only when the record names this
+  boot and is vouched; otherwise it is untrusted because the host restarted, because the state was
+  made and no recovery has completed on it (or was never made), or because the filesystem cannot
+  identify a boot or the record cannot be read.
+- **The record is replaced whole and never synced.** It is written to a fresh staged file and
+  renamed over itself, so a reader sees one record or the other. A restart is the only thing that
+  could lose an unsynced write, and a restart makes the record untrusted whatever it says.
+- **Reading the standing changes nothing.** The record is written only under writer exclusion --
+  remade untrusted by the acquisition that finds it from another boot, and vouched by a completed
+  recovery -- so the two writers are serialized and a slow remaker cannot undo a vouching. A
+  record that belongs to a boot is never deleted: a later record carries its boot identity instead,
+  so nothing written in this boot needs clearing after the next.
+
+A revert-probe that ignored the boot identity in the record failed the case of a vouched record
+surviving a crash.
+
+[^m6-3]: `M6-3` in [canopy's COMPLETED-CHECKLIST.md](../canopy/COMPLETED-CHECKLIST.md#m6-3)
+    [completed 2026-11-13; `d7daade`]
+
+## The modification count is one record, carrying its boot and its standing, 2026-11-13
+
+The file-based implementation publishes the modification count as canopy's design states it (canopy's
+DESIGN-NOTES.md, "The modification count, the generation and reads, modelled in
+`Coordination.tla`")[^m6-4], with these choices of its own:
+
+- **The record carries what a sample needs, so a sample is one read.** It holds the value, the boot
+  it was published in and whether a recovery has vouched for the state. A sample reads it once and
+  reports the value, made odd unless the record is vouched and from this boot; a missing or
+  unreadable record samples odd. Reading the boot record beside it would assemble a sample from two
+  separately published parts, which the contract forbids.
+- **Published whole, never synced.** A fresh file staged beside the record is renamed over it, so a
+  sampler sees the previous record or the new one, and a publisher killed before its rename leaves
+  the previous one. A staged file a failed publication leaves is removed when it can be. A restart is
+  the only thing an unsynced publication could lose, and a restart makes the record untrusted, so
+  odd, whatever it holds. Windows and Linux both let the record be replaced while a reader has it
+  open, and that reader reads the record it opened.
+- **Nothing caches a sample**, so none is stale; the cost is a read per sample, which the poller of
+  the notification (`CountNotification`) bounds.
+- **Raising belongs to the hold.** The outermost modification raises an even count to odd before the
+  caller's first effect and remembers the value, closing it one higher on a settled end; nested
+  modifications publish nothing. A count already odd -- a dead holder's, or untrusted -- is left
+  odd through the modification, so only a completed recovery lowers it. A failed opening
+  publication opens no modification and changes nothing; a failed closing publication, and an
+  unresolved end, set the fence and leave the count odd. The holder's own operations are built here
+  and reached only through `ExclusionHold`, which writer exclusion supplies.
+- **The orderings the model assumes are the operating system's.** A raise is a rename that has
+  returned before the holder's next effect is made, and a sample is a read made in the sampler's own
+  order; both rest on one host's filesystem showing every process a completed rename at once, which
+  the local filesystems the design is limited to provide.
+
+Revert-probes: a sample that ignored the standing failed the cases of a count never published, one
+no recovery vouched for, a record that is not one, and a sample after a restart; a failed closing
+publication that set no fence failed its case.
+
+[^m6-4]: `M6-4` in [canopy's COMPLETED-CHECKLIST.md](../canopy/COMPLETED-CHECKLIST.md#m6-4)
+    [completed 2026-11-13; `d7daade`]
+
+## Writer exclusion is one lock file, held whole, in the participant's table of holds, 2026-11-13
+
+The file-based implementation's writer exclusion is an exclusive `Vfs::lock` on the whole of the
+state's exclusion lock file[^m6-5]:
+
+- **Every guard is its own holder**, so it excludes another participant in this process exactly as
+  it excludes one in another process, and the contract's "every thread of every process" is the
+  lock's own property rather than an in-process gate laid over it. It waits without promising an
+  order among waiters, and the operating system releases it when its holder's process dies.
+- **Not re-entrant.** A participant that holds it and asks again waits for itself, or is refused
+  with `WouldWait`; canopy acquires it once, in its outermost write.
+- **A hold outlives the borrow it was taken through.** A participant's table of holds is shared by
+  every handle on it, so a hold carries a handle of its own and can be held as `'static`, as
+  `Box<dyn ExclusionHold>` must be; abandoning the participant releases the lock even while the
+  hold is still in hand, and dropping that hold afterwards releases nothing another holder has.
+- **The hold's bookkeeping is the next layer.** The ownership record, the fence, the generation and
+  raising the count all happen under this lock, in the `ExclusionHold` built over it, which is what
+  joins `WriterExclusion` to `Coordination`; the lock and its release are what this layer
+  guarantees, and its cases are run on the lock directly.
+
+A revert-probe that kept the lock after its hold was dropped left the waiting cases waiting until
+the harness's own timeout ended the run.
+
+[^m6-5]: `M6-5` in [canopy's COMPLETED-CHECKLIST.md](../canopy/COMPLETED-CHECKLIST.md#m6-5)
+    [completed 2026-11-13; `d7daade`]
+
+## The hold of writer exclusion keeps its bookkeeping in files replaced whole, 2026-11-13
+
+> **SUPERSEDED in part, 2026-11-18, by "Three failures, two events: a panic, a process ending, a
+> host restart" below.** A hold dropped while a panic unwinds is not released: it ends its
+> participant as `abandon` does and does no bookkeeping, so its record stays as a process that
+> ended leaves it.
+
+> **SUPERSEDED in part, 2026-11-18, by "Eighth review fixes: a hold from an ended boot, the
+> recovered count, a missing generation, mutexes free of filesystem calls" below.** A missing
+> generation is refused within a boot as an unreadable one is, and a hold over `MemFs` from a boot a
+> simulated restart ended does no bookkeeping, as an abandoned one does not. The rest stands.
+
+> **SUPERSEDED in part, 2026-11-18, by "Fifth review fixes: recovery's commit point, restart
+> repair, foreign roots and the marker under abandonment" below.** Acquiring remakes the boot
+> record after it writes the advanced generation, not before reading it. `complete_recovery`
+> publishes the vouched even count and removes the fence; it does not record the boot vouched.
+> The rest of this decision stands.
+
+The file-based implementation's `ExclusionHold` keeps the ownership record, the fence, the
+generation and the boot record under the exclusion lock, as canopy's design states them (canopy's
+DESIGN-NOTES.md, "Writer exclusion and its ownership record, modelled in `Coordination.tla`")[^m6-6],
+and joins `WriterExclusion` to `Coordination`:
+
+- **Acquiring, in order:** take the lock; if an ownership record is there, its holder died, so set
+  the fence; read the trust, and remake the boot record untrusted if it is missing, unreadable or
+  from another boot; read the generation and write it advanced; write this holder's record last. A
+  death or failure at any step before the last leaves the previous record for the next acquirer,
+  and the lock is released. The fence is a file whose existence is the fence; the record, the
+  generation and the boot record are replaced whole, and none is synced.
+- **Releasing:** remove the record while the lock is held, then drop the lock, whether by `release`
+  or by dropping the hold. A removal that fails still drops the lock and is reported by `release`;
+  the record left behind costs the next acquirer a recovery, never correctness. An abandoned
+  participant's hold does no bookkeeping: the record stays, as a death leaves it.
+- **An unreadable generation is refused within a boot and read as zero across one.** Within a boot
+  the generation is replaced whole, so an unreadable one means something else wrote it, and
+  acquisition is refused rather than issue a generation a participant may remember. A power loss
+  can leave an unsynced file empty, and no participant from before the restart remembers anything,
+  so the acquisition that finds the state from another boot reads an unreadable generation as zero.
+- **What recovery being required refuses.** An ordinary modification is refused while what the
+  acquisition found requires recovery, or once this hold has set the fence itself by an unresolved
+  end or a failed closing publication. A recovery modification is not refused.
+  `complete_recovery`, refused while a modification is open, publishes a vouched even count, records
+  the boot vouched and removes the fence, after which the hold's ordinary modifications are allowed.
+  A death part-way through it leaves this holder's record, so the next acquirer sets the fence
+  again.
+
+Revert-probes: dropping the lock before removing the record made a live holder reported dead in the
+case of two holders releasing and acquiring in turn, and an acquirer that did not set the fence
+failed the case of the fence outliving the finder's clean release, with the other death cases.
+
+[^m6-6]: `M6-6` in [canopy's COMPLETED-CHECKLIST.md](../canopy/COMPLETED-CHECKLIST.md#m6-6)
+    [completed 2026-11-13; `d7daade`]
+
+## The admission gate and the tiers are locks in two files, held in the participant's table of holds, 2026-11-13
+
+The file-based implementation's admission gate is a lock on the whole of the state's gate lock
+file, and its reader and writer tiers are a byte each of its tiers lock file, all taken with
+`Vfs::lock` and kept in the participant's table of holds, as writer exclusion's lock is[^m6-7]:
+
+- **Ordinary admission** takes the gate shared, then the reader tier shared, releases the gate,
+  then takes the writer tier shared for a writer. A step refused or failed releases what the
+  attachment had taken, so nothing is held. An attachment holds the gate only while it attaches.
+- **An upgrade** releases its shared tiers first, so it never waits for the gate while holding a
+  tier, then takes the gate exclusive, the reader tier exclusive when the upgrade is unsafe for
+  readers, and the writer tier exclusive, in that order. A reader-safe upgrade releases the gate
+  once it holds the writer tier, so readers attach and new writers wait on the writer tier; an
+  unsafe one keeps the gate until it is dropped, so arrivals wait at the gate, holding nothing,
+  rather than inside it holding the gate shared. A refused or failed upgrade leaves the participant
+  detached.
+- **The reader tier before the writer tier is what makes the order deadlock-free.** A writer that
+  passed the gate before the upgrader holds the reader tier shared and may be waiting for the
+  writer tier; an upgrader that took the writer tier first would wait for that writer's reader tier
+  while the writer waited for its writer tier.
+- **A death releases every lock**, the gate included, since the operating system releases a dead
+  process's locks; abandoning the participant does the same in this process.
+- **The registry entry goes first.** An attachment's or an upgrade's registry entry is released
+  before its tiers, at a drop and at the upgrade's conversion alike.
+
+Revert-probes: taking the writer tier before the reader tier left the case of a writer waiting
+inside the gate and an unsafe upgrader deadlocked until the case's own wait ran out; keeping the
+gate after the reader tier was taken failed the case of the gate being free after attachment and
+the safe upgrade's case; keeping the gate after a safe upgrade, or releasing it after an unsafe
+one, failed the case that only the unsafe upgrade keeps it; and an upgrade that kept its shared
+tiers waited on itself.
+
+[^m6-7]: `M6-7` in [canopy's COMPLETED-CHECKLIST.md](../canopy/COMPLETED-CHECKLIST.md#m6-7)
+    [completed 2026-11-13; `d7daade`]
+
+## The registry is a pair of lock bytes and a record file per entry, every lock taken as a try, 2026-11-13
+
+The file-based implementation's registry, as canopy's design states it (canopy's DESIGN-NOTES.md,
+"The registry of attached handles, modelled in `Coordination.tla`")[^m6-8], joining `Registry` to
+`Coordination` and `Registrant` to `Attachment` and `Upgrade`:
+
+- **An entry is two bytes of the registry lock file and one record file.** The first byte is the
+  claim lock, the second the liveness lock; the record holds the token, the tiers and the caller's
+  payload, and is read and written only under the claim lock. There are 64 entries.
+- **Registering** tries each entry's claim lock, then its liveness lock exclusively, moving on from
+  an entry where either is held; writes the record; and lets go of the claim lock, keeping the
+  liveness lock for as long as the registration lasts. Registering again rewrites the record under
+  the claim lock with the same token, and is refused with `WouldWait` while a listing has it, the
+  record keeping its previous payload.
+- **Leaving** claims the entry if it can and removes the record, then releases the liveness lock.
+  An owner that finds the claim lock held releases only the liveness lock, which is what makes the
+  entry dead. It happens before the tiers are released, at a drop and at an upgrade's conversion;
+  an upgrade registers afresh once it holds its tiers, with a new token.
+- **Listing** claims each entry, probes its liveness lock shared, and reads the record only when
+  the probe is refused. An entry it cannot claim, or a held entry whose record cannot be read, is
+  counted unknown. It takes no tier and needs no attachment.
+- **The overflow record names the boot it was written in.** A participant that finds every entry
+  held writes it, replacing it whole, and a listing reports that it may be incomplete while the
+  record names this boot -- or cannot be read, or the boot cannot be identified. A host restart
+  therefore discards it without anyone removing it.
+- **A token is this process's identifier, the time its first token was made, and a count**, so two
+  registrations in one process differ by the count and two processes by their identifier or, when
+  an identifier is reused, by the time.
+
+Revert-probes: a listing that did not claim the entry it inspected reported a dead token live
+beside a reuser's liveness lock, in the paused reuser's case, the case of a listing run while a
+reuser writes its token, and the churning case; a registrant that let go of the claim lock before
+writing its token failed the case of the listing run during that write; leaving the registry after
+the tiers failed the case that an entry is cleared while its tiers are held; an upgrade that kept
+its entry through the conversion failed the conversion's case; and a listing that ignored the
+overflow record failed both overflow cases.
+
+[^m6-8]: `M6-8` in [canopy's COMPLETED-CHECKLIST.md](../canopy/COMPLETED-CHECKLIST.md#m6-8)
+    [completed 2026-11-13; `d7daade`]
+
+## One poller per process samples the count for every registration, each with its own backoff, 2026-11-13
+
+The file-based implementation's `CountNotification`, as canopy's design states it (canopy's
+DESIGN-NOTES.md, "A change to the coordination state is delivered as a notification")[^m6-9],
+joining `CountNotification` to `Coordination`:
+
+- **One poller thread per process**, started by the first registration and kept for the life of
+  the process, serves every registration on every root. It waits without a timeout, and samples
+  nothing, while no registration is outstanding.
+- **Each registration has a backoff of its own**: sampled at once when it arrives, then after 1 ms,
+  doubling to 32 ms. A shared backoff would let every new registration make all the others sample
+  faster, which in a busy process means never backing off. The ceiling is set against a write
+  holding the count odd for tens of milliseconds.
+- **Registrations through one participant that are due together are sampled once.**
+- **A registration rings once and is gone**, when its count differs from what it sampled, when its
+  deadline passes, when its count cannot be sampled, or when its platform notification is an early
+  hint. The caller always samples again; an unrelated native hint is therefore safe when the count
+  is unchanged. A dropped notice withdraws a registration that has not yet been taken to ring.
+- **Rings run on the poller's thread, outside its lock, each under `catch_unwind`**, so a ring that
+  panics costs its own registration and not the poller every other registration in the process
+  depends on.
+- **The poller's waits are condition-variable waits with a timeout.** They are not among the timer
+  entry points the workspace's lint governs, and they are the poller's purpose rather than a delay.
+
+Revert-probes: a fixed interval with no backoff exceeded the sample bound; a ring decided without
+the count failed every case that rings on a change; a withdrawal that did nothing rang a dropped
+notice; a registration kept after it rang went on sampling, which the case of no sampling after a
+ring caught once it held its notice past the ring; and a ring run without `catch_unwind` killed the
+poller and failed the panicking ring's case.
+
+[^m6-9]: `M6-9` in [canopy's COMPLETED-CHECKLIST.md](../canopy/COMPLETED-CHECKLIST.md#m6-9)
+    [completed 2026-11-13; `d7daade`]
+
+## A root that already holds artifacts is reserved without creating any, 2026-11-13
+
+`Creation::reserve` records an implementation's reservation for a root that already exists and holds
+what the caller's own format put there[^m7-2]. A store migrated from before the coordination layer is
+the case: it has a marker and trees, and the root has to name the implementation that coordinates it
+from then on.
+
+- **It is the reservation step of `create`, and no more.** It reads the root, takes the creation
+  exclusion, reads again, and publishes the reservation or resumes the one that is there, and it makes
+  no artifact and does not look at what the root holds. The code is shared with `create`, so the two
+  cannot disagree about what a reservation is or when one is refused.
+- **What it answers.** `Created::Created` when it made the reservation, `Created::Resumed` when this
+  implementation's reservation for the same inputs is already there, `CoordError::Reserved` for any
+  other implementation or other inputs. A retry with the same inputs is therefore idempotent, which is
+  what lets a caller whose migration was cut short finish it.
+- **The model is not extended.** `reserve` is the reservation publish step of `Creation.tla` and
+  nothing else of it, so the properties the model checks for that step cover it. What a caller must
+  establish for the artifacts it adds around the reservation is the caller's design, not the model's.
+
+Revert-probes: reserving without the second reading under the exclusion, without the sync of the
+root, without comparing the inputs, and with an overwriting publish each failed the cases built for
+them; the first needed the case where a reserver that waited resumes the reservation the holder made.
+
+[^m7-2]: `M7-2` in [canopy's COMPLETED-CHECKLIST.md](../canopy/COMPLETED-CHECKLIST.md#m7-2) [completed 2026-11-14; `87a52e7`]
+
+## Whether recovery is required is observed with the writer lock tried, 2026-11-14
+
+> **SUPERSEDED in part, 2026-11-18, by "Seventh review fixes: shared discovery probes, the fence as
+> reported, opening under abandonment, the notification poller" below.** The probe takes the writer
+> lock shared, which excludes every writer and no other probe, so one discovery never reads another's
+> probe as a live holder. The rest of this decision stands.
+
+`RecoveryDiscovery::discover_recovery` reports whether recovery is required and why, for any
+participant, as canopy's recovery design states it ([canopy's
+DESIGN-NOTES.md](../canopy/DESIGN-NOTES.md) "Recovery and its discovery, modelled in
+`Coordination.tla`")[^m7-4].
+
+- **The observation is made consistent by the lock.** The participant tries writer exclusion without
+  waiting. A lock it gets means no holder is alive, so the fence, the ownership record and the boot
+  record are read while it holds the lock, with no acquirer able to come between the readings, and a
+  record found is a dead holder's. A lock that is held means a holder is alive, whose record is its
+  transaction, so only the fence and the boot record are read; a holder that finishes a recovery
+  while they are read can make the answer stale in the direction of reporting work that has just been
+  finished, never of missing work that is there.
+- **It is a probe, not a hold.** It drops the lock without the bookkeeping of a release: it sets no
+  fence, replaces no record and advances no generation, so the next acquirer is told exactly what it
+  would have been told had nobody asked. Asking leaves the lock file as the one thing it may create,
+  and a root with no state directory has had no holder, so it is not probed at all.
+- **A participant that holds exclusion is a live holder to itself.** Its own try fails as another's
+  would, so its record is not reported and its fence and restart state are.
+- **What is reported.** The fence, why the state cannot be vouched for, and whether a holder died; the
+  fence is set by an acquirer that finds a record or by an unresolved ending, never by a discovery.
+
+Revert-probes: reporting a record whatever the lock says, not reading the fence, clearing the fence it
+finds and not reading the restart state each failed the cases built for them.
+
+[^m7-4]: `M7-4` in [canopy's COMPLETED-CHECKLIST.md](../canopy/COMPLETED-CHECKLIST.md#m7-4) [completed 2026-11-14; `87a52e7`]
+
+## A count notification on Windows is a lock the system breaks, 2026-11-14
+
+On Windows over the operating system's own filesystem, the file-based implementation's
+`CountNotification` is a lock the system breaks when a writer renames a fresh count over the one
+published, as canopy's design states it (canopy's DESIGN-NOTES.md, "A change to the coordination state
+is delivered as a notification")[^m7-7]. A registration holds no thread and samples nothing while it
+waits: the break is an I/O completion and the deadline a timer, both on the thread pool.
+
+- **The lock is a read-and-handle-caching oplock**, requested with `FSCTL_REQUEST_OPLOCK` on a handle
+  opened for overlapped I/O that shares read, write and delete, and bound to the pool's I/O. A read
+  oplock alone is not broken by a rename over the file, which was measured; the handle-caching one is,
+  from read-and-handle to read.
+- **The break holds the renaming writer until it is answered.** The holder answers it in the
+  completion, with the same control acknowledging at level none, which completes at once and lets the
+  rename go on. A holder that does not answer -- a process whose pool cannot run callbacks, such as one
+  stopped in a debugger -- delays the writer's publication until it closes the handle or the system's
+  break timeout passes. This is the price of being notified and not polling, and it contradicts the
+  property that a reader never stands between a writer and its publication, so
+  `FileFactory::polled` makes a factory's participants take the poller alone.
+- **The break comes before the rename finishes**, so a registration whose lock broke samples again on
+  pool timers, from 250 microseconds and doubling, up to six samples and no later than its deadline,
+  and rings once the count differs or the samples are spent. A break can also be caused by access
+  outside this process; that ring is an allowed early hint, and the caller's resample is what keeps
+  it from changing correctness.
+- **The lock must be on the published file.** After it is granted the file it is held on is compared
+  with the one now at the count's path, and the count is sampled again; if either differs, the
+  registration goes to the poller, because a rename between the open and the grant would leave a lock
+  nothing breaks.
+- **The poller takes the registration, unchanged, wherever this form cannot be made**: the factory
+  polls, the filesystem is not the system's, the count has no file yet (the first publication renames
+  into a name nothing holds, which breaks nothing), the lock is not granted, the deadline has passed,
+  or the count has moved.
+- **An abandonment rings the registrations it leaves**, since nothing breaks for a participant whose
+  own operations are refused and the caller must meet the refusal; the participant keeps a weak list of
+  them for it.
+- **A notice dropped from inside its own ring releases its lock and timer on a thread of its own**,
+  because releasing them waits for their callbacks, and the ring is one.
+- **The lock is outside the seam.** It is made on the system's own file, as `Vfs::open_output` is, so a
+  `FaultyFs` rule does not reach it; the seam says whether it applies with `Vfs::is_os_filesystem`.
+
+Which form a store uses is the caller's, by the factory it gives canopy's `StoreOptions`; nothing
+further is scheduled.
+
+[^m7-7]: `M7-7` in [canopy's COMPLETED-CHECKLIST.md](../canopy/COMPLETED-CHECKLIST.md#m7-7) [completed 2026-11-14; `87a52e7`]
+
+## A failed first registration records possible incompleteness, 2026-11-14
+
+Registration is best-effort, so a failure before an entry is obtained can leave an attached
+participant absent from the registry. The file implementation attempts to record overflow for
+that failure as it does for a full registry, and returns the original registration error. A
+failed update of an existing entry leaves that entry's payload and membership intact and does not
+mark overflow merely because the update failed. The marker remains until the host restarts.
+
+Recording overflow is itself fallible: a filesystem that refuses both writes cannot communicate
+the missing membership to an independent listing. The attachment remains valid and the original
+error remains available to its caller. Tests inject failures during directory creation, claim
+and liveness locking, and payload writing while checking both retained tiers and incompleteness.
+This behavior supports store attachment[^m8-2]; it changes neither admission nor registry lock order.
+
+[^m8-2]: `M8-2` in [canopy's COMPLETED-CHECKLIST.md](../canopy/COMPLETED-CHECKLIST.md#m8-2) [completed 2026-11-14; `87a52e7`]
+
+## Recovery discovery lends a read-only inspection, 2026-11-14
+
+> **SUPERSEDED in part, 2026-11-18, by "Three failures, two events: a panic, a process ending, a
+> host restart" below.** An inspection that unwinds ends the participant, which releases the probe.
+
+> **SUPERSEDED in part, 2026-11-18, by "Sixth review fixes: an unidentified boot, inspection
+> under abandonment, the reported fence, joining an ending epoch" below.** An abandonment of the
+> participant waits for an inspection in progress, so the inspection must not call into its own
+> participant. The rest of this decision stands.
+
+`RecoveryDiscovery::discover_recovery_with` invokes its inspection only when its probe holds
+free writer exclusion, before releasing that probe. The inspection may read caller-owned
+recovery records but must not mutate or acquire exclusion. Held exclusion skips inspection;
+without a state directory there is no probe to lend, so it skips inspection there too.
+Ordinary discovery uses an empty inspection and retains its existing result and no-mutation
+contract. An inspection that unwinds releases the probe through its guard.
+
+This lets canopy report its root work list in the same observation that establishes no live
+writer owns it. No owner record is written and no generation is advanced by the probe.
+The turn-taking implementation is tracked in canopy's [CHECKLIST.md](../canopy/CHECKLIST.md).
+Rationale is in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#discovery-inspection).
+
+## Test support supplies a distinct file coordination implementation, 2026-11-14
+
+The opt-in `test-support` feature makes `FileFactory::alternate` available to process fixtures.
+That factory has its own implementation identity and creation exclusion, while preserving the
+file coordination contract and layout of its other state. `FileFactory::new` retains its canonical
+identity and layout. A root reserved through one factory cannot be attached through the other.
+
+This is a test capability, not an identity override on the canonical factory. The process-level
+refusal is exercised by the writer fixture; the work is tracked in canopy's
+[CHECKLIST.md](../canopy/CHECKLIST.md). Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#alternate-process-factory).
+
+## Incremental upgrade conversion retains the admission gate, 2026-11-14
+
+`Attachment::begin_conversion` unregisters and releases shared tiers, then returns a conversion
+whose gate and tier polls never wait for a lock. Granted holds remain owned until the conversion
+finishes or is dropped; a failed poll releases them. The selected safety judgment cannot change
+after tier acquisition begins. A completed conversion transfers those holds to an upgrade while
+retaining its gate, and `Upgrade::admit_readers` releases it only for reader-safe upgrades.
+
+The blocking `Attachment::upgrade` and the incremental path remain separate specified primitives:
+the blocking baseline uses native waits and reopens safe readers before returning; the incremental
+path lets its consumer publish admission before explicitly reopening them. Both are retained for
+those distinct contracts, not consolidated into polling or retuned for one consumer. This supports
+canopy's schema conversion[^m9-4]; rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#incremental-tier-conversion).
+
+[^m9-4]: `M9-4` in canopy's [COMPLETED-CHECKLIST.md](../canopy/COMPLETED-CHECKLIST.md#m9-4) [completed 2026-11-14; `bb46904`]
+
+## Shared coordination state belongs to a live epoch, 2026-11-14
+
+The shared-memory path is separate from the file-based coordination backend. Its state is a fixed
+layout of aligned atomic words in an unnamed file-backed mapping, with `memmap2` providing the
+native mapping because that facility matches the owned shared-access and lifetime contract. The
+mapping's file has a name reserved to coordination; callers never truncate or remove it while an
+epoch has participants. Separate setup and liveness lock files keep data outside locked spans.
+
+An initializer holds setup exclusively, probes liveness exclusively and retains that probe while
+it creates or recreates state. It clears trust and ownership, sets the recovery fence and publishes
+the ready format only after the shared words are initialized. It records the host boot durably,
+then exchanges the exclusive liveness probe for its own shared liveness while retaining setup.
+Concurrent openers therefore cannot see an initialization gap as a live trusted epoch. Native
+file-backed state deliberately survives mapping closure, but absence of any liveness holder makes
+its prior trust unusable. A damaged inactive instance or mapping is recreated untrusted; a damaged
+live instance or mapping is refused without destructive repair.
+
+The boot record, a missing last participant, incomplete initialization and an unknown state format
+are independent reasons to require recovery. An unknown boot is never vouched for. Abandonment
+releases only that participant's liveness and refuses its later operations; ownership and shared
+records remain for recovery. An in-flight diagnostic keeps liveness serialized with abandonment,
+so a recreated mapping cannot undercut a read through its previous participant.
+
+MemFs uses shared atomic words keyed by the instance identity and modeled boot. Its word storage
+is retained only by participants, and a recreated epoch is fenced just as a native one is. Tests
+separate last-participant exit, host restart, injected initialization failure and loss of the last
+real OS process. The ordinary file backend remains independently selectable.
+This state foundation is recorded in canopy's
+[COMPLETED-CHECKLIST.md](../canopy/COMPLETED-CHECKLIST.md#m10-1). Rationale
+is in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#shared-state-epochs).
+
+## Shared writer holds preserve recovery evidence, 2026-11-14
+
+A shared writer holds the specified VFS exclusion lock and retains its participant's mapping and
+liveness. Its resource table releases every owned lock on abandonment without clearing ownership;
+dropping the original participant does not release resources an outstanding hold still owns. The
+owner is a nonzero acquisition-generation token. Acquisition and release meet on that one word
+with acquire/release RMWs, so a new acquirer observes the predecessor's publication without
+depending on incidental OS-lock or code-generator ordering. Abandoned ownership fences the root
+before the record is replaced. Generation and hold identities advance without wraparound.
+
+The opening count raise is an acquire/release RMW before any effect, and nested work raises only
+once. **UNRESOLVED-MODIFICATION-EVIDENCE** means that an unresolved inner ending fences every
+participant and preserves odd parity for the whole logical modification; a settled outer ending
+cannot erase it. An open modification's dropped hold preserves recovery evidence. Ordinary work
+is refused behind the fence, and only completed recovery publishes a trusted even count and
+clears the fence. Count or nesting exhaustion is an explicit `CoordError::Exhausted`, not a reused
+generation or count; an opening is refused if its closing raise cannot be represented.
+
+The same evidence rule belongs to the established file path. If its fence publication fails, a
+release leaves ownership in place rather than erasing the only record that requires recovery.
+Its native-wait and file-publication mechanisms remain separate from the shared implementation;
+these are correctness repairs to the specified contract, not a new discipline or consolidation.
+
+Discovery's free-exclusion probe is owned by RAII and advances no root generation or record,
+including when the inspection panics. A nonchanging owner RMW supplies the same observation
+ordering as acquisition. A live holder is not reported dead. The virtual filesystem's changed
+boot rejects old holds before any later effect; explicit abandonment remains the separate modeled
+process-death action. Native mapped words use a mutable pointer captured before sharing, and
+that mapping's fixed lifetime bounds every atomic reference. Invalid shared headers cannot be
+vouched for merely by completing a count transition.
+
+This work is the writer/fence/generation part of the shared-memory milestone[^m10-2]. Rationale is
+in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#shared-writer-evidence).
+
+[^m10-2]: `M10-2` in canopy's [COMPLETED-CHECKLIST.md](../canopy/COMPLETED-CHECKLIST.md#m10-2) [completed 2026-11-14; `e0500f8`]
+
+## Shared admission and registry retain one resource lifetime, 2026-11-15
+
+Admission holds the gate shared, then the reader tier shared, releases the gate and takes the
+writer tier shared for write access. Each tier is a distinct OS-lock file, owned by the same
+participant resource table as writer exclusion, so death releases every held tier independently
+of mapped bookkeeping. A conversion unregisters and releases its shared tiers before acquiring
+the gate exclusively. The native blocking conversion remains distinct from incremental polling;
+polling retains partial acquisitions and cancellation drops them without reacquiring attachment.
+Safe polling keeps reader admission closed until its consumer explicitly admits readers; unsafe
+conversion retains the gate and reader exclusion through completion. A changed safety choice is
+refused and releases the partial holds.
+
+Registration belongs to those same attachment/upgrade handles. Mapped slots carry the token,
+declared tiers and immutable payload reference; arbitrary opaque payload bytes live in fresh
+files, so no fixed buffer silently narrows the contract. Every registration and inspection holds
+an entry's nonblocking claim lock, and its registrant retains exclusive liveness from before
+publishing the slot until unregistering. A listing proves liveness under that claim, counts
+claimed/unreadable slots unknown and takes no attachment tier. Updates publish a new payload
+before changing its reference, retain their token, and leave the previous payload intact on
+failure. Unregistration removes the entry before releasing tiers; an abandoned registrant neither
+updates nor erases a reuser's slot. Stale mapped tokens refuse updates.
+
+The persistent epoch ordinal and checked registry sequence prevent reuse of a token on that
+root across last-participant exit. The model's in-process instance is minted again only when
+exclusive liveness proves a fresh epoch, so copied files in an independent filesystem cannot
+alias live word storage. Exhausted or malformed epoch identity is refused rather than reusing
+an earlier registration identity. Registry capacity exhaustion leaves an attachment unregistered
+and marks membership incomplete; a failed first registration also attempts that mark without
+replacing its own error. The incomplete mark survives epoch recreation until a recognized host
+restart. Only an initializer with exclusive liveness removes dead-epoch payload artifacts.
+
+Admission and registry are one work item because `Attachment` and `Upgrade` both require real
+`Registrant` behavior. Neither interface is implemented by a placeholder while its other half
+waits. Native process tests retain a registered reader while an unsafe conversion waits, then
+kill it and require both tier release and refusal to report its old record as live. The coupled
+work is tracked by canopy's shared-memory milestone[^m10-3], with rationale in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#shared-admission-membership).
+
+[^m10-3]: `M10-3` in canopy's [COMPLETED-CHECKLIST.md](../canopy/COMPLETED-CHECKLIST.md#m10-3) [completed 2026-11-15; `e0500f8`]
+
+## Shared count sampling and notifications expose the whole contract, 2026-11-15
+
+`SharedFactory` makes a lazy participant whose construction changes no root data or coordination
+state. First use checks any creation reservation's implementation identity before initializing
+the shared epoch. Its separate creation exclusion and stable `acadia-shared-v1` identity use the
+owned reservation wire format: opaque canonical inputs, creation nonce and implementation. Root
+creation reads before and after exclusion, resumes only identical inputs and publishes the marker
+last; confirmation refuses foreign reservations before relying on shared state. Creation locks
+belong to the participant's abandonment table, and callbacks cannot finish a later artifact after
+abandonment. Initialization never makes abandonment wait behind a blocked initializer.
+
+Sampling is one acquire/release RMW on the mapped count, with no writer lock, syscall or composite
+record on the native fast path. Its release ordering retains the read-before-sample bracket and
+its acquire ordering retains the sample-before-read bracket; only an exclusion holder changes the
+count's value. Untrusted epochs begin odd and only completed recovery admits a trusted even count.
+The virtual backend additionally rejects a modeled old boot, because its old process objects can
+still exist in the test after the model's power loss.
+
+One shared-backend poller per process samples outstanding registrations, with independent bounded
+backoff and a wait while none are outstanding. It rings once for changed count, deadline or failed
+sampling, withdraws registrations on notice drop and contains callback panics. Callbacks and retired
+registrations are dropped outside the poller mutex. No registrant dedicates a thread; default file
+notifications and their Windows oplock path remain independent implementations of the same contract.
+Real process tests require a child publication to change the parent's mapped sample and ring its
+notice, rather than treating a timer ring as evidence of publication.
+
+Generation ranges are reserved durably at epoch creation and renewed only when a live writer
+exhausts its current reservation. The ordinary acquisition remains atomic mapped bookkeeping,
+but cold epochs begin beyond every previously reserved generation. The bounded range record is
+atomically replaced, checked with its complement and never reused after malformed identity or
+exhaustion. This preserves the generation contract across loss of the last participant rather
+than making a consumer infer cache identity from the current implementation's trust behavior.
+
+Public-interface conformance runs the same creation, count, ownership, admission, registry and
+notification cases against canonical file, alternate file and shared implementations over MemFs,
+OsFs and FaultyFs. **ATOMIC-REGISTRY-PAYLOAD-UPDATE** means that a failed replacement preserves the
+prior live payload and token. A torn-write control exposed the file path's in-place update; its
+source repair publishes a fresh record by atomic rename under the existing claim lock, without
+changing its registry lock discipline or replacing the file baseline. This whole-contract
+completion is the count/factory work[^m10-5]; rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#shared-whole-contract).
+
+[^m10-5]: `M10-5` in canopy's [COMPLETED-CHECKLIST.md](../canopy/COMPLETED-CHECKLIST.md#m10-5) [completed 2026-11-15; `e0500f8`]
+
+## Coordination cost and independent backends, 2026-11-15
+
+The raw public-contract comparison measures sample batches and closed writer loops in four real
+processes, alternating backend order across replications. The measured sampling interval excludes
+warm-up and the handoff interval excludes process setup; it includes acquisition, ownership and
+generation bookkeeping, modification opening/closing and release, but no document work. Each
+completed turn is checked against its acquisition generation and modification count, so a timing
+report cannot silently omit a turn or count raise. The Windows run uses the Windows filesystem;
+the Linux run builds and executes from the native ext4 checkout with data and artifacts there,
+not through the Windows-backed mount.
+
+The shared backend reduces sampling cost by eliminating the per-sample file open/read and reduces
+raw writer handoff cost by keeping ownership, generation and count transitions in mapped words.
+Both platform comparisons observe that reduction without a lost generation, completed turn or
+count raise. This finding is about the coordination mechanism, not end-to-end transaction latency:
+the store's journal and document syncs remain their own costs. Finite closed loops cannot establish
+a stationary tail or a fairness promise, and exclusion remains unordered in both implementations.
+
+Store-level process checks exercise interleaved logged/unlogged writes, snapshot visibility, death
+at each durable writer boundary and interrupted schema migration resumed by a target process.
+Canonical file and shared processes refuse each other's roots before changing their reservation;
+their admission identity is part of correctness, not an optional benchmark setting. The common
+strict deadline-only multi-registration control uses the polled primitive, because default Windows
+oplocks can deliver permitted early hints. Default notifications remain covered as hints whose
+consumer samples again rather than inferring the changed condition from callback time alone.
+
+The speculative path's merge-or-delete decision is **retain both implementations independently**:
+the file backend remains the specified default baseline, and the shared factory is explicit opt-in
+with its own root identity and epoch semantics. Its common contract and native process checks prove
+the separate path without authorizing a collapse of the established one. The benchmark and public
+process evidence are the final shared-memory milestone work[^m10-6]; commands and raw report schema
+are in [README.md](../canopy-lock-holder/README.md#coordination-implementation-comparison), and
+rationale is in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#coordination-cost-comparison).
+
+[^m10-6]: `M10-6` in canopy's [COMPLETED-CHECKLIST.md](../canopy/COMPLETED-CHECKLIST.md#m10-6) [completed 2026-11-15; `e0500f8`]
+
+## Sealed native wait capabilities on both platforms, 2026-11-15
+
+The signal owner can lend a native wait capability that safe code cannot use to change its level.
+Windows lends acadia's owned `SealedWaitOnlyEvent`, whose only safe constructor is
+`EventSignal::sealed_wait_only` and therefore records manual-reset provenance; Linux lends
+acadia's owned `SealedWaitOnlyFd`, a duplicate eventfd retained through clones. Neither sealed value offers safe
+borrowed/raw-handle or descriptor extraction, ownership conversion, or an I/O interface. Debug
+output exposes no numeric target identity. Opaque mixed-wait objects retain that same boundary.
+The owner and any previously retained unsealed alias remain able to control the signal.
+
+The safety profile is the type boundary, not platform access rights. Linux eventfd duplicates have
+no wait-only kernel access mode: reading drains the level and writing raises it. Only the explicit
+unsafe `as_waitable_fd` borrow can expose that descriptor, with a contract forbidding I/O, close,
+flag changes and exposure of derived duplicates to mutating code. Windows' published unsafe
+borrow applies the corresponding wait-only restriction to handles. Safe single/mixed waits observe
+readiness without consuming the signal. Linux's sealed watch registers with the existing epoll
+service and never lends a descriptor to its callback; Windows sealed thread-pool activations
+expose rearming but no safe handle route.
+
+Unsealed signal APIs remain distinct lower-layer capabilities: EventSignal's event/handle and
+wait-only APIs, EventFdSignal's AsFd and Signal control operations are retained. Sealing a lent
+value is not a reason to remove the owner's platform surface. The doorbell keeps the mutable
+owner private and only lends sealed capabilities safely. Compile-fail tests pin extraction routes,
+while kernel tests pin level preservation, mixed readiness, clone lifetime and service callbacks.
+This is the native-wait capability work[^g-2], with rationale in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#sealed-native-wait-capabilities).
+
+[^g-2]: `G-2` in canopy's [COMPLETED-CHECKLIST.md](../canopy/COMPLETED-CHECKLIST.md#g-2) [completed 2026-11-15]
+
+## The shared implementation announces its steps to a test-support hook, 2026-11-15
+
+canopy's conformance replay holds each process before each step of the coordination model and
+compares the contract's state after it ([canopy's DESIGN-NOTES.md](../canopy/DESIGN-NOTES.md)
+"The contract's writer actions in the code"). The file-based implementation's steps are
+filesystem calls, which the replay sees through its `Vfs`; the shared implementation's change
+shared words, which it does not. So, with the `test-support` feature, the shared implementation
+announces each such step before it acts[^ac-5]:
+
+- **`SharedFactory::with_hook(hook)`** makes participants that call `StepHook::before` with a
+  `SharedStep` before each step that changes the words, named for the model step it begins:
+  setting the fence on acquiring, replacing the ownership record, reading and publishing the
+  opening raise, reading and publishing the closing raise, the fence an unresolved operation sets,
+  publishing the recovered count, clearing the fence, and clearing the record on release. A nested
+  operation announces nothing, as it changes nothing. A hook may hold a step for as long as it
+  likes. The announcements compile to nothing without the feature, and a factory without a hook
+  is the ordinary one.
+- **`inspect(vfs, root)`** reads the trust, fence, owner, generation and count words as one
+  reading finds them, taking no lock and changing nothing, and finds none while no participant of
+  the current boot has made them. On `MemFs` it finds the in-process words a participant of the
+  same boot made; over the operating system's filesystem it reads the mapped file.
+- **An epoch ends with its last participant.** A participant that dies or detaches while no other
+  is attached ends the words' epoch, and the next participant begins an untrusted, fenced one. A
+  dead holder's record therefore outlives it only while another participant keeps the epoch, which
+  the replay must take into account wherever every process of a trace has ended.
+
+[^ac-5]: `AC-5` in [COMPLETED-CHECKLIST.md](COMPLETED-CHECKLIST.md#ac-5) [completed 2026-11-15; `dfcd5be`]
+
+## MemFs durability reference and replay, 2026-11-17
+
+- **The reference separates live names, durable names and file data.**
+  [MemFsDurability.tla](spec/MemFsDurability.tla) assigns every path an absent, directory or
+  inode-tagged file node in both live and durable trees. File fsync advances data for one inode;
+  directory fsync advances direct names and any carried directory subtree, not file contents.
+  Crash replaces live names and readable bytes with the durable projection.
+- **Carried directory state is part of the contract.** A directory moved after its contents became
+  durable retains a snapshot at the destination even if the old parent is synced first. A directory
+  standing where the durable path still names a file stores synced contents in a carried snapshot
+  until its parent names the directory. Nested carried contents survive only when the relevant
+  parent snapshot is refreshed; the root snapshot keeps descendants that no direct child sync owns.
+- **Rename may leave two durable file names for one inode.** File rename is atomic in the live
+  tree but directory durability is independent. A cross-directory move requires the destination
+  parent to be synced to name the new entry and the source parent to be synced to remove the old
+  one. Syncing the destination parent before the source parent leaves both names after a crash,
+  both referring to the same inode. The reference does not
+  require deduplication or directory-sync ordering across parents.
+- **Unnamed descendants are lost precisely at the unsynced link.** Syncing a directory's own
+  contents does not name that directory in its parent. A crash therefore retains an explicitly
+  named ancestor while dropping descendants whose containing directory name was not synced.
+- **The model is checked through a replay bridge.**
+  [mem_model.rs](src/tests/mem_model.rs) drives MemFs through the same named actions and audits inode
+  references after every step. It checks the four historical defect shapes and normal file, name,
+  directory, rename and removal traces. Scenario witnesses prove the expected states are reachable;
+  controls and probes make file-data, name, carried-snapshot and crash errors fail
+  `ScenarioExpected`.
+
+## MemFs directory removal in the durability reference, 2026-11-17
+
+- **Removing a directory changes only the live tree and the carried snapshots.**
+  [MemFsDurability.tla](spec/MemFsDurability.tla) models `remove_dir` as `RemoveEmptyDir` and
+  `remove_dir_all` as `RemoveTree`. Both leave the durable tree to the parent's next directory sync:
+  a crash before that sync restores the whole removed subtree, and a crash after it loses the whole
+  subtree. `RemoveTree` empties every live path beneath the removed directory in one step, so the
+  live tree never names a child of a missing directory.
+- **Removal discards the carried snapshots at or beneath the removed path.** A snapshot carried by a
+  directory that was moved, or that stands where the durable tree still names a file, describes
+  that directory's contents. Once the directory is removed the snapshot describes nothing, and a
+  directory created later at the same path must start empty rather than adopt it. This holds for
+  an empty-directory removal too, because the snapshot outlives the live entries it was taken from.
+  `MemFs` does the same through `drop_carried_under`.
+- **Scenarios, controls and replay cover each rule.** [MemFsScenarios.tla](spec/MemFsScenarios.tla)
+  witnesses an unsynced recursive removal undone by a crash, a synced one surviving it, and a
+  moved directory recreated empty after either kind of removal. Controls that keep the carried
+  snapshot, leave descendants behind or make the removal durable without a sync each fail, and the
+  probe corpus catches each one. [mem_model.rs](src/tests/mem_model.rs) replays the four scenarios
+  through `MemFs`.
+
+## Review fixes: stale staging names and abandonment during a change, 2026-11-17
+
+- **A publication's staging name being taken never fails it.** `OsFs::publish_new` stages under
+  `<name>.publishing.<process id>-<counter>`, so a sibling can be left by a crashed process whose
+  id this one reuses, with its counter restarted. A taken staging name is skipped for a fresh
+  one, a bounded number of times, and is never removed: in another process-id namespace it may
+  belong to a live publisher. Running out of names fails as `Other`, never `AlreadyExists`, which
+  is the answer that the target itself is taken.
+- **An abandoned file-based participant changes nothing after `abandon` returns.** Every change
+  the file-based implementation makes to a record goes through `FileCoordination::publishing`,
+  which holds the participant's table of holds for its duration and refuses once the participant
+  is abandoned; `abandon` takes the same table. An abandonment therefore waits for a change in
+  progress and, once it returns, no further change lands, as for a dead process whose locks may
+  already be another participant's. A release whose bookkeeping races an abandonment reports
+  nothing, as a death does. The shared implementation's held-resource guard gives the same
+  property. A test harness that parks a call inside a change must make that call fail before it
+  abandons the participant, or the abandonment waits for it forever.
+
+## Second review fixes: lock-free sampling, MemFs naming and lock checks, 2026-11-17
+
+> **SUPERSEDED in part, 2026-11-17, by "MemFs marks travel with what they describe; empty lock
+> ranges; the poller retires outside its lock" below.** A rename does not copy the moved
+> directory's unnamed marks to the new path; they travel with its carried snapshot and apply when
+> it is materialized. The rest of this decision stands.
+
+- **A file-based sample takes no lock.** The abandoned flag sits beside the table of holds as an
+  atomic, set only while the table is held. `alive()` reads it without the table, so a sample --
+  promised to take no lock and wait for no writer -- never waits for a change its own participant
+  has in progress; `publishing`, `take_lock` and `abandon` read or set it under the table, which
+  keeps an abandonment serialized with every change.
+- **File-based creation checks liveness around each artifact**, as the shared implementation does,
+  so a creation whose participant is abandoned while an artifact is made stops there.
+- **MemFs names a moved directory's descendants by its snapshot.** A directory sync marks a path as
+  having no durable name only when the durable tree lacks it after the carried snapshots above it
+  are materialized, so syncing a descendant of a moved directory and then its parent keeps what the
+  move carried. A rename carries the unnamed marks beneath the moved directory to the new path, so
+  a descendant never named by syncing the moved directory stays unnamed after the move. Both are
+  `MemFsDurability.tla` behaviors, pinned by scenarios and replays.
+- **MemFs checks locks atomically with the change they guard.** An operation keeps the lock table
+  from its check of the holds until its change to the tree is made; the table is always taken
+  before the tree, as taking a lock already did. A lock taken while an operation is checked waits
+  for that operation, so a holder never sees its locked bytes change.
+- **The shared implementation's in-process model is keyed as MemFs resolves a path** (`..`
+  applied, prefixes and `.` dropped), so every spelling that reaches one MemFs directory shares one
+  model.
+- **Linux `wait_native` reports a dead descriptor.** Readable data is reported first; otherwise an
+  invalid, failed or hung-up descriptor is an error, as `wait_native_any` reports it, rather than a
+  poll that returns at once until the deadline.
+
+## MemFs marks travel with what they describe; empty lock ranges; the poller retires outside its lock, 2026-11-17
+
+- **An unnamed mark belongs to the directory content it describes.** A rename that carries a moved
+  directory's snapshot carries the marks beneath it with the snapshot, keyed by the destination
+  path, and they apply only when the snapshot is materialized by a sync. Until then the
+  destination's own marks stand, so its old durable contents survive a crash before the parent
+  sync, as `MemFsDurability.tla` requires. A sync that replaces a durable directory -- refreshing
+  it or materializing a snapshot over it -- drops the marks beneath it before the carried ones are
+  adopted, so a mark never outlives the directory it was taken in.
+- **A directory sync keeps marks only beneath children that are live directories.** A path whose
+  name now holds a file, or nothing, has no descendants for a mark to protect, and a stale mark
+  there would drop a file synced in its place.
+- **An empty byte range overlaps no lock.** An operation that touches no bytes -- a zero-length or
+  end-of-file read, an empty append, a truncation to the same length -- is never refused by
+  another process's lock.
+- **A rename of a path onto itself resolves its source**, so a missing source or parent fails as
+  it does on `OsFs`.
+- **The file poller retires registrations outside its lock.** Retired registrations are taken out
+  of the state under the lock and dropped, with their rings run, after it is released, because a
+  registration's drop may withdraw another notice and take the same lock.
+
+## An identical creator finds the store it asked for, 2026-11-17
+
+`Creation::create`, in both implementations, ends with `Created::Existing` when it finds the marker
+under a reservation that names its implementation and records the plan's inputs, at its first
+reading or under the creation exclusion. This is canopy's decision ([canopy's
+DESIGN-NOTES.md](../canopy/DESIGN-NOTES.md) "Store creation is idempotent"), and
+[Creation.tla](../canopy/spec/Creation.tla) is the model it follows.
+
+- **The marker is made durable before `Existing` is returned**, with its directory entry, as
+  `confirm_created` makes it: the marker's creator may have died between making it and making it
+  durable, and a caller that goes on to use the store must not lose it to a crash.
+- **At the first reading it returns without taking the creation exclusion.** The marker is the
+  last artifact and every one before it is durable when it is made, so the store is complete;
+  syncing the marker is idempotent whoever holds the exclusion. The model finds no property that
+  needs the wait, as it found for an opener.
+- **Any other marker is still `AlreadyCreated`**: a reservation of another implementation or
+  other inputs, or none, means the root is another store.
+- **`reserve` is unchanged.** It reads no artifact and so no marker; a caller that makes its store
+  itself decides what a finished one means.
+
+Rationale is in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md), "Finding the store is a success of
+create".
+
+## A creation's own publication leftovers are its artifacts', 2026-11-17
+
+`Creation::create`, in both implementations, reads a sibling that `Vfs::publish_new` stages an
+artifact in -- the artifact's name, `PUBLISHING_INFIX` and a non-empty suffix,
+`is_publication_staging_of` -- as that artifact. A crash during an artifact's publication can leave
+one, and `publish_new` gives it no meaning, so it must not make the root read as holding something
+creation does not make: that would leave a reservation no later call could finish. Like an
+artifact, such a leftover with no reservation still occupies the root, since no creation leaves an
+artifact before its reservation.
+
+- **The convention is named once, in the `Vfs` contract**, and `OsFs` builds its staging names
+  from it; a test holds every name `OsFs` tries to the recognizer.
+- **The model is unchanged.** [Creation.tla](../canopy/spec/Creation.tla) makes an artifact in one
+  step that exists or does not; a staging sibling is how a publication reaches that step, which
+  the model abstracts away, not something under the root that creation does not make.
+- This is what lets canopy publish its marker with `publish_new` while requiring a root that holds
+  nothing but creation's own entries (canopy's [DESIGN-NOTES.md](../canopy/DESIGN-NOTES.md) "Store
+  creation is idempotent").
+
+Rationale is in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md), "Recognizing a publication's
+leftovers".
+
+## A publication is a move on Windows, 2026-11-17
+
+On Windows `OsFs::publish_new` stages and syncs the bytes as before, then gives the staged file
+the target's name with `MoveFileExW` and no `MOVEFILE_REPLACE_EXISTING`. That move fails where
+anything has the name, a file or a directory, so the exclusivity of `publish_new` holds, and the
+file it publishes has one name. The staging sibling is removed only when the move fails. On Unix
+the staged file is still hard-linked and its staging name removed.
+
+- **Why not a hard link on Windows.** A file published as a link whose staging name is then removed
+  could not be replaced by a rename for up to about a second, refused with `Access is denied`. The
+  holder is outside the process -- reproduced with `std::fs` alone, with nothing of ours holding the
+  file -- and is taken to be a scanner of new files; a file made by a rename was never refused. The
+  `Vfs` contract therefore promises that a published file can be replaced by a `rename` as soon as
+  `publish_new` returns: canopy publishes its marker with `publish_new` and its agent stamps
+  replace it.
+- **Every open stays at `std`'s default share mode**, which includes `FILE_SHARE_DELETE`, so
+  unlink and rename behave as on Unix wherever the process alone holds a file. The exception is
+  deliberate: a lock file opened by `open_exclusive` shares nothing, because there the share mode
+  is the exclusion.
+- A test publishes and immediately replaces a file forty times; with the hard link it failed on
+  this host, with the move it has not.
+
+Rationale is in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md), "Moving rather than linking a
+publication on Windows".
+
+## Fourth review fixes: markers, plan names, recovery order, foreign roots and MemFs locks, 2026-11-17
+
+> **SUPERSEDED in part, 2026-11-18, by "Fifth review fixes: recovery's commit point, restart
+> repair, foreign roots and the marker under abandonment" below.** The file implementation's
+> recovery does not record the boot vouched after the count; the shared implementation stores
+> `Vouched` before its count; a shared participant checks the reservation on every acquisition
+> and attachment, not only at first use; and the marker is published under the guard that
+> serializes abandonment. The rest of this decision stands.
+
+A fourth review of the crate, made on 2026-11-17, raised twenty-three findings. Each one that held
+was shown by a failing test, or by a model control that a probe catches, before it was fixed; the
+work is milestones M22 to M27 in [CHECKLIST.md](CHECKLIST.md). Those that did not hold, or held
+only in part, are recorded at the end of this decision.
+
+Creation:
+
+- **Coordination publishes the marker; the maker supplies its bytes.** `ArtifactMaker::marker`
+  makes whatever the marker vouches for and returns the marker's bytes, and `make` is never called
+  for the marker. Coordination publishes them with `Vfs::publish_new` and syncs the root, in both
+  implementations. The marker is therefore complete or absent, which `Created::Existing` and
+  `confirm_created` rely on: a maker's own write and sync made it durable but not atomic, and a
+  write cut short left a prefix that the next creator found and synced as a finished store.
+  Canopy's genesis maker vouches for the store in `marker` and returns the marker's bytes.
+- **A plan's names are compared as a filesystem may compare them.** Two names are the same artifact
+  when they are equal after Unicode simple uppercase folding, or ASCII folding for a name that is
+  not UTF-8, so a plan is portable to a root on a case-insensitive filesystem. A plan is refused
+  when an artifact begins with `RESERVED_PREFIX` in any case, checked on the name's bytes so a
+  non-UTF-8 suffix does not hide it; when two artifacts fold equal; or when an artifact is a
+  publication staging name of another, which a creator would read as that other artifact. A root's
+  reading still recognizes coordination's own entries by their exact bytes, since that is how
+  coordination spells them.
+- **A shared participant abandoned during `reserve` publishes no reservation.** The reservation is
+  published under the mutex that serializes `abandon` with creation holds, after checking that the
+  hold is still in the table and the participant is alive, as the file implementation's record
+  changes are.
+
+Writer exclusion and recovery:
+
+- **The vouched count is recovery's commit point.** [Coordination.tla](../canopy/spec/Coordination.tla)
+  makes the state trusted and settled in one step, `RecCount`, and then clears the fence. The file
+  implementation publishes the vouched even count, records the boot vouched, then removes the
+  fence, and its `trust()` reports the state vouched when the count record is vouched and from this
+  boot, whatever the boot record says. A recovery cut short before the count changes nothing a
+  reader sees; one cut short after it leaves the state trusted and settled and the fence set, so
+  recovery is still required, as the model's state is between `RecCount` and `RecClear`. A sample
+  therefore never reads settled beside state that is not trusted. The shared implementation's
+  count is a compare-and-swap that changes nothing when it fails, and nothing after it can fail
+  before the fence is cleared, so its order is unchanged.
+- **Ending a modification that is not open changes nothing.** `NoModificationOpen` is returned
+  before the hold's state is touched, so it fences nothing.
+- **Discovery on a root with no state directory reports that observation alone.** No holder has
+  existed, so there is nothing to probe and no dead holder: it returns at once, untrusted, with no
+  fence and no holder that died. Reading the owner afterwards could find a first writer that
+  appeared in between and report it dead.
+- **No participant uses a root reserved for another implementation.** The file implementation
+  checks the reservation's implementation when it takes writer exclusion and when it attaches, as
+  the shared one does at first use; an unreserved root is allowed, for the creation path.
+  `SharedState::open`, which skips that check, is crate-private.
+
+Identities and durability of the shared state:
+
+- **File registry tokens are never reused within a process.** The count in a token is advanced by
+  a checked read-modify-write, and running out is `Exhausted`.
+- **The shared state directory's name is durable before any identity is issued from it.** Opening
+  always syncs the root after ensuring `.coord-shared` exists, so a retry after an opener that died
+  before syncing does not rely on an entry a power loss could remove.
+- **The epoch record is replaced whole.** It is written to a staging file, synced, renamed into
+  place and the directory synced, so a write cut short leaves the previous epoch, never a torn one
+  that every later participant would refuse.
+- **A first sample may initialize the shared state.** The sampling contract states the exception:
+  a participant's first use initializes the state it samples, which can wait for another
+  participant's initialization, never for a writer. Every later sample is one atomic operation.
+
+Notification and fault injection:
+
+- **A burst of due notifications costs linear work under the poller's mutex.** Both pollers turn
+  the ringing and quiet identifiers into sets before taking the mutex.
+- **Matchers run with nothing locked.** A predicate may use the decorator it is installed in; only
+  the chosen rule's call count is taken under the lock.
+- **`When::OnCall(k)` fires on call `k` only**, including `u32::MAX`; the call count saturates, so a
+  call past the last countable one is no call `k` names.
+
+The backends:
+
+- **`MemFs::truncate` to a length no buffer can hold is refused** with `InvalidInput`, and the file
+  is unchanged.
+- **`OsFs::metadata` reports a directory's length as zero**, as `Metadata::len` specifies.
+- **On Unix, `publish_new` fails if the staging name cannot be removed**, since the file would
+  otherwise have two names. The contract states that a failure other than `AlreadyExists` may leave
+  the file published whole, as a crash after its publication would.
+- **A `MemFs` lock belongs to the file it was taken on.** Holds are keyed by the file's identity,
+  so a lock follows its file through a rename, and two names of one file share its locks. A lock on
+  a file that a crash erased no longer blocks a file made later at that name.
+- **A `MemFs` rename between two names of one file changes nothing**, as POSIX `rename` specifies.
+  A crash can leave two durable names for one inode (see "MemFs durability reference and replay").
+- **The durability reference marks a removed directory's path replaced.**
+  [MemFsDurability.tla](spec/MemFsDurability.tla) gives a directory recreated where one was removed
+  no base in the durable tree, so a sync of its parent followed by a crash does not restore the
+  removed directory's children. The scenario `remove-tree-recreate-in-place` witnesses it, the
+  control `removal-keeps-the-path` and its probe fail without it, and
+  [mem_model.rs](src/tests/mem_model.rs) replays it through `MemFs`.
+
+### Findings that did not hold, or held only in part
+
+- **Relaxed counters.** The staging-name counters of `publish_new` and of the file implementation's
+  records, and the count in a registry token, only hand out distinct values. Every ordering gives a read-modify-write on one location a total order,
+  which is all uniqueness needs, and none of them publishes other memory. The acquire-release
+  convention is for atomics that order other data, so `Relaxed` stays.
+- **Liveness in `begin_conversion` and `admit_readers`.** The review reported success paths without
+  a liveness check. `begin_conversion` releases the attachment's locks and returns a conversion
+  whose first poll checks liveness before reporting any lock held. `admit_readers` only releases the
+  gate, which an abandonment has already released, so success reports nothing false. The cached
+  answers of `gate` and `tiers` did need the check, and have it.
+- **A first sample can wait.** The review read it as a broken promise. Initializing eagerly was
+  rejected, because a shared participant then touches the root before it refuses a reservation of
+  another implementation; the contract instead states the first-use exception above.
+- **A partial marker.** The review proposed that coordination wait for the creation exclusion
+  before trusting a marker. The defect was in the maker's contract, which promised durability but
+  not atomicity, so the fix moved the marker's publication into coordination and left the reading
+  unchanged.
+- **MemFs locks across a crash.** A test asserted that a crash keeps a lock on a name whose file
+  the crash erased. That followed from keying locks by name, so the test was restated: a lock on a
+  file that survives the crash is kept, and one on a file the crash erased blocks nothing.
+- **An atomic no-replace rename on Unix.** The review suggested one for `publish_new`. It is not
+  portable to every filesystem a root may live on (see "A publication is a move on Windows"), so the
+  link stays and a failure to remove the staging name fails the publication.
+
+Rationale is in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md), "The fourth 2026-11-17 review".
+
+## Fifth review fixes: recovery's commit point, restart repair, foreign roots and the marker under abandonment, 2026-11-18
+
+> **Corrected in part, 2026-11-19:** The final-link rule below applies to `metadata` and
+> `exists`, not every path operation. A listing describes the link entry; on Unix `rename`
+> and `remove_file` act on the final entry without following the link.
+
+A fifth review of the crate, made on 2026-11-18, raised ten findings and two suspicions, five of
+them against fixes of the fourth. Each one that held was shown by a failing test before it was
+fixed, except where noted; the work is milestones M28 to M31 in [CHECKLIST.md](CHECKLIST.md). What
+did not hold, or held in part, is recorded at the end.
+
+Writer exclusion and recovery:
+
+- **Recovery is two steps, as [Coordination.tla](../canopy/spec/Coordination.tla)'s `RecCount`
+  and `RecClear` are.** The file implementation publishes the vouched even count, which makes the
+  state trusted and settled together, then removes the fence. It does not record the boot vouched:
+  a step after the count that could fail on a root with no fence would leave trusted, unfenced
+  state behind an error that says recovery is still required. A failure to remove the fence marks
+  the hold fenced, so its release leaves the fence.
+- **The shared implementation stores `Vouched` before its count.** A sample that reads the even
+  count synchronizes with its compare-and-swap and so sees the state vouched; a death between the
+  two leaves vouched state with an odd count, which the contract allows and which the dead
+  holder's ownership still fences. A failed compare-and-swap restores the previous `Vouched`.
+- **An acquisition repairs state from another boot resumably.** It reads the generation, writes it
+  advanced, and only then remakes the boot record for this boot. Until the generation is readable
+  the record from another boot is what lets the next acquisition read an unreadable generation as
+  zero; remade before it, an acquisition cut short would leave every later one refusing the
+  generation as malformed for the rest of the boot.
+- **A shared participant reads the reservation on every acquisition and attachment**, as the file
+  participant does, so one that used a root before another implementation reserved it is refused
+  after.
+
+Creation:
+
+- **The marker is published under the guard that serializes abandonment.** `make_artifacts` takes
+  the publication from its implementation: the file implementation publishes through `publishing`,
+  which `abandon` waits for, and the shared one under the creation table `abandon` clears, with the
+  creation's hold still in it. No marker is published once `abandon` has returned, as no
+  reservation is.
+- **Plan names fold by the Unicode simple uppercase mapping.** `char::to_uppercase` is the full
+  mapping; where it is several characters the simple mapping is the character itself, except for
+  the Greek letters with ypogegrammeni, which map to their titlecase letters. `simple_uppercase`
+  supplies those, so every pair a case-insensitive filesystem compares equal is a duplicate.
+
+The backends:
+
+- **`metadata` and `exists` follow symbolic links; `read_dir` does not.** The `Vfs` contract
+  states it: every path operation resolves a link, so a store root that is a link to a directory is
+  a directory, while a listing names entries without resolving them and reports a link as
+  `FileType::Other`. A Unix test pins both.
+- **`OsFs::read` and `read_at` of a directory fail as `IsADirectory` on Windows**, where opening a
+  directory as a file is refused with access denied; the contract names the kind, and the
+  conformance case no longer accepts `PermissionDenied`.
+- **A Linux range lock converts its offsets checked.** `LockSpan` bounds a range to `i64::MAX`,
+  which a 64-bit `off_t` holds; a platform with a narrower one refuses the lock rather than locking
+  other bytes.
+- **`MemFs` drops a replacement mark once the path's absence is durable.** A directory sync that
+  makes a child durably absent removes the marks at and beneath it, unless a carried snapshot is
+  there, so creating and removing names does not accumulate marks.
+- **A `MemFs` read refused by a lock copies nothing.**
+
+### Findings that did not hold, or held only in part
+
+- **`metadata` should describe a link itself.** The review read the entry taxonomy as requiring
+  it. Canopy's `Store::init` asks `metadata` whether a root is a directory, and a root reached
+  through a link must be one, so the contract was made explicit instead of changed.
+- **Swapping the shared stores only reverses the discrepancy.** It reverses it to vouched state
+  with an odd count, which the sampling contract permits: an odd count is never mistaken for a
+  settled one.
+- **A shared participant can still be granted exclusion on a root another implementation reserves
+  while it holds exclusion.** Implementations share no lock by design (see "Creating a root
+  through the file-based implementation"), so no check made by one can serialize with another's
+  reservation. A root's implementation is settled by its reservation before operational use:
+  canopy confirms creation before it acquires. Checking on every call closes the case the review
+  found, a participant that used the root before the reservation existed.
+- **No deterministic test pauses between the shared recovery's two stores.** The step hook's
+  vocabulary has no step there, and adding one is a change to an interface agreed with the
+  engineer; the order is argued above instead.
+
+Rationale is in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md), "The fifth review, 2026-11-18".
+
+## Sixth review fixes: an unidentified boot, inspection under abandonment, the reported fence, joining an ending epoch, 2026-11-18
+
+A sixth review of the crate, made on 2026-11-18, raised eight findings and one suspicion. Each one
+that held was shown by a failing test before it was fixed; the work is milestones M32 to M35 in
+[CHECKLIST.md](CHECKLIST.md). What did not hold, or held in part, is recorded at the end.
+
+Recovery and discovery:
+
+- **A vouched count names its boot.** The file implementation refuses to publish a vouched count
+  where the filesystem cannot identify a boot, as it refuses to record the boot vouched, so a
+  recovery there fails, changes nothing and leaves ordinary work refused. A count published
+  without a boot could never be read back as vouched, so a recovery that published one would
+  report success over state no participant trusts. The shared implementation refuses the same
+  case before it changes anything.
+- **An abandonment waits for a discovery inspection in progress.** Both implementations run the
+  inspection under the guard `abandon` takes -- the file implementation's table of holds through
+  `publishing`, the shared one's hold table with the probe still in it -- so the probe is not
+  released, and no writer acquires, while the inspection runs. The inspection must therefore not
+  call into its own participant, which the contract states.
+- **Discovery reports the fence as it is.** The shared implementation reported a fence wherever
+  the count was odd; `RecoveryNeed::fenced` says whether the fence is set, and a holder that died
+  mid-modification is reported through `holder_died`, which already makes recovery required.
+  A contract case holds both implementations to it.
+
+Shared state:
+
+- **A participant joining an epoch that ends while it joins decides again.** Over `MemFs` the
+  epoch's words live only as long as a participant does, so a joiner that finds them gone after
+  its liveness probe saw a participant opens again from the start, now as the first. A native
+  joiner holds the setup lock from its probe to its join, so no initializer runs between them and
+  it joins the words the last participant left, as it would had it joined just before that one
+  left.
+- **An abandoned participant records no incomplete membership.** The best-effort record a failed
+  first registration leaves is published under the hold table `abandon` clears, and only while
+  the participant is alive.
+
+The backends:
+
+- **`MemFs` drops replacement marks inside a carried directory too.** A sync into a carried
+  snapshot prunes the marks for children it made absent there, as a sync of the durable tree does.
+- **`OsFs::read_at` reserves its buffer fallibly**, so a range larger than memory can hold is
+  `StorageFull` rather than an abort.
+- **`OsFs::remove_file` of a directory fails as `IsADirectory` on Windows**, which refuses it with
+  access denied; the conformance case asserts the kind.
+
+### Findings that did not hold, or held only in part
+
+- **A failed fence removal leaves discovery and the recovering hold disagreeing.** On a root with
+  no fence, a recovery whose fence removal then fails leaves state that is trusted and settled,
+  with no fence, while its writer still holds exclusion. That is the state
+  [Coordination.tla](../canopy/spec/Coordination.tla) is in between `RecCount` and `RecClear` when
+  no fence was set, and discovery reports what the model reports there: no recovery required,
+  since the writer is live. The hold refuses its own ordinary work, and its release sets the
+  fence, so the failure is never lost. Skipping the removal of an absent fence, which the review
+  proposed, is the change canopy's replay refused on 2026-11-18.
+- **Joining a native epoch whose last participant leaves.** As above: the setup lock serializes
+  the join with any initializer, so the joiner continues the epoch rather than finding a gap in it.
+
+Rationale is in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md), "The sixth review, 2026-11-18".
+
+## Seventh review fixes: shared discovery probes, the fence as reported, opening under abandonment, the notification poller, 2026-11-18
+
+> **SUPERSEDED in part, 2026-11-18, by "Eighth review fixes: a hold from an ended boot, the
+> recovered count, a missing generation, mutexes free of filesystem calls" below.** An opening also
+> holds the participant mutex while it makes the state directory and the setup lock, before its
+> wait, so nothing an opening does reaches the disk once `abandon` has returned. The rest stands.
+
+A seventh review of the crate, made on 2026-11-18, raised seven findings and one suspicion. Each
+one that held was shown by a failing test before it was fixed, except where noted; the work is
+milestones M36 to M39 in [CHECKLIST.md](CHECKLIST.md).
+
+Discovery and trust:
+
+- **A discovery probe takes the writer lock shared.** Writers take it exclusively, so a probe that
+  gets it still shows no writer is alive and still keeps one from acquiring while the observation
+  and its inspection run; two probes no longer exclude each other, so one discovery in progress never
+  makes another report a dead holder as a live one. In both implementations.
+- **The fence reported is the fence word.** `RecoveryNeed::fenced` and `Acquired::fenced` in the
+  shared implementation read the fence word itself; `StateSnapshot::fenced` stays the diagnostic
+  that also counts untrusted state, and it is what refuses ordinary work.
+- **A shared participant that cannot identify its boot samples odd.** It can vouch for nothing, so
+  its sample is the count with its low bit set; the sample is still one atomic read-modify-write.
+
+Opening the shared state:
+
+- **A joiner that cannot find a live epoch's words fails.** Over `MemFs` the words are found by the
+  boot and instance; a joiner whose lookup misses probes the liveness lock again, under the setup
+  lock it still holds, and opens again only if no participant remains. A live epoch whose words it
+  cannot find is an error, never a reason to retry or to initialize over it.
+- **An abandonment waits for an opening's durable work, never for its wait.** An opening takes a
+  participant mutex once it holds the setup lock, checks there that its participant is not
+  abandoned, and keeps the mutex until it returns; `abandon` sets its flag and then takes the
+  mutex. So an abandonment does not wait behind an opening blocked on another participant's setup,
+  and once it returns that opening changes nothing on disk.
+- **Registering a shared notification makes no filesystem call under the poller's mutex.** The full
+  liveness check, which on a backend other than the operating system's reads the boot identity, is
+  made before the mutex is taken; under it, only the abandonment flag is read. A filesystem whose
+  operation drops a notice therefore cannot stop the poller.
+
+`MemFs` and the file registry:
+
+- **A rename never carries a file as a moved directory's snapshot.** A directory made where a moved
+  ancestor's snapshot still holds a file is a new directory; moving it on carries nothing from that
+  snapshot.
+- **A live registry entry whose record cannot be read is unknown.** Once an entry's liveness lock is
+  refused, any failure to read its record counts it unknown, as a record that does not decode does;
+  failures to take or probe the locks still fail the listing.
+- **A Windows oplock break whose acknowledgement cannot be issued rings and releases its lock.**
+  Closing the handle answers the break as acknowledging it does, so the renaming writer is not held
+  until the caller drops its notice. No test provokes the failure, which needs the system to refuse a
+  control on a handle it has just completed.
+
+Rationale is in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md), "The seventh review, 2026-11-18".
+
+## Eighth review fixes: a hold from an ended boot, the recovered count, a missing generation, mutexes free of filesystem calls, 2026-11-18
+
+> **SUPERSEDED in part, 2026-11-18, by "Ninth review fixes: restart as process end, handoff,
+> reservations, carried sync, event and oplock capabilities" below.** `wait_native` takes only a
+> manual-reset `EventSignal` capability, not arbitrary event handles, and oplock cleanup has a
+> process-wide worker before native registration; if that worker cannot start, registration uses the
+> poller rather than granting a lock it cannot close safely.
+
+> **SUPERSEDED in part, 2026-11-18, by "Three failures, two events: a panic, a process ending, a
+> host restart" below.** Every filesystem ends the processes a restart ends, so a hold from before
+> a restart cannot act after it; the boot check bound to a file hold, and the shared participant's
+> boot check over a filesystem that is not the operating system's, are removed.
+
+An eighth review of the crate, made on 2026-11-18, raised nine findings, two of them against fixes
+of the seventh. Each was shown by a failing test before it was fixed, except where noted; the work
+is milestones M40 to M43 in [CHECKLIST.md](CHECKLIST.md).
+
+File coordination:
+
+- **A file hold is bound to the boot it was taken in.** Over a filesystem that is not the operating
+  system's, a restart is simulated and does not end the process that held the lock, and a lock file
+  whose name the restart lost can be made again and taken by a successor while the old hold keeps
+  the old file. Every step of the hold therefore checks that the boot is still the one it was taken
+  in, and refuses as abandoned when it is not: its release drops its lock and does nothing else.
+  The check is skipped over the operating system's filesystem, where a restart ends the process.
+- **Recovery rounds the count a sampler sees, not the one stored.** An untrusted record samples
+  odd whatever it holds, so a never-published count samples `1`; rounding the stored `0` would
+  publish `0`, below a sample already taken. The vouched count is the sampled value rounded up to
+  even, as `RecoveredCount` in [CoordinationOperations.tla](../canopy/spec/CoordinationOperations.tla)
+  rounds `Visible`.
+- **A missing generation beside this boot's record is refused**, as an unreadable one is: within
+  a boot nothing loses it, so its absence cannot show which generation is next. It is read as zero
+  only when the boot record is being remade or the boot cannot be identified.
+
+Shared coordination:
+
+- **No filesystem call is made under a shared participant's mutexes to read the boot.** The boot
+  is read before the hold table or the liveness slot is taken, and under them only the abandonment
+  flag is read; a filesystem whose boot read calls back into the participant no longer stops it.
+  The publications made under the hold table stay under it: that is what makes `abandon` wait for a
+  change in progress, and a filesystem that calls back into the participant from one of those is not
+  supported.
+- **An opening's bootstrap is gated against abandonment too.** It makes the state directory and the
+  setup lock file under the participant's opening mutex, then waits for the setup lock, which opens
+  the file without making it, and takes the mutex again once the wait ends.
+- **A panic while a poller samples a participant is that sample failing.** Both pollers contain it
+  and ring the registration, as for any failed sample, and go on serving the others.
+
+Windows and tests:
+
+- **An oplock acknowledgement that fails in either way closes the handle before the ring runs.**
+  Closing the handle is the other answer to a break; an acknowledgement refused at once and one
+  that completes with an error are both answered so, and the ring runs only after the handle is
+  closed, so a ring that waits for the renaming writer cannot hold it. A successful acknowledgement
+  completes with status zero, which was observed before the error completion was given meaning. No
+  test provokes either failure.
+- **`wait_native` on Windows takes a `NativeEvent`.** It is sealed to `Event`, `WaitOnlyEvent` and
+  `EventSignal`; a wait on a mutex or a semaphore would take it, which a wait that only observes
+  must not. A `compile_fail` example holds the bound.
+- **The reservation-abandonment test asserts unconditionally**: that the publication was reached,
+  and that `abandon` did not return while it was under way. A revert-probe that published the
+  reservation without the guard failed it.
+
+Rationale is in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md), "The eighth review, 2026-11-18".
+
+## Three failures, two events: a panic, a process ending, a host restart, 2026-11-18
+
+> **SUPERSEDED in part, 2026-11-18, by "Eleventh review fixes: immutable process views and
+> unwind-safe native boundaries" below.** A crash cannot change the identity of an existing
+> `MemFs` view. `simulate_restart` returns the distinct successor view; `simulate_crash` ends the
+> caller and returns no replacement.
+
+> **SUPERSEDED in part, 2026-11-18, by "Tenth review fixes: abort-strategy notification callbacks"
+> below.** `catch_unwind` isolates a callback only in an unwinding binary. The workspace release
+> profile uses `panic = "abort"`, so a callback panic in a release binary ends the process and no
+> later notification is promised there.
+
+Three failures are told apart, and each is mapped onto one of the two events every formal model
+already has: `Terminate(p)`, one process ending, and `Crash`, the host restarting, which ends every
+process and releases every lock ([CoordinationBehavior.tla](../canopy/spec/CoordinationBehavior.tla)
+`CrashLeavesNoLiveProcess`). No model gains an event; the filesystems and the coordination are made
+to behave as the models already say. The decision was reached in
+[DESIGN-SESSION-2026-11-18-crash-kinds.md](design-sessions/DESIGN-SESSION-2026-11-18-crash-kinds.md).
+
+- **A host restart ends every process.** Unsynced storage is lost, the boot identity changes, every
+  lock is released, a lock wait in progress never completes, and nothing a process from before the
+  restart issues takes effect after it. The `Vfs` contract states this for every backend. `OsFs`
+  has it from the operating system. `MemFs::simulate_crash` implements it: every process view made
+  before the crash is ended -- its locks released, its waits failed, its later operations refused --
+  and only views made after the crash act. A crash that loses storage while processes keep running
+  is not a state any host reaches, so `MemFs` does not offer one.
+- **A process that has ended issues nothing.** The `Vfs` contract states it; `MemFs::abandon`
+  implements it by refusing the abandoned view's later operations as well as releasing its locks.
+- **A panic that unwinds through a coordination participant ends that participant**, as `abandon`
+  does: its locks are released, its records stay as they stand, and it refuses every later
+  operation. A guard that keeps bookkeeping (a writer hold, a creation hold, a registry entry, an
+  admission or upgrade hold, a discovery probe) checks `std::thread::panicking()` when dropped and,
+  if it is, ends the participant instead of releasing cleanly. A participant mutex that a panic
+  poisoned ends the participant and refuses with `Abandoned`; a process-wide mutex -- a poller's,
+  the shared-state model table -- protects scheduling rather than a participant's state, recovers
+  from poison, and says so where it is taken. This is the same for `panic = "unwind"` and `"abort"`,
+  so the library is correct under either strategy, and an in-process test can show it.
+- **Code acadia does not own is run under `catch_unwind`** wherever acadia runs it on a thread of
+  its own, as rings, samples and watch callbacks already are.
+- **The workspace's own binaries build with `panic = "abort"`** in release, where a panic is then a
+  process ending in fact. A library cannot choose its consumers' strategy and does not try to.
+- **The coordination depends on the contract, not on boot checks.** Once every backend ends the
+  processes a restart ends, the boot check bound to a file hold and the shared participant's boot
+  check over a filesystem that is not the operating system's are removed.
+
+The storage model, [MemFsDurability.tla](spec/MemFsDurability.tla), models no processes or locks,
+and its `Crash` is unchanged. The work is milestones M44 and M45 in [CHECKLIST.md](CHECKLIST.md).
+
+## Ninth review fixes: restart as process end, handoff, reservations, carried sync, event and oplock capabilities, 2026-11-18
+
+> **SUPERSEDED in part, 2026-11-18, by "Eleventh review fixes: immutable process views and
+> unwind-safe native boundaries" below.** The process view invoking a crash is ended permanently;
+> the fresh identity is carried by `simulate_restart`'s returned value rather than substituted
+> into an existing value.
+
+A ninth review of the crate, made on 2026-11-18, raised ten findings. All ten held. They are split
+across three implementation milestones because the first two exposed the shared crash/process
+contract, the next five concern coordination and platform boundaries, and the last three concern
+creation, fault injection and a regression test. The crash and panic decision is
+"Three failures, two events: a panic, a process ending, a host restart" above.
+
+Restart and stale capabilities (M44):
+
+- **A restart ends every `MemFs` process view.** `simulate_crash` releases every lock, wakes every
+  wait with `ProcessEnded`, ends every pre-restart view and gives the controller a fresh process
+  identity. A view that has ended refuses every later operation. A wait across a crash therefore
+  cannot take exclusion on an inode whose name was lost, and an old registry attachment cannot
+  update or remove a successor's entry. The fix is at the filesystem contract, not a boot check in
+  each coordination path.
+- **The boot comparisons in coordination are gone.** File holds no longer carry the boot they were
+  taken in, and shared liveness no longer compares a modeled boot to the epoch. A backend liveness
+  observation still reaches the VFS, but the VFS is what ends its process views.
+
+Shared state and boundaries (M46):
+
+- **Opening publishes the `SharedState` before the final opening guard leaves.** `abandon` cannot
+  return after liveness was acquired but before the participant knows about the state. It still
+  never waits for an opening blocked on another participant's setup lock.
+- **A generation renewal requires the reservation it is renewing.** A missing record or one whose
+  limit differs from the mapped limit is malformed. Only a first reservation may use zero for an
+  absent record, so renewal cannot issue an old generation.
+- **A sync follows a carried ancestor even when the durable ancestor is absent.** The carried
+  directory is the anchor, so syncing a directory below it cannot materialize a stale file it
+  replaced and then fail halfway.
+- **`wait_native` takes only a manual-reset `EventSignal` capability.** An auto-reset event or a
+  borrowed wait-only handle cannot enter its safe API, because waiting on one can consume the
+  level. A `compile_fail` example pins that bound.
+- **Oplock teardown has a process-wide worker before native registration.** If the worker cannot
+  start, registration falls back to polling. A failed acknowledgement submits handle and ring
+  teardown to that worker, which closes the thread-pool I/O object before it invokes the ring; no
+  callback-time thread spawn can fail after the oplock is granted.
+
+Creation and fault injection (M47):
+
+- **A NUL in an artifact name is an invalid plan.** It is refused before reservation, publication or
+  any native pathname call.
+- **A replacement corruption of `read_at` is bounded to the undecorated read's length.** A
+  zero-length or past-EOF read remains empty, and a one-byte read remains one byte; whole-file
+  `read` corruption keeps its existing unrestricted replacement rule.
+- **The marker-abandonment test is synchronized unconditionally.** It joins the abandonment
+  worker, requires the publication hook to run, asserts that `abandon` could not return while the
+  publication was under its guard, and checks the permitted creation outcome and final marker.
+
+All ten findings held. No finding is recorded as "did not hold". Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md), "The ninth review, 2026-11-18".
+
+## Tenth review fixes: interrupted renewal, participant boundaries and platform capabilities, 2026-11-18
+
+A tenth review of the crate, made on 2026-11-18, raised seven findings. All seven held and are
+addressed by M49 in [CHECKLIST.md](CHECKLIST.md).
+
+- **An interrupted generation renewal resumes an exact one-block-ahead reservation.** If the
+  durable reservation is the mapped limit plus one block, renewal first syncs the directory and
+  adopts that limit. Missing, behind and all other mismatched reservations remain malformed, so
+  the recovery path cannot reissue a generation.
+- **Participant poison recovery never recursively takes a participant mutex already held.** A
+  shared acquisition reads boot identity and snapshots liveness before taking the hold table;
+  after poison ends the participant, the abandoned result returns without a second `holds` lock.
+- **A shared participant owns abandonment once.** The public participant and every clone of its
+  shared state use one atomic flag, so a panic unwinding through a writer, registry, admission or
+  creation guard refuses both shared-state and creation operations afterward.
+- **A Windows oplock registration has one teardown owner.** Its timer, I/O, ring and cleanup
+  sender move under one registration mutex. Notice withdrawal, callback teardown and channel
+  failure cannot divide those resources between two callers; native registration failure preserves
+  the ring for the poller.
+- **A sealed Windows wait capability carries manual-reset provenance.** acadia's public sealed
+  event wrapper can be constructed only from `EventSignal`, whose backing event is manual reset;
+  reset-mode-blind capabilities from the Windows dependency are refused.
+- **A notification callback is contained only when its binary unwinds.** acadia runs callback and
+  sample closures through `catch_unwind`, so an unwind-strategy binary survives the panic and may
+  deliver later notifications. The workspace release profile uses `panic = "abort"`; there the
+  same panic ends the process before containment can run, and the public contract promises no
+  later delivery. A library does not override or reinterpret its consumer's panic strategy.
+- **`MemFs` crash invalidation is a process-identity prefix.** One cutoff ends every identity from
+  every earlier boot without retaining one entry per historical process. Only explicitly
+  abandoned identities from the current boot occupy the per-view ended set, and the next crash
+  subsumes and clears that set.
+
+Rationale is in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md), "The tenth review, 2026-11-18".
+
+## Eleventh review fixes: immutable process views and unwind-safe native boundaries, 2026-11-18
+
+An eleventh review of the crate, made on 2026-11-18, raised nine findings. All nine held and are
+recorded as M50 in [COMPLETED-CHECKLIST.md](COMPLETED-CHECKLIST.md).
+
+- **A `MemFs` process identity is immutable.** `simulate_crash` ends the caller and discards
+  nondurable storage; `simulate_restart` performs that crash and returns a distinct fresh process
+  value. `FaultyFs<MemFs>` provides the corresponding policy-preserving successor decorator, so
+  callers reopen their higher-level objects through a new view rather than reusing a stale one.
+- **State-side abandonment reaches participant-owned creation.** `SharedState` holds a weak route
+  to the public participant's creation table. A writer, registry, admission or creation guard
+  abandoned through shared state therefore clears an in-progress creation lock even while its
+  artifact maker is paused elsewhere.
+- **Registry claim locks are unwind guards.** A listing panic ends the file participant and releases
+  every hold owned by it; an ordinary return drops only the current claim. No numeric claim can be
+  stranded by escaping inspection code.
+- **Oplock callback destruction is outside registration ownership.** Notice withdrawal extracts a
+  pending ring under the mutex and drops it after unlocking, so a ring destructor may abandon the
+  participant and notify its watcher without recursively taking the registration mutex.
+- **Native callback context is panic-restoring and sample-failing.** The Windows thread-pool scope
+  restores its thread-local callback marker through RAII, contains an escaping callback unwind and
+  treats a panicking sample as a failed sample, so its registration rings and later native
+  registrations remain usable.
+- **A public sealed event can make a sealed thread-pool wait.**
+  `SealedWaitOnlyEvent::threadpool_wait` transfers its known manual-reset target into
+  `SealedThreadpoolWait` without exposing a raw or reset-mode-blind handle. The test exercises the
+  same public constructor a consumer uses.
+- **Fault selection and range replacement are borrowed.** `FaultyFs` borrows the selected rule;
+  `read_at` copies at most the undecorated result length from replacement bytes and performs no
+  full-policy or full-replacement clone for that operation.
+- **A lock-wait test proves entry into the wait.** The crash and process-abandonment tests receive a
+  positive signal from the conflicting-lock loop while it still owns the lock table, then end the
+  process. A removed post-wake check cannot pass by racing a late-starting worker.
+- **Interrupted final renewal uses the same saturated next limit as publication.** A durable
+  `u64::MAX` reservation is the exact successor of every mapped limit close enough that one more
+  block saturates; missing, behind and unrelated values remain malformed.
+
+Rationale is in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md), "The eleventh review, 2026-11-18".
+
+## Eleventh review follow-up: teardown ownership and unwind containment, 2026-11-18
+
+A follow-up review of the M50 work raised eight findings. All eight held and are recorded as M51 in
+[COMPLETED-CHECKLIST.md](COMPLETED-CHECKLIST.md).
+
+- **Windows callback teardown transfers discarded rings with native resources.** A callback thread
+  sends one cleanup object carrying the timer, I/O, and a ring marked either run or discard before
+  any user destructor executes. If the worker channel is gone, a separate cleanup thread owns that
+  object. Destructor panic is contained after the native callback has no self-wait left to perform.
+- **Every file-registry claim is an RAII value.** Registration update, first registration,
+  unregistration and listing all keep the same claim guard through VFS/publication work. A panic
+  ends that participant and releases the claim; an ordinary return releases it directly.
+- **Process-wide pollers discard participant state one item at a time under panic containment.**
+  Retired registrations and sampled participant clones may own arbitrary VFS destructors; none can
+  unwind the file or shared poller worker and strand its running state.
+- **Shared model liveness drops before model words.** `SharedState` declares the live lock owner
+  before `words`, so the last ordinary drop releases liveness only after its shared model remains
+  discoverable through the field-owning phase and before an opener can observe both conditions as a
+  stranded live epoch.
+- **Native registration-time samples have the settling sample's failure rule.** A sample panic or
+  error at initial oplock registration makes native registration fail closed and returns the ring to
+  the poller, rather than unwinding out of `notify`.
+- **Windows review tests prove the native source.** The panic observer records that its callback did
+  not run on `acadia-coord-poller`, and the withdrawal case asserts the count is not polled after
+  registration before teardown begins.
+- **Wait-entry failure cleanup releases its blocker before scope join.** The holder is an option;
+  missing the positive entry signal releases the lock and then panics, so a regression fails the
+  assertion rather than hanging the scoped thread harness.
+- **The fault-predicate test uses a weak fixture route.** Its policy can reach the decorator during
+  a call, but no strong self-reference survives the worker or test scope.
+
+Rationale is in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md), "The eleventh review follow-up,
+2026-11-18".
+
+## Final eleventh review fixes: temporary ownership and layer precedence, 2026-11-18
+
+A final M50/M51 review raised five findings. All five held.
+
+- **A process-wide notification worker owns no VFS destruction path without containment.**
+  Retired registrations and every temporary participant clone are discarded one value at a time
+  under `catch_unwind`. Ordinary sampling return and deadline-expired early exits use the same
+  rule, so a VFS destructor cannot end the worker while leaving its running flag set.
+- **Participant lock maps are detached from their mutex before destruction.** Shared release,
+  public-participant abandonment and shared-state abandonment remove or take owned lock values
+  under the mutex, release that guard, then destroy the values. A `VfsLock` destructor may call
+  back into the same participant without recursively taking the map mutex.
+- **A decorator does not run after an ended wrapped process.** `Vfs::check_process` is the
+  backend liveness hook with a no-op default. `MemFs` implements the ended-process refusal;
+  `FaultyFs` forwards the check before matching a rule or running an observer. A successor
+  process uses the same retained policy because it is a new decorated process view.
+- **Oplock withdrawal releases native ownership before user ownership.** Every stopping path
+  closes or transfers the timer and I/O before discarding a ring capture. Callback-thread cleanup
+  owns the complete bundle off the callback; ordinary teardown performs the same ordering in
+  place. Neither path lets a publisher in ring destruction wait on its own still-held oplock.
+- **An initial native sample failure is a notification, not a registration failure.** Failure to
+  install native registration returns the ring to the poller. After registration succeeds, a
+  changed, unavailable or panicking validation sample releases native resources and runs the ring
+  exactly once, including a one-shot failure with a count that would otherwise remain unchanged
+  until the deadline.
+
+Rationale is in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md), "The final eleventh review
+follow-up, 2026-11-18".
+
+## Final review fixes: asynchronous delivery, complete cleanup and restart ordering, 2026-11-18
+
+A final GPT-6.2 Astra review of the M50-M52 work raised seven findings. All seven held.
+
+- **Every native notification ring runs off the registering caller.** A failed initial validation
+  sample transfers the timer, I/O and ring to the cleanup worker. The worker releases native
+  ownership before running user code, while ordinary withdrawal retains its native-first in-place
+  cleanup.
+- **Shared abandonment owns no live value while its mutex is held.** Creation locks, ordinary
+  holds and the liveness lock are all detached before any arbitrary destructor runs. Destruction
+  continues category by category under containment, including on an already-unwinding thread;
+  cleanup never depends on starting another thread.
+- **Caught panic payloads are not destroyed on a process-wide worker.** `catch_contained` and
+  `run_contained` forget hostile payloads after catching them, so a payload whose own `Drop`
+  panics cannot escape the containment boundary. Both pollers and native callback/ring paths use
+  this boundary.
+- **Ended-process precedence belongs to the raw backend.** `MemFs` checks process identity before
+  path and range validation, and trait defaults such as `open_output` ask the backend before
+  returning `Unsupported`. A decorator therefore preserves one error ordering rather than
+  creating it.
+- **A fault policy's deterministic counters are shared by restarted process views.** Selection
+  checks the wrapped process before and after matchers run, and an ended view does not consume a
+  `When` schedule. A predicate paused across restart cannot apply the old fault or duplicate the
+  successor's one-shot fault.
+- **Timeout assertions in scoped concurrency tests cannot strand their own waiter.** A missing
+  crash or abandonment wake releases the conflicting blocker before the assertion unwinds and
+  joins the scope.
+
+Rationale is in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md), "The final review follow-up,
+2026-11-18".
+
+## Teardown availability and restart commit ordering, 2026-11-18
+
+A final GPT-6.2 Astra review of the M50-M53 work raised four findings. All four held.
+
+- **Every participant path uses per-value contained destruction.** File and shared participant
+  abandonment detach their lock maps before cleanup, then discard each `VfsLock` through the same
+  panic-payload-safe boundary. The file registry can therefore unwind through abandonment
+  without a second lock-destructor panic escaping the process.
+- **Unwind cleanup needs no late resource.** `coord::discard` catches each value's destructor on
+  the current thread, even while another panic is unwinding. It neither creates a thread nor leaks
+  ordinary lock values when thread creation would be unavailable; hostile panic payloads alone
+  are forgotten after their first unwind is caught.
+- **A fault schedule commits under the wrapped process's restart ordering.** `Vfs::commit_process`
+  is the object-safe point for state changes that must occur with one process-liveness decision.
+  `MemFs` holds its lock-table mutex while the commit runs, so process end is ordered wholly
+  before or after `FaultyFs` consumes a `When` count. Matchers remain outside this critical
+  section, and observers run after the committed fault decision.
+- **Cleanup regressions observe attempts, not only map contents.** The shared-abandonment test's
+  creation, hold and liveness fixtures each publish a destructor count before panicking. A no-op
+  cleanup or a map-emptying leak fails even when the test later scrubs retained fixture values.
+
+Rationale is in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md), "Teardown availability and restart
+commit ordering".
+
+## Merge review fixes: ordinary release and native notification hints, 2026-11-19
+
+A MAI Code 2 review of the full `origin/main` merge surface raised two findings. Both held.
+
+- **Every owned lock release is a participant event.** File and shared participants expose one
+  ordinary release path: remove the lock from the participant table, destroy it under the
+  containment boundary, and abandon the participant if that destructor panics. Multi-lock
+  owners continue their remaining releases, while participant abandonment has already detached
+  every sibling value. A destructor that is the first panic therefore cannot leave a live
+  participant retaining stale exclusion.
+- **Deadline-only tests and native hints assert different guarantees.** The polled factory is
+  used when the test means to prove that an unchanged count cannot ring before a deadline.
+  Default native Windows notification is allowed to deliver an early hint; that path proves the
+  result is safe by resampling the unchanged count. A caller's correctness depends on the
+  resample, not on the native event's source.
+
+Rationale is in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md), "The merge review follow-up,
+2026-11-19".
+
+## Full review fixes: admission liveness and worker-owned capture destruction, 2026-11-19
+
+A full GPT-6.2 Astra review raised two findings. Both held.
+
+- **Admission transitions observe abandonment caused by gate release.** File and shared
+  attachment construction, conversion, safe upgrade and reader admission check participant
+  liveness after a temporary gate or old tier is released. A contained lock-destructor panic
+  may abandon the participant; it can never leave behind an attachment or upgrade that claims
+  to hold tiers which the participant already released.
+- **Linux epoll workers own final entry destruction through containment.** When a callback
+  self-withdraws, the last service-owned `Arc<Entry>` is discarded one value at a time through
+  the same panic containment used for other arbitrary user state. Callback captures can panic
+  while being destroyed without ending the epoll worker or leaving `Service::workers` claiming a
+  worker that died. A later watch on the same service remains deliverable.
+
+Rationale is in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md), "The full review follow-up,
+2026-11-19".
+
+## Corrected full review fixes: durability, cleanup and contract alignment, 2026-11-19
+
+The corrected full-review report raised twelve items. Eight required code or integration changes
+and four aligned public documentation with behavior the code and its protocols already permit.
+
+- **MemFs fsync names direct root files.** A file directly beneath the implicit root has no parent
+  directory the caller can sync, so fsyncing the file makes both its bytes and that already-named
+  root entry durable. Nested files still require their containing directory to publish the name.
+- **Shared sampling uses the current boot observation.** The count is forced odd when the boot read
+  for that sample is unavailable or differs from the opened epoch; trust captured at open cannot
+  outlive a later inability to identify the boot.
+- **Registry cleanup precedes registration success.** Claim-drop abandonment is observed before a
+  token is returned, and unregister contains claim-acquisition/publication/destructor panics while
+  it still releases the entry's liveness lock and the attachment's remaining tiers.
+- **Large OsFs reads fail before large reservation.** `read_at` refuses an owned result larger than
+  256 MiB with `StorageFull`, so host overcommit policy cannot turn one call into an allocation
+  kill. Larger reads are made in bounded chunks.
+- **Abandonment precedes local capability errors.** File hold and upgrade operations check
+  participant liveness before recovery, nesting or admission-state errors, matching the public
+  participant contract.
+- **Process hooks survive replay decoration and public admission is exercised.** Canopy's Recorder
+  forwards `check_process` and `commit_process`; admission regressions inject destructor failure
+  into the gate acquired by the same public attach call rather than testing a helper in isolation.
+- **Notification docs name hints, rename docs name every affected parent.** Early native hints are
+  permitted and require resampling; cross-directory moves sync the destination parent for the new
+  name and the source parent for removal of the old one.
+- **Platform contract limits are stated at the public API.** Unix lock process-death release is
+  qualified by inherited open descriptions after fork. `Signal::lower` guarantees reset
+  completion but no independent Windows acquire/release edge; protocols use their own atomics for
+  that synchronization.
+
+Rationale is in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md), "The corrected full-review follow-up,
+2026-11-19".
+
+## UTF-8 logical path components, 2026-11-19
+
+Acadia's public logical component surfaces are UTF-8 `str`/`String` values. Every normal component
+of a `Path` passed through `Vfs` must be valid UTF-8 and contain no NUL. A backend reports
+`InvalidInput` when an input path violates that rule, before fault matching or any other decorator
+behavior is applied. Directory entries are returned as `String`; a native directory entry that
+cannot be represented is a refusal of the listing, not a lossy conversion.
+
+Physical roots and prefixes remain backend locators because the OS backend must receive an
+operating-system path and the caller owns where that root lives. The locator does not relax the
+contract for normal components. Acadia does not adopt Canopy's narrower lowercase ASCII grammar:
+it owns the portable UTF-8 boundary, while a dependent may impose an additional grammar before
+calling Acadia.
+
+The contract separates storage mechanics from name policy. A future Acadia name policy may encode or
+map arbitrary UTF-8 components, but the mapping would be an explicit higher layer with authoritative
+metadata, recovery and collision rules; `OsFs` and `MemFs` do not implement one implicitly. The
+current `Vfs` and creation contracts preserve caller component spelling after validation.
+
+## Creation marker size includes staging headroom
+
+Creation rejects a marker exceeding `CreationPlan::MAX_MARKER_BYTES` before reservation on every
+backend. The UTF-8 byte budget leaves room in a 255-byte component for the full publication
+suffix, independent of the current process id and sequence number. This limit applies to the
+marker, not to the other artifact names.
+
+## Extended component identity
+
+Two logical components name the same sibling if and only if their UTF-8 byte sequences are
+equal. For valid UTF-8 this is also equality of Unicode scalar sequences. The storage-name
+hash takes those exact bytes. Neither lookup nor hashing folds case or normalizes Unicode.
+Distinct spellings may coexist under one parent even when the backing filesystem would treat
+them as one name. The CSV mapping preserves each original spelling; equality of storage
+hashes alone never establishes equality of logical names.
+
+## Extended component storage format v1
+
+This is the persistent contract for a directory managed by the extended-name resolver, not
+the grammar of native VFS paths. Supply one logical component as valid UTF-8 data, before
+path parsing. Empty input, dot components, separators, NUL and noncharacters are data too.
+Apply the following rules independently to each sibling; insertion order and host OS do not
+affect its physical spelling.
+
+1. Use the original spelling directly only for 1 through 212 bytes matching the entire ASCII
+  expression `[a-z0-9_-]+`, or for the literal `.store`. Exclude the DOS device names `con`,
+  `prn`, `aux`, `nul`, `com0` through `com9`, and `lpt0` through `lpt9` from the direct set.
+  The length ceiling leaves room for target-prefixed publication staging. `.store` is a
+  direct marker, not resolver metadata. All other dotted names are encoded, not rejected.
+2. Otherwise use `.acadia-h1-` followed by all 64 lowercase hexadecimal digits of SHA-256
+  over the exact component bytes. No length, delimiter, salt, BOM or terminator is added.
+  For example, `abc` stays `abc`; the empty component becomes
+  `.acadia-h1-e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`.
+  The literal logical name of that generated file is itself encoded. Never use a collision
+  suffix: two different logical byte strings claiming one physical name are an error.
+3. Reserve the entire physical `.acadia-` prefix for the resolver digest namespace and the
+  exact resolver control names `.names.owner`, `.names.csv`, `.names.lock` and `.names.stage`.
+  No caller gets a direct spelling in these namespaces or in the `.coord` or dotted staging
+  namespaces.
+  A pre-existing host alias (including a differently cased directory entry) is not proof
+  that a target belongs to the caller. Never overwrite or adopt an unowned alias.
+
+**Sidecar bytes.** Each managed parent stores its own regular file `.names.csv`.
+Version 1 is ASCII without BOM, comma-delimited, LF after every record including the last,
+no quoting, whitespace padding or blank records. Its exact first line is
+`acadia_names_v1,logical_utf8_hex`. Each subsequent row is `physical,logical_utf8_hex`:
+the actual physical component, then two lowercase hex digits per original UTF-8 byte in
+order (zero digits for empty). Hex makes NUL, CR, LF, commas and quotes round-trip without
+CSV parser dialect assumptions. Include exactly one binding per registered logical name,
+direct names included. Sort rows by increasing unsigned physical ASCII bytes. For example,
+the complete contents for a directory containing just the logical name `abc` are:
+
+```csv
+acadia_names_v1,logical_utf8_hex
+abc,616263
+```
+
+**Ownership and recovery.** A managed parent first publishes `.names.owner` as the exact
+bytes `acadia_names_owner_v1\n` and makes its directory entry durable. A map or fixed stage
+without that owner is unowned even when the CSV is syntactically valid. Absence of the sidecar
+means no registered bindings, not a license to infer logical names from disk. A header alone
+is a valid empty map once ownership exists. Unsupported headers, malformed rows, invalid
+UTF-8, duplicate or out-of-order keys, and any spelling that does not recompute from its
+recorded bytes fail closed. Never reconstruct the CSV by scanning hashes. Existing raw layouts
+require an explicit adoption or migration decision; opening a directory through the resolver
+does not silently convert it.
+
+Serialize binding changes per parent across processes. Publish a complete replacement CSV
+atomically and durably before publishing its new child. A binding without a child reserves
+the spelling for the same logical bytes; it is not a successful lookup or listing entry.
+An interrupted create may resume that binding. For removal, durably remove the child before
+releasing the binding. Uncommitted stages are not authoritative. Metadata and raw VFS
+internals are never returned as logical children. Readers must observe consistent binding
+and child ownership; a hash or native case-insensitive match alone is insufficient.
+
+## Explicit selection of managed creation
+
+> **SUPERSEDED in part, 2026-11-20, by "Mapped name resolution is internal to Acadia".** The
+> sentence below that directs callers to look up and list through `ComponentDirectory` is no
+> longer part of the public contract.
+
+The caller selects the namespace contract: `create_managed` and `confirm_managed_created`
+use exact logical names and the per-parent mapping, while `create` and `confirm_created`
+use raw artifact names. A [managed maker](src/coord/creation/managed.rs) receives the logical
+name for dispatch and an absent `artifact` leaf inside an attempt directory that coordination
+atomically claims. Claiming is exclusive across PID namespaces and the short name leaves room
+for a maker's own publication staging. Coordination accepts only an exact file or directory
+entry at that leaf and places it at the resolved final path while its participant is live; a
+stale maker may only finish its private attempt. A maker error is followed by removal and a
+parent sync of that claim; a process death leaves the attempt for retry recognition because no
+owner can prove its writer has stopped. Look up and list managed children through
+[ComponentDirectory](src/names.rs). An OS-backed root is resolved to an absolute path once and
+all later resolver operations retain it. The coordination reservation remains common to both
+APIs; it identifies the coordinating implementation, not a naming mode. Raw names use a portable
+Win32-safe component grammar, including the full byte ceiling and reserved device spellings,
+with space-padded DOS stems classified by their trimmed stem. Managed names accept arbitrary
+valid UTF-8 because native paths receive only resolver-owned physical spellings. Control
+entries, a present CSV, and every existing root child are validated without writes before the
+participant lock is acquired. Completed managed creation is found from its owned marker before
+an incomplete-creation plan whitelist is applied. Confirmation validates ownership read-only
+and acquires `.names.lock` without creating it. A visible CSV entry is parent-synced before its
+fixed stage is reused. Native resolver locks open the final entry without following links or
+reparse points. A caller must consistently select the same namespace contract for its root.
+
+## Mapped name resolution is internal to Acadia, 2026-11-20
+
+The public `Creation` contract accepts logical managed artifact names through a creation plan,
+passes a logical name and an attempt-private path to its maker, and confirms a logical marker.
+It does not expose name-map lookup, listing, physical paths, ownership metadata, control entries,
+or mapping rules. The names module, component directory, physical-name type, version codec and
+name-map store remain crate-private implementation details. Coordination uses the resolver only
+after acquiring its own exclusion and returns no mapping capability to the caller.
+
+A durable owner record selects the versioned codec before its CSV is decoded or changed. CSV
+encoding and control-file publication belong to the selected name-map store, while component
+directory operations answer only semantic questions needed by creation. A future mapping version
+or store revision therefore changes this internal boundary rather than Acadia's public `Creation`
+API. Physical control and staging names are resolver-owned storage protocol, not members of the
+mapped logical namespace and not names a public caller may adopt.
+
+## A bounded lock wait is a separate acquisition mode, 2026-12-03
+
+> **SUPERSEDED in part, 2026-12-10, by "A timed-out wait's request may hold the lock for no
+> caller"** ([below](#a-timed-out-request-may-hold-for-no-caller)). Two claims below overstate
+> what Unix gives: that a wait that runs out "fails without leaving a hold", and that a worker's
+> empty grant acquire and release are stutters of the public contract. A timed-out call holds
+> nothing, but its kernel request can still hold the lock briefly for no caller, which other
+> acquisitions can meet; the contract and `BoundedLock.tla` now state that hold. Read that
+> decision before relying on either claim.
+
+The bounded form is a new operation, not a change to the existing unbounded one. `Vfs::lock`
+and `Waiting::Wait` still wait without a bound, with no cancellation and no promised order.
+`Vfs::lock_until` takes an absolute `Instant`, and `Waiting::Until` passes that same point in time
+through every lock of one coordination acquisition. A wait that runs out returns
+`VfsErrorKind::TimedOut` at the filesystem seam and `CoordError::TimedOut` at the coordination
+seam. `Waiting::Never` continues to return `WouldWait`. These errors say what happened without
+making an upper layer infer it from the clock, which preemption makes unreliable. A passed
+deadline may still coincide with an immediately available lock on a backend; otherwise it fails
+without leaving a hold.
+
+`WriterExclusion::acquire`, `Admission::attach` and `Attachment::upgrade` are the acquisitions
+that accept `Waiting`; creation retains its direct unbounded wait. One deadline therefore covers
+all locks an `attach` or `upgrade` takes. A failure releases every lock already taken by that
+operation. An `upgrade` consumes and releases its attachment before waiting, so a timeout leaves
+the participant detached, exactly as a `WouldWait` does. `TimedOut` carries no stronger promise
+than the rest of `CoordError`: a refusal changes nothing except what the operation's contract
+already gives up on failure.
+
+Windows uses `LockFileEx` on a handle opened with `FILE_FLAG_OVERLAPPED`. The bounded caller waits
+for the `OVERLAPPED` event, cancels the pending operation with `CancelIoEx` at the deadline, and
+waits for the request to finish before dropping its state. A request that finishes successfully
+won the race with cancellation and is kept. The guard waits for `UnlockFileEx` on that handle.
+M60's probe establishes that a pending file-lock request is cancellable; if it is not, this part
+of the decision returns to the engineer before an implementation is built on it.
+
+On Linux and the other Unix targets, one uninterruptible kernel wait is shared by all bounded
+waiters for the same lock in one process. The process keeps one waiter set per path spelling,
+mode and span, ordered only by deadline for expiry. That ordering never chooses a grant.
+Waiters join and remove themselves independently of the thread, which continues its kernel wait.
+Once the thread acquires the lock, it publishes one grant and wakes every waiter. Whichever waiter
+runs first claims it; there is no selected waiter and no promised order. A claim that wins the
+race with its deadline keeps the guard. If every waiter expires before a claim, the thread
+releases the grant at once and ends. If more waiters remain, it opens another description it
+owns and waits again. The kernel keeps the thread in the ordinary waiter order; the thread never polls
+or makes an additional acquisition attempt. Unbounded and never-waiting calls do not join the
+set. This is an implementation of the VFS contract, not part of that contract: files, handles
+and the filesystem namespace are only how native locks are named and transferred.
+
+A bounded waiter whose participant is abandoned still waits until a grant or its deadline; the
+existing post-acquisition liveness check drops a late grant. `MemFs` implements the same public
+behavior with a timed condition-variable wait, including `ProcessEnded` when its process view
+ends. `OsFs` has no process view. `FaultyFs` and canopy's `Recorder` forward `lock_until`
+explicitly, as they do the other lock operations; acadia's capability-free `Bare` test backend
+retains the trait's `Unsupported` default.
+
+`BoundedLock.tla` is the public bounded-wait contract. `WaiterQueue.tla` models the Unix mechanism
+and refines that contract, so the queue, worker and claim slot do not leak into canopy's
+coordination or acquisition models. The model's grant step is visible; a worker's empty grant
+acquire and release are stutters. The Rust synchronization is additionally checked with loom.
+The alternatives and their tradeoffs are in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md) "A
+bounded wait and its Unix waiter set".
+
+## <a id="a-copy-shares-no-storage"></a>A copy shares no storage with its source, 2026-12-09
+
+`Vfs::copy_file(from, to)` copies the whole contents of the file at `from` into the file at `to`,
+creating `to` if absent and replacing its contents if present, and returns how many bytes it
+copied. Like `write`, its result is durable only after `to` is fsynced, and a new name only after
+its parent is; `from` is unchanged. A failed copy may leave `to` holding nothing or any prefix of
+the source, so a caller treats a failed destination as garbage.
+
+**The destination's data is written as new data**, as `write` would write it: the copy never asks
+the filesystem to share the source's storage -- no reflink, no block clone, no server-side copy
+that may clone. A caller copies a file to have a second copy that survives damage to the first;
+storage the two share is one copy (engineer, 2026-12-09). This rules out the faster platform calls
+that may share blocks without saying so, with no flag to refuse it: Linux `copy_file_range`
+reflinks on Btrfs and XFS, and Windows copy operations block-clone on ReFS and Dev Drive volumes
+from Windows 11 24H2 and Windows Server 2025. It also rules out Rust's `std::fs::copy` and
+`std::io::copy` between files, which use `copy_file_range` on Linux and clone files on macOS.
+
+**`OsFs` offloads the copy only where the platform guarantees no sharing**, and otherwise copies in
+bounded chunks through its own buffer:
+
+- On Linux, `sendfile` moves the bytes inside the kernel as ordinary writes; it never remaps the
+  source's extents.
+- On Windows, `CopyFile2` with `COPY_FILE_NO_OFFLOAD`, only when the destination's volume is local
+  and its file system does not report `FILE_SUPPORTS_BLOCK_REFCOUNTING`. Such a volume cannot
+  share blocks between files; ODX is refused because an array may implement it by sharing, and a
+  remote volume is refused because a server-side copy may clone on the server.
+- Elsewhere, and on any volume that fails those tests, the chunked copy.
+
+**The copy is trusted** (engineer, 2026-12-09): it is not read back. A copy that silently went wrong
+is found the way any damaged file is, by the digest check of a read or a scrub above this seam.
+
+**Every backend copies.** The default implementation is the chunked copy over the backend's own
+`read_at`, `write` and `append`, so `MemFs` and any backend without a native copy follow the
+contract with no code of their own. A decorator forwards it explicitly, for the reason given at
+`lock_exclusive`: inheriting the default would turn a wrapped backend's offload back into a chunked
+copy. `FaultyFs` intercepts it as `FaultOp::CopyFile`, matched on the destination, the file the
+copy writes: `Fail` writes nothing, `ShortWrite` leaves a prefix of the source and reports
+`WriteZero`, and `Corrupt` writes the source's bytes altered, modelling a copy that went wrong
+without saying so.
+
+The work is [vfs-copy-contract](COMPLETED-CHECKLIST.md#vfs-copy-contract) and
+[osfs-copy-offload](COMPLETED-CHECKLIST.md#osfs-copy-offload). Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#a-copy-that-shares-no-storage).
+
+## <a id="a-timed-out-request-may-hold-for-no-caller"></a>A timed-out wait's request may hold the lock for no caller, 2026-12-10
+
+A bounded acquisition that times out returns `TimedOut` holding nothing: the caller has no guard
+and leaves the waiter set. Its request may outlive the call. On Unix one kernel wait serves all of
+a process's bounded waiters on a lock, and no Unix lock wait can be stopped without a signal handler
+or a helper process, both rejected for this design
+([DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#a-bounded-wait-and-its-unix-waiter-set)). When the
+last waiter leaves, that wait stays queued; if the kernel then grants it, the lock is held for no
+caller until the worker sees that no waiter is left and releases it, at once. Any other acquisition -- in this process or another, waiting or not -- may meet that brief
+hold, as it may meet any holder: a `Waiting::Never` call is refused with `WouldWait`, and a waiting
+call waits a little longer. A bounded waiter that joins before the release may take the grant over
+instead. Windows cancels its request before it returns `TimedOut`, so it leaves no such hold;
+`MemFs` waits on a condition variable and has none either (engineer, 2026-12-10).
+
+This is the public contract, so a caller and a test may rely only on it. A timed-out call is not
+followed by a guaranteed-free lock: a caller that must get in afterwards waits, and the hold is
+always released, so a call that waits is let in once the holder is gone. What is never permitted
+is a refusal with no hold at all: a stray hold is still a hold, compatible with the others by mode.
+
+[BoundedLock.tla](spec/BoundedLock.tla) states this as the *stray hold*: a hold made by a bounded
+request for no caller, taken only while a bounded call of that mode has asked, compatible with
+every other hold, ended by a bounded waiter's grant taking it over or by its release. It adds a
+call that will not wait, refused only when its mode conflicts with some hold, a stray one included.
+The client property `AStrayHoldEnds` says a stray hold with no bounded waiter left to take it over
+is released. [WaiterQueue.tla](spec/WaiterQueue.tla) projects the worker's pending grant onto the
+stray hold and refines the contract. Its witness `Witness_ANonWaitingCallMeetsAnUnclaimedGrant`
+reaches a non-waiting call refused by that grant after a timeout while no caller holds the lock,
+the sequence the Linux test failure found. Its controls show the checks can fail: hiding the
+grant from the projection fails the refinement at that refusal, and a worker that keeps an
+unclaimed grant fails `AStrayHoldEnds`.
+
+The tests that asked for an immediate `Waiting::Never` grant after a timeout -- the coordination
+contract case and the cross-process case -- instead let in a `Waiting::Wait` call within a bound.
+An unbounded call joins no waiter set, so it cannot take the stray hold over; it shows that the
+hold ends, not that a waiter adopted it. The Unix-only test that the worker releases an unclaimed
+grant, and the Windows test that a cancelled request holds nothing, keep their stronger platform
+assertions. The work is the timed-out-wait item[^unix-timed-out-wait-holds-nothing]. Rationale is
+in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#a-stray-hold-in-the-public-contract).
+
+[^unix-timed-out-wait-holds-nothing]: [unix-timed-out-wait-holds-nothing](COMPLETED-CHECKLIST.md#unix-timed-out-wait-holds-nothing)
+    [completed 2026-12-10]
