@@ -92,6 +92,8 @@ RelevantRemoveNodes == IF PlanningResidueActive THEN removeNodes ELSE NoPrep
 \* Versions something other than a blob replica names. A blob version outside this set is
 \* never named again -- every step writes the generation or a version already named -- and
 \* collection removes all of it together, so the view keeps only whether a replica holds any.
+\* Damage recorded on such a version is never read again, so the view keeps none of it:
+\* VersionRank is injective only on this set.
 NamedVersions ==
     ({0, gen}
      \cup {RelevantPrep[index].ver : index \in DOMAIN RelevantPrep}
@@ -137,7 +139,8 @@ RankedDocuments ==
       [document \in Docs |-> [replica \in Ptr |-> VersionRank(ptrDur[document][replica])]],
       [document \in Docs |-> [replica \in Blob |-> BlobClass(blobLive[document][replica])]],
       [document \in Docs |-> [replica \in Blob |-> BlobClass(blobDur[document][replica])]],
-      [document \in Docs |-> [replica \in Blob |-> RankedVersions(blobDamage[document][replica])]],
+      [document \in Docs |-> [replica \in Blob |->
+          RankedVersions(blobDamage[document][replica] \cap NamedVersions)]],
       RankedSwaps(RelevantPrep), RelevantRemoveNodes, nodeLive, nodeDur>>
 
 RelativeTransaction ==

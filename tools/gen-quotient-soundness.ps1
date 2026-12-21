@@ -113,6 +113,10 @@ $configs = @(
     @('QuotientSoundness-ReportedRepair', 'SharedPublicationCheck-ReportedRepair', $false,
       'One read reports a damaged blob and a writer repairs it', 'evidence',
       @{}, 'all', 'backlog'),
+    @('QuotientSoundness-DamagedIngest', 'SharedPublicationCheck-ContentIngest', $false,
+      'Two staged writes, the first copied to a damaged replica and then collected', 'milestone',
+      @{ MaxDamages = '1'; MaxWrites = '2'; MaxRequests = '2'; NPtr = '1'
+         PublicationsFail = 'FALSE'; StorageFaultsBudgeted = 'TRUE' }, 'garbageDamage'),
     @('QuotientSoundness-Control-ViewForgetsTheFence', 'SharedPublicationCheck-TransactionUnits', $true,
       'Negative control: the checked view forgets the fence, which recovery reads', 'item', @{})
 )

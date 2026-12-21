@@ -37,7 +37,7 @@ function Write-Config {
 
 $families = @('coordination', 'publication', 'recovery', 'transaction')
 $perturbations = @(
-    'garbageLive', 'garbageDur', 'forgotten', 'older',
+    'garbageLive', 'garbageDur', 'garbageDamage', 'forgotten', 'older',
     'shared', 'cache', 'intent', 'planResidue'
 )
 

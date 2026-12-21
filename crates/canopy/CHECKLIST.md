@@ -221,6 +221,10 @@ Completed; archived as [M20R](COMPLETED-CHECKLIST.md#publication-review-fixes).
 
 Completed; archived as [M20S](COMPLETED-CHECKLIST.md#full-sweep-findings).
 
+## M20T -- Model review fixes after the full sweep
+
+Completed; archived as [M20T](COMPLETED-CHECKLIST.md#post-sweep-review-fixes).
+
 ## M20+ -- TLA futures
 
 Work on how the models are checked that waits until the milestones above are done.

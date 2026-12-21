@@ -35,6 +35,19 @@
 '@
         }
         @{
+            Name     = 'double-fault-keeps-staging-in-flight'
+            Base     = 'SharedPublication-DoubleFault-OneClient-SingleDocIngest'
+            Kind     = 'INVARIANTS'
+            Property = 'HaltedInstancesDoNotStage'
+            Def      = 'SpDoubleFault'
+            Old = @'
+             THEN StagingHandleEnds(p)
+'@
+            New = @'
+             THEN UNCHANGED <<stagePhase, stageReplica, stageCopyDamaged, stageOwner>>
+'@
+        }
+        @{
             Name     = 'recovery-unit-double-fault-keeps-store-healthy'
             Base     = 'SharedPublication-Witness-ARecoveryUnitFails'
             Kind     = 'PROPERTIES'

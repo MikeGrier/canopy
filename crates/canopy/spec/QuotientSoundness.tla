@@ -6,7 +6,8 @@
 (* The first copy of the composition explores the reduced model. The      *)
 (* second is given a perturbation of the first: the same state but for one *)
 (* thing the view forgets -- a gap between versions, blob versions nothing *)
-(* names replaced by others, the count moved by two, an older remembered  *)
+(* names replaced by others, damage on a version nothing names dropped,   *)
+(* the count moved by two, an older remembered                             *)
 (* generation, request intent no step can read, the cached revision, or    *)
 (* abstract transaction cells moved together. One copy then steps, and the *)
 (* other must answer with a step that reaches the same view and gives      *)
@@ -27,7 +28,7 @@ CONSTANT SoundnessFocus
 CONSTANT SoundnessPerturbation
 
 ASSUME SoundnessPerturbation \in
-    {"all", "gap", "garbageLive", "garbageDur", "count", "cells", "shared",
+    {"all", "gap", "garbageLive", "garbageDur", "garbageDamage", "count", "cells", "shared",
      "cache", "forgotten", "older", "intent", "planResidue"}
 
 VARIABLES
@@ -63,7 +64,8 @@ StateFacts ==
       Witness_ARecoveryCompletesAllUnits, Witness_ADirectoryDebtUnitRuns,
       Witness_AWriterIsRefusedBetweenRecoveryUnits,
       Witness_ATransactionRemovesANode, Witness_ARecoveryRemovesANode,
-      Witness_ADirectoryIsCreatedAndRenamed, Witness_ARecoveryCreatesADirectory>>
+      Witness_ADirectoryIsCreatedAndRenamed, Witness_ARecoveryCreatesADirectory,
+      NamedContentHasAHealthyReplica>>
 StateFactsB ==
     <<B!DurablePointerHasBlob, B!LivePointerHasBlob,
       B!LivePointersHaveTheirNode, B!DurablePointersHaveTheirNode, B!EveryDocumentHasAMajority,
@@ -81,7 +83,8 @@ StateFactsB ==
       B!Witness_ARecoveryCompletesAllUnits, B!Witness_ADirectoryDebtUnitRuns,
       B!Witness_AWriterIsRefusedBetweenRecoveryUnits,
       B!Witness_ATransactionRemovesANode, B!Witness_ARecoveryRemovesANode,
-      B!Witness_ADirectoryIsCreatedAndRenamed, B!Witness_ARecoveryCreatesADirectory>>
+      B!Witness_ADirectoryIsCreatedAndRenamed, B!Witness_ARecoveryCreatesADirectory,
+      B!NamedContentHasAHealthyReplica>>
 
 \* Every step predicate a SharedPublicationCheck configuration's properties check.
 StepFacts ==
@@ -97,7 +100,7 @@ StepFacts ==
       AScrubRepairsAPointer, AScrubRepairsABlob,
       BacklogEvictionChangesNoReplicasStep,
       ReportedDrainCopiesOnlyAVerifiedNamedBlobStep, AReportFailsAndIsRequeued,
-      ABacklogIsLost>>
+      ABacklogIsLost, PreparedIngestHasDurableQuorumStep>>
 StepFactsB ==
     <<B!OnlyAHolderChangesADocumentStep, B!ADirectoryDebtUnitClearsTheRecord,
       B!ALiveRollbackCollects, B!AWriteCollects,
@@ -111,7 +114,7 @@ StepFactsB ==
       B!AScrubRepairsAPointer, B!AScrubRepairsABlob,
       B!BacklogEvictionChangesNoReplicasStep,
       B!ReportedDrainCopiesOnlyAVerifiedNamedBlobStep, B!AReportFailsAndIsRequeued,
-      B!ABacklogIsLost>>
+      B!ABacklogIsLost, B!PreparedIngestHasDurableQuorumStep>>
 
 -----------------------------------------------------------------------------
 (* Perturbations: each changes only something the view forgets.           *)
@@ -182,6 +185,10 @@ GarbageReplicas(blobs) ==
     {<<d, k>> \in Docs \X Blob :
         blobs[d][k] \ NamedVersions # {} /\ OtherGarbage(blobs[d][k]) # blobs[d][k]}
 
+\* The blob replicas recording damage on a version nothing names.
+GarbageDamageReplicas ==
+    {<<d, k>> \in Docs \X Blob : blobDamage[d][k] \ NamedVersions # {}}
+
 Perturbations ==
     {<<<<"gap", VersionRank(c)>>, VersionGap(c)>> : c \in NamedVersions \ {0}}
     \cup {<<<<"garbageLive", (d - 1) * NBlob + k>>,
@@ -190,6 +197,9 @@ Perturbations ==
     \cup {<<<<"garbageDur", (d - 1) * NBlob + k>>,
             [Snap EXCEPT !.blobDur = [blobDur EXCEPT ![d][k] = OtherGarbage(@)]]>> :
               <<d, k>> \in GarbageReplicas(blobDur)}
+    \cup {<<<<"garbageDamage", (d - 1) * NBlob + k>>,
+            [Snap EXCEPT !.blobDamage = [blobDamage EXCEPT ![d][k] = @ \cap NamedVersions]]>> :
+              <<d, k>> \in GarbageDamageReplicas}
     \cup {<<<<"count", 0>>, CountShift>>, <<<<"cells", 0>>, CellShift>>,
           <<<<"shared", 0>>, [Snap EXCEPT !.shared = shared + 1]>>}
     \cup {<<<<"cache", h>>, [Snap EXCEPT !.cache = [cache EXCEPT ![h] = @ + 1]]>> :

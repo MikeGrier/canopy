@@ -93,5 +93,50 @@ CompositionSpec == CompositionInit /\ [][CompositionCheckNext]_compositionVars
                 }
             )
         }
+        @{
+            Name = 'running-request-without-finish-fairness'
+            Base = 'ClientComposition-Fair'
+            Kind = 'PROPERTIES'
+            Property = 'RunningRequestsFinish'
+            Def = 'CompositionFairSpec'
+            Old = '    /\ WF_compositionVars(FinishStep)'
+            New = '    /\ TRUE'
+        }
+        @{
+            Name = 'ready-completion-without-delivery-fairness'
+            Base = 'ClientComposition-Fair'
+            Kind = 'PROPERTIES'
+            Property = 'ReadyCompletionsAreDelivered'
+            Def = 'CompositionFairSpec'
+            Old = '    /\ \A p \in Pairs : SF_compositionVars(TakeCompletionsStep(p))'
+            New = '    /\ TRUE'
+        }
+        @{
+            Name = 'ready-completion-with-only-weak-delivery-fairness'
+            Base = 'ClientComposition-Fair'
+            Kind = 'PROPERTIES'
+            Property = 'ReadyCompletionsAreDelivered'
+            Def = 'CompositionFairSpec'
+            Old = '    /\ \A p \in Pairs : SF_compositionVars(TakeCompletionsStep(p))'
+            New = '    /\ \A p \in Pairs : WF_compositionVars(TakeCompletionsStep(p))'
+        }
+        @{
+            Name = 'ready-completion-without-wake-fairness'
+            Base = 'ClientComposition-Fair'
+            Kind = 'PROPERTIES'
+            Property = 'ReadyCompletionsAreDelivered'
+            Def = 'CompositionFairSpec'
+            Old = '    /\ \A p \in Pairs : WF_compositionVars(WakeCompletionBellStep(p))'
+            New = '    /\ TRUE'
+        }
+        @{
+            Name = 'required-recovery-without-recovery-fairness'
+            Base = 'ClientComposition-Fair'
+            Kind = 'PROPERTIES'
+            Property = 'RequiredRecoveryIsServed'
+            Def = 'CompositionFairSpec'
+            Old = '    /\ WF_compositionVars(RecoverClient)'
+            New = '    /\ TRUE'
+        }
     )
 }

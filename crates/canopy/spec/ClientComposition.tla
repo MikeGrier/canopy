@@ -212,10 +212,21 @@ CompositionCheckNext ==
 
 CompositionSpec == CompositionInit /\ [][CompositionNext]_compositionVars
 CompositionCheckSpec == CompositionInit /\ [][CompositionCheckNext]_compositionVars
+\* Ring's completion steps as CompositionNext takes them, with the client's own variables
+\* unchanged: Ring's actions alone leave them unconstrained, which TLC cannot evaluate under
+\* WF or SF.
+TakeCompletionsStep(p) ==
+    TakeCompletions(p) /\ UNCHANGED <<clientOutcomes, clientContents, clientRecovery>>
+WakeCompletionBellStep(p) ==
+    WakeCompletionBell(p) /\ UNCHANGED <<clientOutcomes, clientContents, clientRecovery>>
+
+\* Ring's completion fairness (Ring!FairSpec): a consumer may wait between takes, so taking a
+\* completion is strongly fair and a waiting consumer is woken.
 CompositionFairSpec ==
     /\ CompositionSpec
     /\ WF_compositionVars(FinishStep)
-    /\ \A p \in Pairs : WF_compositionVars(TakeCompletions(p))
+    /\ \A p \in Pairs : SF_compositionVars(TakeCompletionsStep(p))
+    /\ \A p \in Pairs : WF_compositionVars(WakeCompletionBellStep(p))
     /\ WF_compositionVars(RecoverClient)
 
 ClientProjectionVars == <<ProjectedPairState, ProjectedSubmissions,
@@ -258,6 +269,21 @@ ComposedClientProperties ==
 ToyDependentUnchanged ==
     /\ Toy!ApplicationContentsArePublic
     /\ Toy!ApplicationCannotDuplicateACompletion
+
+\* Audience: client. A request that has started finishes. Shows through: a completion, or an
+\* unavailable outcome, for every running request.
+RunningRequestsFinish == (running # NoRequest) ~> (running = NoRequest)
+
+\* Audience: client. A completion ready on a live pair is delivered, or is reported unavailable
+\* when the pair is lost. Shows through: completion delivery.
+ReadyCompletionsAreDelivered ==
+    \A i \in 1..MaxRequests :
+        (i \in DOMAIN requests /\ requests[i].state = "complete")
+            ~> (i \in DOMAIN requests /\ requests[i].state \in {"delivered", "unavailable"})
+
+\* Audience: client. Recovery that is required is performed. Shows through: the
+\* recovery-required state clearing.
+RequiredRecoveryIsServed == clientRecovery ~> ~clientRecovery
 
 Witness_UnavailableCompletion ==
     ~\E i \in DOMAIN ProjectedSubmissions : ProjectedSubmissions[i].state = "unavailable"

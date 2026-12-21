@@ -3688,3 +3688,61 @@ attribute the changes, and the full set falls into four groups by `main`'s `Esca
 No change is unexplained. The sweep also reported four item-tier configurations over the 60-second
 threshold (68 to 126 seconds), measured beside six other runs, including the four stopped pairs;
 none is retagged on that measurement, and the next sweep's slow report decides.
+
+## Moved 2026-12-21 -- <a id="post-sweep-review-fixes"></a>M20T -- Model review fixes after the full sweep
+
+Fixes from the 2026-12-20 review of everything that would merge into `main`, made after the full
+local sweep. Afterwards the complete quotient-obligations gate, all 110 hosted-tier
+`SharedPublicationCheck` configurations, every `ClientComposition` configuration and all 195
+probes across six corpora pass.
+
+### <a id="quotient-view-named-damage"></a><a id="m20t-1"></a>M20T-1 -- The quotient view ranks only named damaged versions. *(completed 2026-12-21)*
+
+`RankedDocuments` ranked every version in `blobDamage`, but `VersionRank` is injective only on
+named versions, and collection leaves `blobDamage` as it is. Damage recorded on a collected
+version could therefore share a view with damage on the live one, and TLC could merge the two and
+hide a repair, a scrub step or a `NamedContentHasAHealthyReplica` violation. The view now ranks
+`blobDamage \cap NamedVersions`. The newly forgotten distinction -- damage on a version nothing
+names -- is checked by a `garbageDamage` perturbation in
+[QuotientSoundness.tla](spec/QuotientSoundness.tla) and registered with the irrelevance gate,
+whose `StateFacts` and `StepFacts` now also carry `NamedContentHasAHealthyReplica` and
+`PreparedIngestHasDurableQuorumStep`. The new milestone-tier pair
+`QuotientSoundness-DamagedIngest` (two staged writes, one damaged copy, one pointer replica, no
+faults; 2 minutes 23 seconds at 16 workers) passes, and with the old view it reports `SameView`
+violated within 12 seconds, so it reaches damage on a collected version. The item-tier pairs,
+the irrelevance gate and 34 damage, repair, scrub, backlog and ingest configurations pass.
+
+### <a id="client-composition-liveness"></a><a id="m20t-2"></a>M20T-2 -- The fair client composition checks liveness under Ring's fairness. *(completed 2026-12-21)*
+
+`ClientComposition-Fair.cfg` checked only the safety property `ClientRefined`, so the fairness of
+`CompositionFairSpec` was never evaluated, and its `WF` on `TakeCompletions` left the client
+variables unconstrained. It now checks `RunningRequestsFinish`, `ReadyCompletionsAreDelivered`
+and `RequiredRecoveryIsServed`. The first run found a real gap: a ready completion went
+undelivered because the consumer may wait between takes, so `TakeCompletions` is only
+intermittently enabled and weak fairness does not force it. The composition now assumes Ring's own
+completion fairness (`Ring!FairSpec`) -- strong fairness on taking a completion and weak fairness
+on waking a waiting consumer -- with each step framed by the client variables. Five new mutants
+each drop or weaken one fairness condition and are caught.
+
+### <a id="halt-loses-backlog"></a><a id="m20t-3"></a>M20T-3 -- A halted instance loses the in-memory repair backlog. *(completed 2026-12-21)*
+
+`BacklogLost` named a failed recovery unit's `detached` step but not a halt, which every other
+check of an ending instance had been updated to include. Any halt now loses the backlog. The new
+witness `Witness_AHaltLosesTheBacklog` comes out violated in the raw and checked families, and is
+unreachable without the fix. `ReportedRepair` falls from 5,043,057 to 4,382,668 distinct states,
+from this change and [M20T-1](#quotient-view-named-damage).
+
+### <a id="halt-clears-staging-in-flight"></a><a id="m20t-4"></a>M20T-4 -- A double fault that ends its instance ends its staging handle. *(completed 2026-12-21)*
+
+`SpDoubleFault` kept the ending instance's `stagePhase`, `stageReplica` and `stageCopyDamaged`,
+so a reopened instance could continue the halted one's half-finished staging. An ending double
+fault -- a halt, or a failed recovery unit that detaches -- now applies `StagingHandleEnds`, which
+`SIngestTerminate` shares; a double fault that continues keeps the handle. `HaltedInstancesDoNotStage`
+now also requires a halted instance's staging to be idle, and a mutant that keeps the in-flight
+staging is caught. The ingest configurations with storage faults grow 11 to 15%
+(`ContentIngest` 106,378 to 120,362); with only this change reverted `ContentIngest` reaches
+exactly 106,378 again.
+
+`SharedPublicationCheck-Witness-FaultFreeEachWriterPublishes` was reported over the item-tier
+threshold by a second sweep (74 seconds after 68), as [M20S](#full-sweep-findings) said the next
+sweep would decide, and is now tagged milestone.

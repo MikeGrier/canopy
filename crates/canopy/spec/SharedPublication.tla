@@ -676,13 +676,18 @@ STerminate(p) ==
        ELSE UNCHANGED <<work, prep, removeNodes, txnDoc>>
     /\ UNCHANGED <<ptrLive, ptrDur, blobLive, blobDur>>
 
-SIngestTerminate(p) ==
-    /\ ContentIngest
-    /\ STerminate(p)
+\* An instance that ends loses the staging it had in flight; what it staged durably stays for
+\* the sweep.
+StagingHandleEnds(p) ==
     /\ stagePhase' = Set(stagePhase, p, "idle")
     /\ stageReplica' = Set(stageReplica, p, 0)
     /\ stageCopyDamaged' = Set(stageCopyDamaged, p, FALSE)
     /\ stageOwner' = IF stageOwner = p THEN 0 ELSE stageOwner
+
+SIngestTerminate(p) ==
+    /\ ContentIngest
+    /\ STerminate(p)
+    /\ StagingHandleEnds(p)
     /\ UNCHANGED <<blobDamage, stageVersion, stageLive, stageDur,
                    stageDamageLive, stageDamageDur, stageSwept>>
 
@@ -1702,10 +1707,13 @@ BacklogReadStep ==
     /\ \E p \in Procs : rphase[p] = "after1" /\ rphase'[p] = "none"
     /\ wdoc' \in Docs /\ wkeep' # {}
 
+\* The in-memory backlog is lost with any instance that ends: an exit, a termination, a
+\* crash, a halt at a double fault, or a failed recovery unit that detaches.
 BacklogLost ==
     \/ crashes' # crashes
     \/ \E p \in Procs : pc[p] # "exited" /\ pc'[p] = "exited"
     \/ \E p \in Procs : pc[p] # "terminated" /\ pc'[p] = "terminated"
+    \/ \E p \in Procs : pc[p] # "halted" /\ pc'[p] = "halted"
     \/ \E p \in Procs : pc[p] \in RecStates /\ pc'[p] = "detached"
 
 BacklogEntryFromRead ==
@@ -1736,13 +1744,19 @@ SpStepFrame ==
     /\ RecoveryInterleaving /\ OperationCounts /\ DamageCount /\ StorageFaultBudget
     /\ ScrubState /\ BacklogState
 
+\* A double fault that ends its instance -- a halt, or a failed recovery unit that detaches --
+\* ends its staging handle with it, so a reopened instance starts with none in flight.
 SpDoubleFault ==
     /\ \E p \in Procs :
-          \/ SPrepareFails(p)
-          \/ SRollbackFails(p)
-          \/ RbCollFails(p)
-          \/ RecoveryUnitFails(p)
-    /\ UNCHANGED <<ingest, blobDamage>>
+          /\ \/ SPrepareFails(p)
+             \/ SRollbackFails(p)
+             \/ RbCollFails(p)
+             \/ RecoveryUnitFails(p)
+          /\ IF pc'[p] \in {"halted", "detached"}
+             THEN StagingHandleEnds(p)
+             ELSE UNCHANGED <<stagePhase, stageReplica, stageCopyDamaged, stageOwner>>
+    /\ UNCHANGED <<blobDamage, stageVersion, stageLive, stageDur, stageDamageLive,
+                   stageDamageDur, stageSwept>>
 
 SpTransactionalStep ==
     \/ TransactionalStep
@@ -1876,9 +1890,10 @@ Witness_ARecovererTerminatesDuringRecoveryStep ==
 SpNoTransactionalAfterDoubleFault == [][~healthy => ~SpTransactionalStep]_spvars
 
 \* Audience: internal.
-\* A halted instance cannot start or continue staging, even if it had a replica in flight.
+\* A halted instance has no staging in flight, and cannot start or continue staging.
 HaltedInstancesDoNotStage ==
     \A p \in Procs : pc[p] = "halted" =>
+        /\ stagePhase[p] = "idle"
         /\ ~ENABLED StageStart(p)
         /\ ~ENABLED StageWrite(p)
         /\ ~ENABLED StageSync(p)
@@ -2157,6 +2172,9 @@ AReportFailsAndIsRequeued ==
 Witness_AReportIsRequeued == [][~AReportFailsAndIsRequeued]_spvars
 ABacklogIsLost == repairBacklog # <<>> /\ repairBacklog' = <<>> /\ BacklogLost
 Witness_ABacklogIsLost == [][~ABacklogIsLost]_spvars
+
+Witness_AHaltLosesTheBacklog ==
+    [][~(ABacklogIsLost /\ \E p \in Procs : pc[p] # "halted" /\ pc'[p] = "halted")]_spvars
 AClientStagesBesideExclusion ==
     \E client \in Procs, holder \in Procs :
         client # holder /\ stageVersion[client] # NoVal /\ lockHolder = holder

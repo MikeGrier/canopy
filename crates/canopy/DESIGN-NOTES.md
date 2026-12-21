@@ -5899,8 +5899,8 @@ admits rather than from the states TLC reaches[^m13-5]. It has three parts:
   view keeps: an order-preserving bijection of versions, and one even shift of the count together
   with every value compared against it. The renamed step is its own witness, so the obligation
   has no existential[^m13-6].
-- **Irrelevance.** Each value the view forgets without a bijection -- versions nothing names, a
-  stale saved count's value, request intent and readiness outside the window a step reads them,
+- **Irrelevance.** Each value the view forgets without a bijection -- versions nothing names and
+  damage recorded on them, a stale saved count's value, request intent and readiness outside the window a step reads them,
   the cached revision -- can be replaced by another the view identifies without changing what a
   step can do or what a checked predicate says[^m13-7].
 - **Over-approximation.** Every unreduced step, with recovery requests' contribution to the

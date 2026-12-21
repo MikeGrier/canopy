@@ -41,7 +41,8 @@ $milestoneTier = @('SharedPublication-DirectoryDebt', 'SharedPublication-Namespa
     'SharedPublication-OneTermination-TwoWriters-WithReader',
     'SharedPublication-TwoTerminations-ReaderBesideWriter',
     'SharedPublication-TwoTerminations-TwoWriters-WithReader',
-    'SharedPublication-DoubleFault-TwoWriters-OneDoc')
+    'SharedPublication-DoubleFault-TwoWriters-OneDoc',
+    'SharedPublication-Witness-FaultFreeEachWriterPublishes')
 $evidenceTier = @('SharedPublication', 'SharedPublication-ThreeDocs',
     'SharedPublication-ThreeRequests', 'SharedPublication-ThreeWriters',
     'SharedPublication-HealthyTransactions', 'SharedPublication-SharedTransactions',
@@ -219,6 +220,8 @@ if ($unitModel) {
         'TLC must report Witness_AReportIsRequeued violated.') -fix 'record' -txn $false -invariants @('SpTypeOK') -properties @('Witness_AReportIsRequeued') -procs 1 -docs 1 -requests 2 -terminations 0 -crashes 0 -maxDamages 1 -blobReplicas 2 -maxReads 1 -maxBacklog 2
     Write-Config -name 'SharedPublication-Witness-ABacklogIsLost' -header @(
         'TLC must report Witness_ABacklogIsLost violated.') -fix 'record' -txn $false -invariants @('SpTypeOK') -properties @('Witness_ABacklogIsLost') -procs 1 -docs 1 -requests 1 -terminations 0 -crashes 0 -maxDamages 1 -blobReplicas 2 -maxReads 1 -maxBacklog 2
+    Write-Config -name 'SharedPublication-Witness-AHaltLosesTheBacklog' -header @(
+        'TLC must report Witness_AHaltLosesTheBacklog violated.') -fix 'record' -txn $true -invariants @('SpTypeOK') -properties @('Witness_AHaltLosesTheBacklog') -procs 1 -docs 1 -requests 1 -terminations 0 -crashes 0 -maxDamages 1 -blobReplicas 2 -maxReads 1 -maxBacklog 2 -maxStorageFaults 1 -budgetStorageFaults $true
 
     Write-Config 'SharedPublication-HealthyTransactions' @('Two writers transact without host or process loss: every invariant and property holds.') 'record' $true $all $props 'none' 2 2 2 0 0
     Write-Config 'SharedPublication-Witness-UnbudgetedStorageFaultOrdering' @('TLC must report Witness_UnbudgetedStorageFaultOrdering violated.') 'record' $true @('SpTypeOK') @('Witness_UnbudgetedStorageFaultOrdering') 'none' 2 1 1 0 0 -constraint UnbudgetedStorageFaultOrderingFocus -reduced $true
