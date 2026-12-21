@@ -22,6 +22,12 @@ Each item here names the event it waits on; it joins a milestone once that event
   bounded pairs still compare outcomes and reduced violations still require raw confirmation.
   -> [completed 2026-12-05](COMPLETED-CHECKLIST.md#g-3-2026-12-05)
 
+- [ ] <a id="quotient-soundness-pair-closures"></a>**G-4** -- Measure the closures of the four
+  `QuotientSoundness` pairs moved to evidence
+  ([quotient-soundness-pairs-evidence](COMPLETED-CHECKLIST.md#quotient-soundness-pairs-evidence)), estimating from
+  bounded or depth-limited runs first, and decide their tier from the cost. Waits on the
+  engineer's approval of a multi-hour closure.
+
 ## M9+ -- Concrete Canopy schema migrations
 
 - [ ] **CANOPY-MIGRATION** -- Specify a concrete Canopy source/target schema change and supply its
@@ -210,6 +216,10 @@ Completed; archived as [M20](COMPLETED-CHECKLIST.md#rollback-failure-fenced).
 ## M20R -- Publication model and tooling review fixes
 
 Completed; archived as [M20R](COMPLETED-CHECKLIST.md#publication-review-fixes).
+
+## M20S -- Full local sweep findings
+
+Completed; archived as [M20S](COMPLETED-CHECKLIST.md#full-sweep-findings).
 
 ## M20+ -- TLA futures
 

@@ -93,23 +93,25 @@ $lines += '=====================================================================
 
 # Configurations: name, the SharedPublicationCheck configuration whose constants it uses, whether
 # it checks the view known to forget the fence, what it is, its tier, and the constants it sets
-# differently.
+# differently. The two-writer, repair, scrub and reported-repair pairs have no measured closure:
+# on 2026-12-20 each ran 37 minutes at five workers with its queue still growing, so they are
+# evidence, run on demand on a machine sized for them, until their cost is established.
 $configs = @(
     @('QuotientSoundness-Transaction', 'SharedPublicationCheck-TransactionUnits', $false,
       'One writer transacts on one document', 'item', @{}),
     @('QuotientSoundness-NodeRemoval', 'SharedPublicationCheck-Witness-ATransactionRemovesANode', $false,
       'One namespace tree removes a node', 'evidence', @{ MaxRequests = '1' }),
     @('QuotientSoundness-TwoWriters', 'SharedPublicationCheck-Witness-WriterRefusedBetweenUnits', $false,
-      'Two writers of one write each on one document, either recovering', 'milestone',
+      'Two writers of one write each on one document, either recovering', 'evidence',
       @{ MaxWrites = '1'; MaxRequests = '9' }),
     @('QuotientSoundness-Repair', 'SharedPublicationCheck-Repair', $false,
-      'One lost pointer or blob replica is repaired from verified named content', 'milestone',
+      'One lost pointer or blob replica is repaired from verified named content', 'evidence',
       @{}, 'all', 'repair'),
     @('QuotientSoundness-Scrub', 'SharedPublicationCheck-Scrub', $false,
-      'One scrub pass snapshots documents and visits each under exclusion', 'milestone',
+      'One scrub pass snapshots documents and visits each under exclusion', 'evidence',
       @{}, 'all', 'scrub'),
     @('QuotientSoundness-ReportedRepair', 'SharedPublicationCheck-ReportedRepair', $false,
-      'One read reports a damaged blob and a writer repairs it', 'milestone',
+      'One read reports a damaged blob and a writer repairs it', 'evidence',
       @{}, 'all', 'backlog'),
     @('QuotientSoundness-Control-ViewForgetsTheFence', 'SharedPublicationCheck-TransactionUnits', $true,
       'Negative control: the checked view forgets the fence, which recovery reads', 'item', @{})

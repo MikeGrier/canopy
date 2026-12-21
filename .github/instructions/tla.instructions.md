@@ -34,12 +34,16 @@ below name it unchanged.
   ```
 
   The SHA-256 must be
-  `28db9aefb82351b746c3d87cfab58a9c82ae704ebcc9ee7544b79e68462d6f1b` (GitHub's published
-  digest for the asset uploaded 2026-12-06, which reports
-  `TLC2 Version 2026.12.06.053005 (rev: ee917f6)`). `v1.8.0` is a rolling pre-release: upstream
-  replaces its jar with each new build, so a digest mismatch on a fresh download means the asset
-  moved, not that the download is corrupt. Re-pinning to a newer build is a deliberate change to
-  this section and to [tla-sweep.yml](../workflows/tla-sweep.yml), not a silent upgrade.
+  `b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7` (GitHub's published
+  digest for the asset uploaded 2026-12-16, which reports
+  `TLC2 Version 2026.12.16.022133 (rev: 7c00e6c)`). It was re-pinned on 2026-12-20 from the
+  2026-12-06 build (`28db9aef...`, rev `ee917f6`), whose asset upstream had replaced. On that date
+  this was also the jar of upstream's newest pre-release, `rolling`. Upstream's release assets
+  are mutable -- `v1.8.0` was a rolling pre-release until 2026-12-16 and `rolling` is replaced
+  with every build -- so a digest mismatch on a fresh download means the asset moved, not that
+  the download is corrupt. Re-pinning to a newer build is a deliberate change to this section and
+  to `Get-PinnedTlcToolchain` in [tools/lib/Tlc.ps1](../../tools/lib/Tlc.ps1), which the
+  [TLA+ sweep workflow](../workflows/tla-sweep.yml) and the pair gate read, not a silent upgrade.
 
 - Apalache **v0.63.0**, kept outside the repository at
   `%USERPROFILE%\.apalache\0.63.0\apalache-0.63.0\`:

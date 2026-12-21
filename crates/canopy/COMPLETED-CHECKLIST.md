@@ -3630,3 +3630,61 @@ runs two workers. The TLA+ sweep workflow now runs this check.
 `tlc-profile-summary.ps1` captures durations such as `01min 58s` and `06h 15min`. The new
 `check-tlc-profile-summary.ps1` covers seconds, minutes, hours, the latest of several completions
 and an incomplete log, and the workflow runs it. Committed summaries were not regenerated.
+
+## Moved 2026-12-20 -- <a id="full-sweep-findings"></a>M20S -- Full local sweep findings
+
+The first full local run of the sweep workflow's steps, at `bf9c1ca` with TLC 2026.12.16 (rev
+`7c00e6c`, re-pinned the same day), took 89 minutes at six configurations at a time. The
+timeline, export, profile and quotient gates passed, all 189 probes came out as recorded (175
+caught, 14 recorded equivalents), and every spec passed except the two findings below.
+
+### <a id="holds-end-fairness-marker-frame"></a><a id="m20s-1"></a>M20S-1 -- The `HoldsEnd` liveness configurations take each fair step as `Next` takes it. *(completed 2026-12-20)*
+
+All 12 `HoldsEnd` configurations failed with a TLC error: the actions under `FairRelease`,
+`FairOwnSteps`, `FairLeases` and `FairNotify` left `healthyMarker'` unconstrained, while `Next`
+sets it through `MarkerFrame`. The defect came in with the durable marker
+([M20-2](#double-fault-recovery-modeled)); the previous TLC build fails the same way. Each fair
+action is now `AsTaken(A) == A /\ MarkerFrame`, which leaves `ENABLED` unchanged because the frame
+is always satisfiable. All 16 configurations that reach the fairness definitions -- the 12, and
+four `WithoutOwnSteps` controls -- come out as their headers require.
+
+### <a id="quotient-soundness-pairs-evidence"></a><a id="m20s-2"></a>M20S-2 -- The four larger `QuotientSoundness` pairs are evidence. *(completed 2026-12-20)*
+
+The two-writer, repair, scrub and reported-repair pairs had never completed. In this run each was
+stopped after 37 minutes at five workers with 0.7 to 2.9 million distinct states and its queue
+still growing. They are tagged evidence through `gen-quotient-soundness.ps1`; the quotient gates
+select only item-tier pairs and are unaffected. Measuring their closures waits on approval as
+[G-4](CHECKLIST.md#quotient-soundness-pair-closures).
+
+### <a id="coordination-state-count-attribution"></a><a id="m20s-3"></a>M20S-3 -- Coordination's state-count changes are attributed to recorded decisions. *(completed 2026-12-20)*
+
+38 Coordination configurations differed from the local record. Re-run on `main` (`65c6dae`) with
+the same TLC, all but one matched the record exactly, so the differences are this branch's; the
+exception, `NoDeadlock-CumulativeLayerPairBody`, differs from `main` by under 1%. Ten
+representative configurations measured at each intermediate commit of the implementation branch
+attribute the changes, and the full set falls into four groups by `main`'s `Escapes` and `Txn`:
+
+| `main` setting | branch / main | cause |
+|---|---|---|
+| `Escapes = FALSE`, `Txn = TRUE` | 0.99 to 1.02 | neither change applies |
+| `Escapes = TRUE`, `Txn = TRUE` | 0.33 to 0.59 | eligibility removed |
+| `Escapes = FALSE`, `Txn = FALSE` | 6.04 | every write is a transaction |
+| `Escapes = TRUE`, `Txn = FALSE` | 0.28 to 3.02 | both, netted by how many writes |
+
+- **Writer-request eligibility removed** (`af7b09a`; [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#writer-request-outcomes)):
+  2.4x to 4.4x fewer states wherever `Escapes` allowed `Disqualify`. `RegistryThreeProcs`, which
+  makes no writes, shows it alone: 161,009 to 45,277.
+- **Every write is a transaction**
+  ([DESIGN-NOTES.md](DESIGN-NOTES.md#content-ingested-freely-named-by-transactions)): the
+  configurations that ran with `Txn = FALSE` now model begin, ingest, prepare, the swaps, end and
+  the sweep; `ThreeProcs` grew 7.8x from the commit before the change.
+- **Refinement to the code** (`a67cd8e`) and **stateless recovery** (`87991e8`, `51f4610`): 7% to
+  16% more states each in configurations with recovery or transactions.
+- **A failed prepare rolls back or commits** ([DESIGN-NOTES.md](DESIGN-NOTES.md#a-double-fault-stops-transactional-work)):
+  the begun-and-fenced outcome is now reached only through a double fault, 4% to 14% fewer
+  states in transactional configurations without a double-fault control.
+- **Terminations renamed** (`e0c0fa8`): no change, as a rename should make.
+
+No change is unexplained. The sweep also reported four item-tier configurations over the 60-second
+threshold (68 to 126 seconds), measured beside six other runs, including the four stopped pairs;
+none is retagged on that measurement, and the next sweep's slow report decides.

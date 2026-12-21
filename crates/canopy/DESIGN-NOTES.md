@@ -6224,6 +6224,9 @@ hours or require large heaps stay in the evidence tier; checked runs remain sele
 '<configuration>'` on a machine sized for them. The raw publication family remains evidence.
 The short reader-beside-writer and one-document double-fault milestones still run by default.
 The 5-million-state reported-repair closure is evidence; the smaller scrub remains a milestone.
+The two-writer, repair, scrub and reported-repair `QuotientSoundness` pairs are evidence too: none
+has a measured closure, and each ran 37 minutes with a growing queue on 2026-12-20. The quotient
+gates' exact full-model oracle is the item-tier pairs, which stay in the sweep.
 
 ## <a id="an-io-error-inside-a-recovery-unit-ends-the-instance"></a>An I/O error inside a recovery unit ends the instance, 2026-12-08
 

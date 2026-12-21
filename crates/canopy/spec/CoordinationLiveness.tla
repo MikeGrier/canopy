@@ -57,14 +57,18 @@ OwnSteps(p) == Completes(p) \/ Advances(p) \/ Registers(p)
 
 WriterProcs == {p \in Procs : CanWrite(p)}
 
+\* Each fair action is the step as Next takes it, with the durable marker's frame: an action
+\* alone leaves healthyMarker' unconstrained, which TLC cannot evaluate under WF or SF.
+AsTaken(A) == A /\ MarkerFrame
+
 \* Strong fairness, since a holder's own choice interrupts it: a recovery stopped and
 \* started again keeps a told holder from its release.
-FairRelease == \A p \in WriterProcs : SF_vars(Release(p))
-FairOwnSteps == \A p \in Procs : SF_vars(OwnSteps(p))
+FairRelease == \A p \in WriterProcs : SF_vars(AsTaken(Release(p)))
+FairOwnSteps == \A p \in Procs : SF_vars(AsTaken(OwnSteps(p)))
 \* A clone's operation ends; while its handle drains no new one starts.
-FairLeases == \A p \in Procs : WF_vars(EndOp(p))
+FairLeases == \A p \in Procs : WF_vars(AsTaken(EndOp(p)))
 \* A sleeping waiter whose wait is over is notified.
-FairNotify == \A p \in Procs : WF_vars(Notify(p))
+FairNotify == \A p \in Procs : WF_vars(AsTaken(Notify(p)))
 
 HoldSpec == Spec /\ FairRelease /\ FairOwnSteps /\ FairLeases /\ FairNotify
 

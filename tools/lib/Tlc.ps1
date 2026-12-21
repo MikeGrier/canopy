@@ -5,7 +5,7 @@
 function Get-PinnedTlcToolchain {
     return [ordered]@{
         DownloadUrl = 'https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar'
-        Sha256 = '28DB9AEFB82351B746C3D87CFAB58A9C82AE704EBCC9EE7544B79E68462D6F1B'
+        Sha256 = 'B6CD3C359D6B9F5EE8AF6699FB8E0E87606CBBFF644954FBE79FD8F4B68DA6F7'
     }
 }
 
