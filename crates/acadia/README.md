@@ -72,6 +72,31 @@ view or guard ends. A range is checked in each maximal overlap it participates i
 exclusive holders remain separate model resources. Integers above TLC's signed 32-bit JSON
 limit are recorded as decimal strings and deserialize back to their original values.
 
+On Linux, `OsFs::trace_locks(path)` opt-in records native range-lock acquisitions, releases,
+and bounded worker transitions on that path. Keep the returned sink while guards or workers
+are observed. The Unix worker emits `TakeStray` and `ReleaseStray` when it observes a kernel
+grant after all callers expired and releases it for no caller. A bounded guard emits `Release`
+when it is dropped. These traces can be sent to Windows through the same handoff below.
+
+On Windows, `OsFs::trace_locks(path)` records native range-lock calls too. A bounded
+overlapped wait emits `Cancel` when `CancelIoEx` is observed, followed by `Expire` when
+cancellation wins or `Grant` when completion wins. `Cancel` is a stuttering implementation
+detail in the BoundedLock trace spec; it does not change the model's state.
+
+`OsFs::trace_waiter_queue(path, mode, span)` separately records the Unix queue mechanism against
+[WaiterQueueTrace.tla](spec/WaiterQueueTrace.tla): requests, worker start and kernel grant, claims,
+deadline arrival and expiry, unclaimed release and guard release. It records queue and due
+snapshots under the queue mutex and preserves deadline ordering as six 21-bit chunks.
+
+For WSL, run [check-acadia-model-traces-wsl.ps1](../../tools/check-acadia-model-traces-wsl.ps1)
+from Windows. It records an explicit witness and an automatic `MemFs` unit-test trace under WSL,
+then runs the same Rust test on Windows to replay every recorded trace with the pinned TLC.
+The recordings are shared through `.scratch/`; pass
+`-Keep` to retain them after success, and set `ACADIA_REQUIRE_WSL=1` to fail rather than skip
+when WSL is unavailable. For other Linux recordings, set `ACADIA_TLC_RECORD_DIR` on the producer
+and `ACADIA_TLC_REPLAY_DIR` on the Windows replay test; a missing local TLC records rather than
+silently discarding evidence.
+
 ## Example
 
 ```rust

@@ -1157,3 +1157,77 @@ needed no change. The decisions are in
 
 Verify: `cargo test -p acadia --features model-trace --locked`;
 `pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/BoundedLockTrace.tla -Filter 'BoundedLockTrace,BoundedLockTrace-Control' -FailFast`.
+
+## Moved 2026-12-21 -- WSL trace handoff
+
+### <a id="ol-1"></a>OL-1 -- WSL recordings are replayed on Windows by the same Rust test. *(completed 2026-12-21 23:42:31 -05:00)*
+
+[check-acadia-model-traces-wsl.ps1](../../tools/check-acadia-model-traces-wsl.ps1) records an
+explicit BoundedLock witness and an automatic `MemFs` unit-test trace under WSL, then runs
+[model_trace.rs](tests/model_trace.rs) on Windows to replay every NDJSON file with the pinned TLC.
+The producer and replay share a fresh directory and a host manifest; the script retains it on
+failure and with `-Keep`. `ACADIA_TLC_RECORD_DIR` persists partitioned traces when local TLC is
+absent, and `ACADIA_TLC_REPLAY_DIR` selects them on the validating host. Empty directories and
+empty or rejected traces are explicit failures. Windows CI runs the handoff when WSL is available.
+
+Verify: `pwsh tools/check-acadia-model-traces-wsl.ps1`;
+`cargo test -p acadia --features model-trace --test model_trace --locked`.
+
+## Moved 2026-12-22 -- Linux BoundedLock execution traces
+
+### <a id="ol-2"></a>OL-2 -- Linux OsFs records bounded requests, grants, expiry, releases and stray holds. *(completed 2026-12-22 00:07:37 -05:00)*
+
+`OsFs::trace_locks(path)` registers a per-path sink. [trace.rs](src/os/trace.rs) serializes native
+range-lock transitions and guard release; [unix_wait.rs](src/os/unix_wait.rs) records queue requests,
+expiry, claims, and the kernel grant observed without a caller (`TakeStray` / `ReleaseStray`).
+The event carries the observed stray state and the expired bounded acquisition that explains it.
+The Linux integration witness records immediate, bounded and stray traces for Windows replay;
+the Unix unit test holds the stray while a native non-waiting call refuses it and checks event
+order. The decisions are in [DESIGN-NOTES.md](DESIGN-NOTES.md#linux-worker-traces-its-bounded-locks).
+
+Verify: `pwsh tools/check-acadia-model-traces-wsl.ps1`;
+`wsl -d Ubuntu --cd /mnt/z/github/canopy -- bash -lc 'export CARGO_TARGET_DIR=/tmp/canopy-linux; cargo test -p acadia --features model-trace --lib --locked -- tests::waiting_locks::unix::'`.
+
+## Moved 2026-12-22 -- Configurable WaiterQueue process identities
+
+### <a id="ol-3"></a>OL-3 -- WaiterQueue process identities and deadline ranks are configurable. *(completed 2026-12-22 00:19:19 -05:00)*
+
+[WaiterQueue.tla](spec/WaiterQueue.tla) takes `Local`, `Other`, `Worker`, `Asker` and
+`DeadlineRank` as constants; it requires distinct roles and distinct ranks. The original
+configurations retain the numbered identities and identity ranks. A named configuration and
+witness use `"z"` before `"a"` despite lexical order. The existing exclusive and shared closure
+counts stay at 27,634 and 14,691, and every control and witness retains its outcome. The
+decision is in [DESIGN-NOTES.md](DESIGN-NOTES.md#waiter-queue-processes-are-configuration).
+
+Verify: `pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/WaiterQueue.tla -Filter 'WaiterQueue,WaiterQueue-Shared,WaiterQueue-Control-*,WaiterQueue-Witness-*,WaiterQueue-Generalized*' -FailFast`;
+`pwsh tools/check-audience-tags.ps1 -Spec crates/acadia/spec/WaiterQueue.tla`.
+
+## Moved 2026-12-22 -- WaiterQueue execution traces
+
+### <a id="ol-4"></a>OL-4 -- WaiterQueue transitions are recorded and validated from Linux tests. *(completed 2026-12-22 00:39:29 -05:00)*
+
+[WaiterQueueTrace.tla](spec/WaiterQueueTrace.tla) extends the model, derives local processes and
+deadline ranks from the log, and checks recorded queue, due, worker and disposition snapshots.
+Accepted, expiry and two negative controls are checked in. Linux `OsFs::trace_waiter_queue` records
+the queue's transitions under its own mutex; native integration traces cover claim, expiry with
+an unclaimed grant, and two callers sharing a worker. The WSL handoff replays those traces on
+Windows using the same Rust runner. The decision is in
+[DESIGN-NOTES.md](DESIGN-NOTES.md#waiter-queue-events-are-a-separate-trace).
+
+Verify: `pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/WaiterQueueTrace.tla -FailFast`;
+`pwsh tools/check-audience-tags.ps1 -Spec crates/acadia/spec/WaiterQueueTrace.tla`;
+`pwsh tools/check-acadia-model-traces-wsl.ps1`.
+
+## Moved 2026-12-22 -- Windows overlapped lock trace
+
+### <a id="ol-5"></a>OL-5 -- Windows overlapped waits record grants, expiry and cancellation outcomes. *(completed 2026-12-22 00:45:52 -05:00)*
+
+`OsFs::trace_locks` is available on Windows as well as Linux. The native range guard records
+release, and bounded `lock_until` records request, `CancelIoEx`'s outcome, and the eventual grant
+or expiry from `GetOverlappedResult`. The BoundedLock trace spec treats cancellation as stuttering;
+its checked fixture covers both expiry and a grant winning the cancellation race. Rust tests replay
+native Windows traces and pin the grant-winning `ERROR_NOT_FOUND` race. The decision is in
+[DESIGN-NOTES.md](DESIGN-NOTES.md#windows-overlapped-cancellation-is-observed).
+
+Verify: `pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/BoundedLockTrace.tla -Filter 'BoundedLockTrace,BoundedLockTrace-Control,BoundedLockTrace-Cancel' -FailFast`;
+`cargo test -p acadia --features model-trace --locked`.

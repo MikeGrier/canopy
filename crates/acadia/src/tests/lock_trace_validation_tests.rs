@@ -126,7 +126,7 @@ fn trace_depth_counts_records_not_blank_lines_and_rejects_empty_traces() {
     assert!(
         trace_depth(&path)
             .unwrap_err()
-            .contains("empty BoundedLock trace")
+            .contains("empty model trace")
     );
     std::fs::remove_dir_all(dir).unwrap();
 }

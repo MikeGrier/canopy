@@ -12,19 +12,26 @@ EXTENDS Naturals, FiniteSets, TLC
 
 CONSTANTS
     QueueMode,
-    Control
+    Control,
+    Local,
+    Other,
+    Worker,
+    Asker,
+    DeadlineRank
 
 ASSUME QueueMode \in {"shared", "exclusive"}
 ASSUME Control \in {"none", "claim-and-release", "timeout-holds", "expose-slot",
                     "keeps-unclaimed", "hide-stray"}
+ASSUME Other # Worker /\ Other # Asker /\ Worker # Asker
+ASSUME {Other, Worker, Asker} \cap Local = {}
+ASSUME DeadlineRank \in [Local -> Nat]
+ASSUME \A p, q \in Local : p # q => DeadlineRank[p] # DeadlineRank[q]
 
-Local == {1, 2}
-Other == 3
-Worker == 4
-\* A call in the local process that will not wait.
-Asker == 5
 Procs == Local \cup {Other, Asker}
 ModelProcs == Procs \cup {Worker}
+\* Defaults for the numbered exhaustive checks; named checks supply their own ranks.
+IdentityRanks == [p \in Local |-> p]
+NamedRanks == [p \in Local |-> IF p = "z" THEN 1 ELSE 2]
 States == {"idle", "waiting", "held", "finished", "timedout", "refused", "dead"}
 Modes == {"shared", "exclusive"}
 WorkerStates == {"idle", "waiting", "grant"}
@@ -65,10 +72,10 @@ VisiblyCompatible(mode) ==
     THEN \A p \in KernelHolders : modes[p] = "shared"
     ELSE KernelHolders = {}
 
-\* The local caller identity is its deadline rank, with the smallest deadline first.
+\* The smallest deadline rank is first; identities need not be ordered or numeric.
 IsFirst(p) ==
     /\ p \in Queue
-    /\ \A q \in Queue : p <= q
+    /\ \A q \in Queue : DeadlineRank[p] <= DeadlineRank[q]
 
 Init ==
     /\ pc = [p \in Procs |-> "idle"]
@@ -271,6 +278,10 @@ GrantIsClaimedOrReleased ==
     /\ disposition # "both"
     /\ (worker = "grant") <=> (disposition = "pending")
     /\ (worker = "waiting") => (disposition = "none")
+
+\* Audience: internal. A first waiter has the smallest configured deadline rank.
+DeadlineOrderIsFirst ==
+    \A p, q \in Queue : IsFirst(p) /\ p # q => DeadlineRank[p] < DeadlineRank[q]
 
 \* Audience: client. A timed-out bounded call holds nothing. Shows through: a call returning
 \* TimedOut returns no guard and other compatible calls can proceed.

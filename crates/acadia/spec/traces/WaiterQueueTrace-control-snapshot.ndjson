@@ -1,0 +1,2 @@
+{"model":"WaiterQueue","source":"fixture","seq":1,"proc":1,"mode":"exclusive","deadline":[0,0,0,0,0,1],"waiters":[1],"due":[],"event":"RequestLocal"}
+{"model":"WaiterQueue","source":"fixture","seq":2,"mode":"exclusive","waiters":[],"due":[],"worker":"waiting","disposition":"none","event":"StartWorker"}

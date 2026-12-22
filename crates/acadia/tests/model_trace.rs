@@ -4,6 +4,8 @@
 
 use std::path::Path;
 
+#[cfg(any(windows, target_os = "linux"))]
+use acadia::OsFs;
 use acadia::model_trace::{LockAction, LockEvent};
 use acadia::{LockMode, LockSpan, MemFs, Vfs, VfsErrorKind};
 
@@ -11,11 +13,95 @@ use acadia::{LockMode, LockSpan, MemFs, Vfs, VfsErrorKind};
 #[path = "../src/tests/lock_trace_validation.rs"]
 mod runner;
 
-use runner::{Tlc, Verdict, artifact_dir, artifact_root, assert_trace, fixture};
+use runner::{
+    Tlc, Verdict, artifact_dir, artifact_root, assert_trace, configuration, directory, fixture,
+};
+
+#[test]
+fn wsl_trace_handoff() {
+    if let Some(dir) = directory("ACADIA_TLC_RECORD_DIR") {
+        if std::env::consts::OS != "linux" {
+            panic!("the recording host must be Linux");
+        }
+        std::fs::create_dir_all(&dir).unwrap();
+        let fs = MemFs::new();
+        let trace = fs.trace_locks();
+        let path = Path::new("wsl-handoff");
+        let held = fs
+            .try_lock(path, LockMode::Exclusive, LockSpan::File)
+            .unwrap();
+        assert_eq!(
+            fs.try_lock(path, LockMode::Shared, LockSpan::File)
+                .unwrap_err()
+                .kind(),
+            VfsErrorKind::Locked
+        );
+        drop(held);
+        trace.write_to(&dir.join("wsl.ndjson")).unwrap();
+        let manifest = serde_json::json!({
+            "host": "linux",
+            "wsl": std::env::var("WSL_DISTRO_NAME").ok(),
+        });
+        std::fs::write(
+            dir.join("wsl-host.json"),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        return;
+    }
+    if let Some(dir) = directory("ACADIA_TLC_REPLAY_DIR") {
+        if std::env::consts::OS != "windows" {
+            panic!("the replay host must be Windows");
+        }
+        let manifest = std::fs::read(dir.join("wsl-host.json")).expect("WSL recording manifest");
+        let manifest: serde_json::Value = serde_json::from_slice(&manifest).unwrap();
+        assert_eq!(manifest["host"], "linux");
+        assert!(
+            manifest["wsl"]
+                .as_str()
+                .is_some_and(|name| !name.is_empty())
+        );
+        let tlc = Tlc::for_test().expect("Windows must provide TLC for WSL replay");
+        assert!(tlc.replay_directory(&dir).unwrap() > 0);
+        return;
+    }
+    eprintln!("SKIPPED: set ACADIA_TLC_RECORD_DIR or ACADIA_TLC_REPLAY_DIR for the WSL handoff");
+}
 
 #[test]
 fn the_checked_in_trace_is_accepted() {
     assert_trace(&fixture("accepted"));
+}
+
+#[test]
+fn bounded_configuration_still_names_its_process_sets() {
+    let text = configuration(Path::new("trace.ndjson")).unwrap();
+    assert!(text.contains("Procs <- TraceProcs"));
+    assert!(text.contains("Bounded <- TraceBounded"));
+}
+
+#[test]
+fn the_checked_in_queue_trace_is_accepted_and_its_control_is_rejected() {
+    let Some(tlc) = Tlc::for_test() else { return };
+    let dir = artifact_dir().unwrap();
+    let accepted = dir.join("accepted.ndjson");
+    let control = dir.join("control.ndjson");
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("spec/traces/WaiterQueueTrace-accepted.ndjson"),
+        &accepted,
+    )
+    .unwrap();
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("spec/traces/WaiterQueueTrace-control.ndjson"),
+        &control,
+    )
+    .unwrap();
+    assert_eq!(
+        tlc.validate_queue(&accepted).unwrap().verdict,
+        Verdict::Accepted
+    );
+    assert!(tlc.replay_directory(&dir).unwrap_err().contains("control"));
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -109,5 +195,371 @@ fn a_rejection_after_the_dfs_prefix_is_still_checked_by_the_full_trace() {
         .collect();
     assert_eq!(prefix, events[..32]);
     assert!(validation.output.contains("trace rejected after event"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn replay_directory_checks_every_trace_and_refuses_an_empty_directory() {
+    let Some(tlc) = Tlc::for_test() else { return };
+    let dir = artifact_dir().unwrap();
+    assert!(
+        tlc.replay_directory(&dir)
+            .unwrap_err()
+            .contains("no NDJSON")
+    );
+    std::fs::copy(fixture("accepted"), dir.join("one.ndjson")).unwrap();
+    std::fs::copy(fixture("accepted"), dir.join("two.ndjson")).unwrap();
+    assert_eq!(tlc.replay_directory(&dir).unwrap(), 2);
+    std::fs::copy(fixture("control"), dir.join("three.ndjson")).unwrap();
+    let error = tlc.replay_directory(&dir).unwrap_err();
+    assert!(error.contains("three.ndjson"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_native_lock_trace_validates_grant_expiry_and_cancel() {
+    use std::time::{Duration, Instant};
+
+    let Some(tlc) = Tlc::for_test() else { return };
+    let dir = artifact_dir().unwrap();
+    let fs = OsFs::new();
+    let path = dir.join("native.lock");
+    let trace = fs.trace_locks(&path).unwrap();
+    let holder = fs
+        .try_lock(&path, LockMode::Exclusive, LockSpan::File)
+        .unwrap();
+    assert_eq!(
+        fs.lock_until(
+            &path,
+            LockMode::Exclusive,
+            LockSpan::File,
+            Instant::now() + Duration::from_millis(50)
+        )
+        .unwrap_err()
+        .kind(),
+        VfsErrorKind::TimedOut
+    );
+    drop(holder);
+    drop(
+        fs.lock_until(
+            &path,
+            LockMode::Exclusive,
+            LockSpan::File,
+            Instant::now() - Duration::from_secs(1),
+        )
+        .unwrap(),
+    );
+    let events = trace.events();
+    assert!(events.iter().any(|e| matches!(
+        e.action,
+        LockAction::Cancel {
+            outcome: acadia::model_trace::Cancellation::Submitted
+        }
+    )));
+    assert!(events.iter().any(|e| e.action == LockAction::Expire));
+    assert!(
+        events
+            .iter()
+            .filter(|e| e.action == LockAction::Grant)
+            .count()
+            == 2
+    );
+    let path = dir.join("native.ndjson");
+    trace.write_to(&path).unwrap();
+    assert_eq!(tlc.validate(&path).unwrap().verdict, Verdict::Accepted);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_os_lock_trace() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{Duration, Instant};
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "acadia-os-trace-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::AcqRel)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let fs = OsFs::new();
+    let record = directory("ACADIA_TLC_RECORD_DIR");
+    let validate = |name: &str, trace: &acadia::model_trace::LockTrace| {
+        if let Some(record) = &record {
+            std::fs::create_dir_all(record).unwrap();
+            trace
+                .write_to(&record.join(format!("os-{name}.ndjson")))
+                .unwrap();
+        } else {
+            let path = dir.join(format!("{name}.ndjson"));
+            trace.write_to(&path).unwrap();
+            assert_trace(&path);
+        }
+    };
+
+    let path = dir.join("immediate");
+    let trace = fs.trace_locks(&path).unwrap();
+    let held = fs
+        .try_lock(&path, LockMode::Exclusive, LockSpan::File)
+        .unwrap();
+    assert_eq!(
+        fs.try_lock(&path, LockMode::Shared, LockSpan::File)
+            .unwrap_err()
+            .kind(),
+        VfsErrorKind::Locked
+    );
+    drop(held);
+    validate("immediate", &trace);
+
+    let path = dir.join("bounded");
+    let trace = fs.trace_locks(&path).unwrap();
+    let held = fs
+        .try_lock(&path, LockMode::Exclusive, LockSpan::File)
+        .unwrap();
+    std::thread::scope(|scope| {
+        let (done, received) = std::sync::mpsc::channel();
+        let fs = &fs;
+        let path = &path;
+        scope.spawn(move || {
+            done.send(
+                fs.lock_until(
+                    path,
+                    LockMode::Exclusive,
+                    LockSpan::File,
+                    Instant::now() + Duration::from_secs(5),
+                )
+                .unwrap(),
+            )
+            .unwrap()
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while trace.events().len() < 3 {
+            assert!(
+                Instant::now() < deadline,
+                "bounded request reached the queue"
+            );
+            test_timers::thread::sleep(Duration::from_millis(1));
+        }
+        drop(held);
+        let held = test_timers::mpsc::recv_timeout(&received, Duration::from_secs(5)).unwrap();
+        drop(held);
+    });
+    validate("bounded", &trace);
+
+    let path = dir.join("stray");
+    let trace = fs.trace_locks(&path).unwrap();
+    let held = fs
+        .try_lock(&path, LockMode::Exclusive, LockSpan::File)
+        .unwrap();
+    assert_eq!(
+        fs.lock_until(
+            &path,
+            LockMode::Exclusive,
+            LockSpan::File,
+            Instant::now() + Duration::from_millis(100)
+        )
+        .unwrap_err()
+        .kind(),
+        VfsErrorKind::TimedOut
+    );
+    drop(held);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !trace
+        .events()
+        .iter()
+        .any(|event| event.action == LockAction::ReleaseStray)
+    {
+        assert!(
+            Instant::now() < deadline,
+            "worker released the unclaimed grant"
+        );
+        test_timers::thread::sleep(Duration::from_millis(1));
+    }
+    validate("stray", &trace);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_waiter_queue_trace() {
+    use acadia::model_trace::QueueAction;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{Duration, Instant};
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "acadia-queue-trace-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::AcqRel)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let fs = OsFs::new();
+    let record = directory("ACADIA_TLC_RECORD_DIR");
+    let validate = |name: &str, trace: &acadia::model_trace::WaiterQueueTrace| {
+        if let Some(record) = &record {
+            std::fs::create_dir_all(record).unwrap();
+            trace
+                .write_to(&record.join(format!("queue-{name}.ndjson")))
+                .unwrap();
+        } else {
+            let path = dir.join(format!("{name}.ndjson"));
+            trace.write_to(&path).unwrap();
+            if let Some(tlc) = Tlc::for_test() {
+                assert_eq!(
+                    tlc.validate_queue(&path).unwrap().verdict,
+                    Verdict::Accepted
+                );
+            }
+        }
+    };
+    let path = dir.join("claim");
+    let trace = fs
+        .trace_waiter_queue(&path, LockMode::Exclusive, LockSpan::File)
+        .unwrap();
+    let holder = fs
+        .try_lock(&path, LockMode::Exclusive, LockSpan::File)
+        .unwrap();
+    std::thread::scope(|scope| {
+        let (done, received) = std::sync::mpsc::channel();
+        let fs = &fs;
+        let path = &path;
+        scope.spawn(move || {
+            done.send(
+                fs.lock_until(
+                    path,
+                    LockMode::Exclusive,
+                    LockSpan::File,
+                    Instant::now() + Duration::from_secs(5),
+                )
+                .unwrap(),
+            )
+            .unwrap()
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while trace.events().len() < 2 {
+            assert!(Instant::now() < deadline, "queue started");
+            test_timers::thread::sleep(Duration::from_millis(1));
+        }
+        drop(holder);
+        let held = test_timers::mpsc::recv_timeout(&received, Duration::from_secs(5)).unwrap();
+        drop(held);
+    });
+    assert_eq!(
+        trace.events().iter().map(|e| e.action).collect::<Vec<_>>(),
+        vec![
+            QueueAction::RequestLocal,
+            QueueAction::StartWorker,
+            QueueAction::KernelGrant,
+            QueueAction::Claim,
+            QueueAction::Release
+        ]
+    );
+    validate("claim", &trace);
+
+    let path = dir.join("stray");
+    let trace = fs
+        .trace_waiter_queue(&path, LockMode::Exclusive, LockSpan::File)
+        .unwrap();
+    let holder = fs
+        .try_lock(&path, LockMode::Exclusive, LockSpan::File)
+        .unwrap();
+    assert_eq!(
+        fs.lock_until(
+            &path,
+            LockMode::Exclusive,
+            LockSpan::File,
+            Instant::now() + Duration::from_millis(100)
+        )
+        .unwrap_err()
+        .kind(),
+        VfsErrorKind::TimedOut
+    );
+    drop(holder);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !trace
+        .events()
+        .iter()
+        .any(|e| e.action == QueueAction::ReleaseUnclaimed)
+    {
+        assert!(
+            Instant::now() < deadline,
+            "worker released the unclaimed grant"
+        );
+        test_timers::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(
+        trace.events().iter().map(|e| e.action).collect::<Vec<_>>(),
+        vec![
+            QueueAction::RequestLocal,
+            QueueAction::StartWorker,
+            QueueAction::DeadlineArrives,
+            QueueAction::Expire,
+            QueueAction::KernelGrant,
+            QueueAction::ReleaseUnclaimed
+        ]
+    );
+    validate("stray", &trace);
+
+    let path = dir.join("two");
+    let trace = fs
+        .trace_waiter_queue(&path, LockMode::Exclusive, LockSpan::File)
+        .unwrap();
+    let holder = fs
+        .try_lock(&path, LockMode::Exclusive, LockSpan::File)
+        .unwrap();
+    std::thread::scope(|scope| {
+        let (done, received) = std::sync::mpsc::channel();
+        for delay in [5, 6] {
+            let done = done.clone();
+            let fs = &fs;
+            let path = &path;
+            scope.spawn(move || {
+                done.send(
+                    fs.lock_until(
+                        path,
+                        LockMode::Exclusive,
+                        LockSpan::File,
+                        Instant::now() + Duration::from_secs(delay),
+                    )
+                    .unwrap(),
+                )
+                .unwrap()
+            });
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while trace
+            .events()
+            .iter()
+            .filter(|e| e.action == QueueAction::RequestLocal)
+            .count()
+            < 2
+        {
+            assert!(Instant::now() < deadline, "both callers joined");
+            test_timers::thread::sleep(Duration::from_millis(1));
+        }
+        drop(holder);
+        for _ in 0..2 {
+            drop(test_timers::mpsc::recv_timeout(&received, Duration::from_secs(5)).unwrap());
+        }
+    });
+    assert_eq!(
+        trace
+            .events()
+            .iter()
+            .filter(|e| e.action == QueueAction::StartWorker)
+            .count(),
+        2
+    );
+    assert_eq!(
+        trace
+            .events()
+            .iter()
+            .filter(|e| e.action == QueueAction::Claim)
+            .count(),
+        2
+    );
+    validate("two", &trace);
     std::fs::remove_dir_all(dir).unwrap();
 }

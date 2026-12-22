@@ -45,6 +45,7 @@ TraceNext ==
        \/ IsEvent("Release") /\ Release(Event.proc)
        \/ IsEvent("Expire") /\ Expire(Event.proc)
        \/ IsEvent("Die") /\ Die(Event.proc)
+       \/ IsEvent("Cancel") /\ Event.proc \in Bounded /\ pc[Event.proc] = "waiting" /\ UNCHANGED vars
        \/ IsEvent("TakeStray") /\ TakeStray(Event.mode)
        \/ IsEvent("ReleaseStray") /\ ReleaseStray
     /\ Observed

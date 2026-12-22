@@ -33,6 +33,8 @@ compile_error!("acadia's OsFs supports Unix and Windows targets only");
 mod copy;
 #[cfg(test)]
 mod tests;
+#[cfg(all(feature = "model-trace", any(windows, target_os = "linux")))]
+mod trace;
 #[cfg(unix)]
 mod unix_wait;
 
@@ -68,6 +70,16 @@ pub(crate) fn before_next_kernel_lock_wait(
     unix_wait::before_next_kernel_wait(path, mode, span, hook);
 }
 
+#[cfg(all(target_os = "linux", feature = "model-trace", test))]
+pub(crate) fn after_next_stray(
+    path: &Path,
+    mode: LockMode,
+    span: LockSpan,
+    hook: impl Fn() + Send + Sync + 'static,
+) {
+    unix_wait::after_next_stray(path, mode, span, hook);
+}
+
 /// The real filesystem: a [`Vfs`] implemented as a thin passthrough over
 /// `std::fs`.
 ///
@@ -100,6 +112,26 @@ impl OsFs {
     #[must_use]
     pub fn new() -> Self {
         OsFs
+    }
+
+    /// Records native range-lock transitions on `path` in this process.
+    ///
+    /// All `OsFs` values share the sink for this path; it is released when its caller and
+    /// outstanding guards or workers are gone. The caller must keep the returned sink.
+    #[cfg(all(feature = "model-trace", any(windows, target_os = "linux")))]
+    pub fn trace_locks(&self, path: &Path) -> io::Result<crate::model_trace::LockTrace> {
+        trace::register(path)
+    }
+
+    /// Records the Unix waiter queue's mechanism on one path, mode and span.
+    #[cfg(all(target_os = "linux", feature = "model-trace"))]
+    pub fn trace_waiter_queue(
+        &self,
+        path: &Path,
+        mode: LockMode,
+        span: LockSpan,
+    ) -> io::Result<crate::model_trace::WaiterQueueTrace> {
+        unix_wait::trace_queue(path, mode, span)
     }
 }
 
@@ -296,6 +328,8 @@ fn open_exclusive(path: &Path) -> io::Result<fs::File> {
 #[derive(Debug)]
 struct OsRangeLock {
     file: fs::File,
+    #[cfg(all(feature = "model-trace", any(windows, target_os = "linux")))]
+    trace: Option<trace::Guard>,
     #[cfg(windows)]
     start: u64,
     #[cfg(windows)]
@@ -311,9 +345,25 @@ impl Drop for OsRangeLock {
         // Windows releases a closed handle's locks only when the system gets to it, so a
         // successor taking the lock straight after the drop could still be refused.
         #[cfg(windows)]
-        let _ = unlock_range(&self.file, self.start, self.len, self.overlapped);
+        {
+            #[cfg(feature = "model-trace")]
+            if let Some(trace) = &self.trace {
+                trace.release(|| {
+                    let _ = unlock_range(&self.file, self.start, self.len, self.overlapped);
+                });
+                return;
+            }
+            let _ = unlock_range(&self.file, self.start, self.len, self.overlapped);
+        }
         #[cfg(unix)]
-        release_unix_lock(&self.file);
+        {
+            #[cfg(all(target_os = "linux", feature = "model-trace"))]
+            if let Some(trace) = &self.trace {
+                trace.release(|| release_unix_lock(&self.file));
+                return;
+            }
+            release_unix_lock(&self.file);
+        }
     }
 }
 
@@ -419,6 +469,13 @@ fn finish_overlapped_lock(
 
 /// Locks a range on an overlapped handle, returning false only when the deadline's cancel won.
 #[cfg(windows)]
+enum CancelOutcome {
+    Submitted,
+    NotFound,
+    Failed,
+}
+
+#[cfg(windows)]
 fn lock_range_until_before_cancel(
     file: &fs::File,
     mode: LockMode,
@@ -426,6 +483,7 @@ fn lock_range_until_before_cancel(
     len: u64,
     deadline: Instant,
     before_cancel: impl FnOnce(&win_sync_sys::Event),
+    on_cancel: impl FnOnce(CancelOutcome),
 ) -> io::Result<bool> {
     use std::os::windows::io::{AsHandle, AsRawHandle};
     use win_sync_sys::ResetMode;
@@ -472,8 +530,15 @@ fn lock_range_until_before_cancel(
     let cancelled = unsafe { CancelIoEx(file.as_raw_handle(), &overlapped) };
     let cancellation_error = if cancelled == 0 {
         let error = io::Error::last_os_error();
-        (error.raw_os_error() != Some(ERROR_NOT_FOUND as i32)).then_some(error)
+        if error.raw_os_error() == Some(ERROR_NOT_FOUND as i32) {
+            on_cancel(CancelOutcome::NotFound);
+            None
+        } else {
+            on_cancel(CancelOutcome::Failed);
+            Some(error)
+        }
     } else {
+        on_cancel(CancelOutcome::Submitted);
         None
     };
     match finish_overlapped_lock(file, &mut overlapped) {
@@ -644,12 +709,44 @@ fn take_span_lock(
         .with_path(path));
     };
     let file = open_lock_file(path, false, create, false).map_err(|e| err(op, path, &e))?;
-    match lock_span(&file, mode, span, wait) {
+    #[cfg(all(feature = "model-trace", any(windows, target_os = "linux")))]
+    let trace = if op == "lock_until" {
+        None
+    } else {
+        trace::find(path)
+    };
+    #[cfg(all(feature = "model-trace", any(windows, target_os = "linux")))]
+    let acquisition = trace.as_ref().map(|trace| trace.acquisition());
+    #[cfg(all(feature = "model-trace", any(windows, target_os = "linux")))]
+    if wait && let Some(trace) = &trace {
+        trace.request(acquisition.expect("acquisition"), mode, span);
+    }
+    #[cfg(all(feature = "model-trace", any(windows, target_os = "linux")))]
+    let result = if let Some(trace) = &trace
+        && !wait
+    {
+        trace.immediate(acquisition.expect("acquisition"), mode, span, || {
+            lock_span(&file, mode, span, wait)
+        })
+    } else {
+        lock_span(&file, mode, span, wait)
+    };
+    #[cfg(not(all(feature = "model-trace", any(windows, target_os = "linux"))))]
+    let result = lock_span(&file, mode, span, wait);
+    match result {
         Ok(()) => {
             #[cfg(not(windows))]
             let _ = (start, end);
+            #[cfg(all(feature = "model-trace", any(windows, target_os = "linux")))]
+            if wait && let Some(trace) = &trace {
+                trace.grant(acquisition.expect("acquisition"), span);
+            }
             Ok(Box::new(OsRangeLock {
                 file,
+                #[cfg(all(feature = "model-trace", any(windows, target_os = "linux")))]
+                trace: trace
+                    .zip(acquisition)
+                    .map(|(trace, proc)| trace.guard(proc, span)),
                 #[cfg(windows)]
                 start,
                 #[cfg(windows)]
@@ -703,19 +800,80 @@ fn take_span_lock_until_before_cancel(
         .with_path(path));
     };
     let file = open_lock_file(path, false, true, true).map_err(|e| err("lock_until", path, &e))?;
-    match lock_range_until_before_cancel(&file, mode, start, end - start, deadline, before_cancel) {
-        Ok(true) => Ok(Box::new(OsRangeLock {
-            file,
-            start,
-            len: end - start,
-            overlapped: true,
-        })),
-        Ok(false) => Err(VfsError::new(
-            VfsErrorKind::TimedOut,
-            "lock_until",
-            "the lock wait's deadline passed",
-        )
-        .with_path(path)),
+    #[cfg(feature = "model-trace")]
+    let trace = trace::find(path);
+    #[cfg(feature = "model-trace")]
+    let acquisition = trace.as_ref().map(|trace| trace.acquisition());
+    #[cfg(feature = "model-trace")]
+    if let Some(trace) = &trace {
+        trace.bounded_request(acquisition.expect("acquisition"), mode, span);
+    }
+    let result = lock_range_until_before_cancel(
+        &file,
+        mode,
+        start,
+        end - start,
+        deadline,
+        before_cancel,
+        |outcome| {
+            #[cfg(feature = "model-trace")]
+            if let Some(trace) = &trace {
+                use crate::model_trace::{Cancellation, LockAction};
+                let outcome = match outcome {
+                    CancelOutcome::Submitted => Cancellation::Submitted,
+                    CancelOutcome::NotFound => Cancellation::NotFound,
+                    CancelOutcome::Failed => Cancellation::Failed,
+                };
+                trace.record(
+                    acquisition.expect("acquisition"),
+                    true,
+                    span,
+                    LockAction::Cancel { outcome },
+                );
+            }
+            #[cfg(not(feature = "model-trace"))]
+            let _ = outcome;
+        },
+    );
+    match result {
+        Ok(true) => {
+            #[cfg(feature = "model-trace")]
+            if let Some(trace) = &trace {
+                trace.record(
+                    acquisition.expect("acquisition"),
+                    true,
+                    span,
+                    crate::model_trace::LockAction::Grant,
+                );
+            }
+            Ok(Box::new(OsRangeLock {
+                file,
+                #[cfg(feature = "model-trace")]
+                trace: trace
+                    .zip(acquisition)
+                    .map(|(trace, proc)| trace.bounded_guard(proc, span)),
+                start,
+                len: end - start,
+                overlapped: true,
+            }))
+        }
+        Ok(false) => {
+            #[cfg(feature = "model-trace")]
+            if let Some(trace) = &trace {
+                trace.record(
+                    acquisition.expect("acquisition"),
+                    true,
+                    span,
+                    crate::model_trace::LockAction::Expire,
+                );
+            }
+            Err(VfsError::new(
+                VfsErrorKind::TimedOut,
+                "lock_until",
+                "the lock wait's deadline passed",
+            )
+            .with_path(path))
+        }
         Err(e) => Err(err("lock_until", path, &e)),
     }
 }

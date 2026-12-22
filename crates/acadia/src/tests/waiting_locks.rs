@@ -203,6 +203,8 @@ fn windows_a_grant_wins_the_cancel_race_and_is_kept() {
     on_os("bounded-windows-race", &|_, root| {
         let path = root.join("race.lock");
         let fs = OsFs::new();
+        #[cfg(feature = "model-trace")]
+        let trace = fs.trace_locks(&path).unwrap();
         let held = Arc::new(Mutex::new(Some(
             fs.try_lock(&path, EXCLUSIVE, LockSpan::File)
                 .expect("holder"),
@@ -228,6 +230,27 @@ fn windows_a_grant_wins_the_cancel_race_and_is_kept() {
             fs.try_lock(&path, EXCLUSIVE, LockSpan::File)
                 .expect("a released bounded guard lets a successor in at once"),
         );
+        #[cfg(feature = "model-trace")]
+        {
+            use super::lock_trace_validation::{Tlc, Verdict, artifact_dir};
+            use crate::model_trace::{Cancellation, LockAction};
+            let events = trace.events();
+            assert!(events.iter().any(|e| matches!(
+                e.action,
+                LockAction::Cancel {
+                    outcome: Cancellation::NotFound
+                }
+            )));
+            assert!(events.iter().any(|e| e.action == LockAction::Grant));
+            assert!(!events.iter().any(|e| e.action == LockAction::Expire));
+            if let Some(tlc) = Tlc::for_test() {
+                let dir = artifact_dir().unwrap();
+                let input = dir.join("race.ndjson");
+                trace.write_to(&input).unwrap();
+                assert_eq!(tlc.validate(&input).unwrap().verdict, Verdict::Accepted);
+                std::fs::remove_dir_all(dir).unwrap();
+            }
+        }
     });
 }
 

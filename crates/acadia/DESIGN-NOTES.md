@@ -2723,3 +2723,59 @@ always checks the complete trace with `TraceAccepted`. A later rejection is allo
 complete prefix, but an exhausted prefix with an accepted full trace is an error. The runner
 retains the prefix, full trace and both logs when it rejects. Rationale is in
 [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#range-projections-and-long-traces).
+
+## <a id="wsl-recordings-are-replayed-on-the-windows-host"></a>WSL recordings are replayed on the Windows host, 2026-12-21
+
+The same Rust integration test records a BoundedLock witness under WSL and replays the recorded
+directory on Windows. The producer writes NDJSON and a host manifest; the Windows replay requires
+the pinned TLC and checks every NDJSON file, not just the witness. Feature-enabled unit tests
+without a local TLC can also persist their partitioned traces when `ACADIA_TLC_RECORD_DIR` names
+a shared directory; `ACADIA_TLC_REPLAY_DIR` selects that directory on the validating host.
+Recordings are never overwritten, and a missing or rejected trace is an explicit failure on the
+replay host. The handoff is implemented by
+[check-acadia-model-traces-wsl.ps1](../../tools/check-acadia-model-traces-wsl.ps1).
+
+## <a id="linux-worker-traces-its-bounded-locks"></a>Linux worker traces its bounded locks, 2026-12-21
+
+With `model-trace`, Linux `OsFs::trace_locks(path)` registers a per-path sink in the process.
+Immediate and unbounded range-lock calls record their requests, grants, refusals and releases;
+the bounded waiter's queue records requests, expiry and a grant only when a caller claims it.
+The worker records `TakeStray` when it observes a kernel grant with no waiter left and
+`ReleaseStray` after it drops it. The expired bounded acquisition remains the owner in the trace
+so BoundedLock can explain the stray hold. A later claimant records `Grant` and its guard
+records `Release`; a stray it adopted is not separately released. The sink is kept alive by
+the caller, an outstanding range guard or a waiter queue, and native event ordering is protected
+by the path's trace mutex. The OS path is the resource identity; the recorder's file field is
+zero because the path sink already distinguishes resources. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#linux-bounded-lock-traces).
+
+## <a id="waiter-queue-processes-are-configuration"></a>WaiterQueue processes are configuration, 2026-12-22
+
+[WaiterQueue.tla](spec/WaiterQueue.tla) takes `Local`, `Other`, `Worker` and `Asker` as constants;
+the three individual roles are distinct and do not belong to `Local`. `DeadlineRank` is a
+configured function from `Local` to distinct natural numbers, so the deadline order does not
+depend on process identities being numeric or comparable. The existing exhaustive checks retain
+the numbered identities and identity ranks; a named configuration checks a rank opposite lexical
+order. Rationale is in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#waiter-queue-process-identities).
+
+## <a id="waiter-queue-events-are-a-separate-trace"></a>WaiterQueue events are a separate trace, 2026-12-22
+
+Linux `OsFs::trace_waiter_queue(path, mode, span)` records the queue's own actions under its
+mutex, separately from BoundedLock's native trace. It captures request, worker start, kernel grant,
+claim, expiry and release, and snapshots the queue and due set. Deadlines are encoded as six
+21-bit chunks (three for elapsed nanoseconds, three for the waiter tie-break) so TLC can compare
+them without its JSON 32-bit boundary; the trace spec derives unique ranks from those keys.
+The external holder and asker are idle in this queue-only trace; their public transitions belong
+to BoundedLock's native trace. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#waiter-queue-trace-events).
+
+## <a id="windows-overlapped-cancellation-is-observed"></a>Windows overlapped cancellation is observed, 2026-12-22
+
+Windows `OsFs` records native range-lock calls on a registered path. Bounded `lock_until`
+records `Request` after opening the handle, `Grant` when `LockFileEx` completes synchronously,
+its event is signalled, or `GetOverlappedResult` reports completion after cancellation raced it.
+It records `Cancel` when `CancelIoEx` returns, with `Submitted`, `NotFound` or `Failed`, and
+`Expire` only when completion reports `ERROR_OPERATION_ABORTED`. The model treats `Cancel` as
+stuttering while the bounded process waits; it may precede either expiry or a winning grant.
+The native range guard releases under the trace mutex and records `Release` afterward.
+Rationale is in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#windows-overlapped-cancellation).

@@ -11,23 +11,15 @@ the lasting part, and the checker consumes it.
 
 ## M2 -- BoundedLock and WaiterQueue over `OsFs`'s locks
 
-- [ ] **OL-1** -- Validate traces recorded on another host: a trace recorded under WSL, where
-  there is no JDK, is validated on the Windows host by the same Rust test, so Linux-only
-  recordings are checked rather than skipped.
+- [x] **OL-1** -- WSL recordings are replayed on Windows by the same Rust test. -> [completed 2026-12-21](COMPLETED-CHECKLIST.md#ol-1)
 
-- [ ] **OL-2** -- BoundedLock over `OsFs` on Linux: record the Unix worker's requests, grants,
-  expiries, releases and stray holds at the points the worker observes them, and validate them.
-  This is the implementation in which a stray hold is real.
+- [x] **OL-2** -- Linux OsFs records bounded requests, grants, expiry, releases and stray holds. -> [completed 2026-12-22](COMPLETED-CHECKLIST.md#ol-2)
 
-- [ ] **OL-3** -- Make [WaiterQueue.tla](spec/WaiterQueue.tla)'s process sets constants
-  (`Local`, `Other`, `Worker`, `Asker` are fixed today), leaving every exhaustive configuration's
-  outcome and distinct-state count unchanged.
+- [x] **OL-3** -- WaiterQueue process identities and deadline ranks are configurable. -> [completed 2026-12-22](COMPLETED-CHECKLIST.md#ol-3)
 
-- [ ] **OL-4** -- `WaiterQueueTrace.tla` with its control, the waiter queue's transitions
-  recorded under the queue's own mutex, and traces from the Unix tests validated.
+- [x] **OL-4** -- WaiterQueue transitions are recorded and validated from Linux tests. -> [completed 2026-12-22](COMPLETED-CHECKLIST.md#ol-4)
 
-- [ ] **OL-5** -- BoundedLock over `OsFs` on Windows: identify where the overlapped lock wait
-  observes a grant, an expiry and a cancellation, record them there, and validate.
+- [x] **OL-5** -- Windows overlapped waits record grants, expiry and cancellation outcomes. -> [completed 2026-12-22](COMPLETED-CHECKLIST.md#ol-5)
 
 ## M3 -- MemFsDurability over `MemFs`
 

@@ -252,6 +252,62 @@ fn an_unclaimed_grant_is_released_and_the_worker_ends() {
     });
 }
 
+#[cfg(feature = "model-trace")]
+#[test]
+fn a_native_stray_is_observed_before_a_refusal_and_released_afterward() {
+    use crate::model_trace::LockAction;
+
+    on_os("bounded-unix-traced-stray", &|fs, root| {
+        let path = root.join("stray.lock");
+        let trace = crate::OsFs::new().trace_locks(&path).unwrap();
+        let holder = fs.try_lock(&path, EXCLUSIVE, LockSpan::File).unwrap();
+        let (stray_tx, stray_rx) = mpsc::channel();
+        let (resume_tx, resume_rx) = mpsc::channel();
+        let resume = std::sync::Mutex::new(resume_rx);
+        crate::os::after_next_stray(&path, EXCLUSIVE, LockSpan::File, move || {
+            stray_tx.send(()).unwrap();
+            resume.lock().unwrap().recv().unwrap();
+        });
+        std::thread::scope(|scope| {
+            let waiting = bounded_waiter(
+                scope,
+                fs,
+                &path,
+                EXCLUSIVE,
+                LockSpan::File,
+                Instant::now() + Duration::from_millis(100),
+            );
+            assert_kind(
+                test_timers::mpsc::recv_timeout(&waiting, GRANTED).unwrap(),
+                VfsErrorKind::TimedOut,
+            );
+            drop(holder);
+            test_timers::mpsc::recv_timeout(&stray_rx, GRANTED).unwrap();
+            assert_kind(
+                fs.try_lock(&path, SHARED, LockSpan::File),
+                VfsErrorKind::Locked,
+            );
+            resume_tx.send(()).unwrap();
+        });
+        unix_bounded_wait_ended(&path, EXCLUSIVE, LockSpan::File);
+        assert_eq!(
+            trace.events().iter().map(|e| e.action).collect::<Vec<_>>(),
+            vec![
+                LockAction::Request { mode: EXCLUSIVE },
+                LockAction::Grant,
+                LockAction::Request { mode: EXCLUSIVE },
+                LockAction::Expire,
+                LockAction::Release,
+                LockAction::TakeStray { mode: EXCLUSIVE },
+                LockAction::Refuse { mode: SHARED },
+                LockAction::ReleaseStray,
+            ]
+        );
+        assert_eq!(trace.events()[5].stray.as_deref(), Some("exclusive"));
+        assert_eq!(trace.events()[7].stray.as_deref(), Some("none"));
+    });
+}
+
 #[test]
 fn different_ranges_have_different_workers() {
     on_os("bounded-unix-ranges", &|fs, root| {

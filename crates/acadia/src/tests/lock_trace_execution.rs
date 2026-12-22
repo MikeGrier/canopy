@@ -2,13 +2,16 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write;
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, LazyLock, Mutex, OnceLock};
 
-use super::lock_trace_validation::{Tlc, Verdict, artifact_dir};
+use super::lock_trace_validation::{Tlc, Verdict, artifact_dir, directory};
 use crate::model_trace::{LockAction, LockEvent, LockTrace};
 use crate::{LockMode, LockSpan};
 
 static TLC: OnceLock<Option<Tlc>> = OnceLock::new();
+static NEXT_RECORD: AtomicU64 = AtomicU64::new(0);
 static RUNS: Mutex<usize> = Mutex::new(0);
 static FINISHED: Condvar = Condvar::new();
 const MAX_RUNS: usize = 4;
@@ -95,6 +98,9 @@ pub(super) fn validate_events(trace: &LockTrace) -> Option<Vec<Verdict>> {
     if events.is_empty() {
         return Some(Vec::new());
     }
+    if let Some(dir) = directory("ACADIA_TLC_RECORD_DIR") {
+        record_events(&dir, &events).expect("record model trace for host validation");
+    }
     let Some(tlc) = TLC.get_or_init(Tlc::for_test) else {
         return None;
     };
@@ -109,17 +115,7 @@ pub(super) fn validate_events(trace: &LockTrace) -> Option<Vec<Verdict>> {
         };
         let dir = artifact_dir().expect("create model trace input");
         let path = dir.join("input.ndjson");
-        let mut output = std::io::BufWriter::new(
-            std::fs::File::create(&path).expect("create model trace input"),
-        );
-        for event in &events {
-            serde_json::to_writer(&mut output, event).expect("serialize model trace event");
-            output
-                .write_all(b"\n")
-                .expect("separate model trace events");
-        }
-        output.flush().expect("flush model trace input");
-        drop(output);
+        write_events(&path, &events).expect("write model trace input");
         let validation = {
             let _slot = Slot::take();
             tlc.validate(&path).expect("validate model trace")
@@ -136,6 +132,53 @@ pub(super) fn validate_events(trace: &LockTrace) -> Option<Vec<Verdict>> {
         verdicts.push(validation.verdict);
     }
     Some(verdicts)
+}
+
+pub(super) fn record_events(dir: &Path, events: &[LockEvent]) -> std::io::Result<usize> {
+    if dir.as_os_str().is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "model trace recording directory must not be empty",
+        ));
+    }
+    std::fs::create_dir_all(dir)?;
+    let mut count = 0;
+    for events in partitions(events.to_vec()) {
+        if events.is_empty() {
+            continue;
+        }
+        loop {
+            let n = NEXT_RECORD.fetch_add(1, Ordering::AcqRel);
+            let path = dir.join(format!("trace-{}-{n}.ndjson", std::process::id()));
+            let file = match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(file) => file,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
+            };
+            write_events_to(file, &events)?;
+            eprintln!("RECORDED model trace: {}", path.display());
+            count += 1;
+            break;
+        }
+    }
+    Ok(count)
+}
+
+fn write_events(path: &Path, events: &[LockEvent]) -> std::io::Result<()> {
+    write_events_to(std::fs::File::create(path)?, events)
+}
+
+fn write_events_to(file: std::fs::File, events: &[LockEvent]) -> std::io::Result<()> {
+    let mut output = std::io::BufWriter::new(file);
+    for event in events {
+        serde_json::to_writer(&mut output, event)?;
+        output.write_all(b"\n")?;
+    }
+    output.flush()
 }
 
 pub(super) fn key(events: &[LockEvent]) -> Key {
@@ -249,7 +292,10 @@ fn justified_refusals(events: &[LockEvent]) -> HashSet<u64> {
             LockAction::Release | LockAction::Die => {
                 held.remove(&event.proc);
             }
-            LockAction::Expire => {}
+            LockAction::Expire
+            | LockAction::Cancel { .. }
+            | LockAction::TakeStray { .. }
+            | LockAction::ReleaseStray => {}
         }
     }
     justified

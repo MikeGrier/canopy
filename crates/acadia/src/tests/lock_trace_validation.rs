@@ -14,6 +14,21 @@ const PIN: &str = include_str!("../../../../tools/lib/tlc-toolchain.json");
 static NEXT_ARTIFACT: AtomicU64 = AtomicU64::new(0);
 const MAX_DFS_EVENTS: i32 = 32;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Model {
+    BoundedLock,
+    WaiterQueue,
+}
+
+impl Model {
+    fn spec(self) -> &'static str {
+        match self {
+            Self::BoundedLock => "BoundedLockTrace.tla",
+            Self::WaiterQueue => "WaiterQueueTrace.tla",
+        }
+    }
+}
+
 #[derive(serde::Deserialize)]
 pub(super) struct Pin {
     #[serde(rename = "downloadUrl")]
@@ -87,6 +102,13 @@ pub(super) fn artifact_root() -> PathBuf {
         repo.join(target)
     };
     target.join("acadia-model-traces")
+}
+
+pub(super) fn directory(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name).map(|value| {
+        assert!(!value.is_empty(), "{name} must not be empty");
+        PathBuf::from(value)
+    })
 }
 
 pub(super) fn artifact_dir() -> io::Result<PathBuf> {
@@ -231,6 +253,14 @@ impl Tlc {
     }
 
     pub(super) fn validate(&self, trace: &Path) -> Result<Validation, String> {
+        self.validate_model(trace, Model::BoundedLock)
+    }
+
+    pub(super) fn validate_queue(&self, trace: &Path) -> Result<Validation, String> {
+        self.validate_model(trace, Model::WaiterQueue)
+    }
+
+    fn validate_model(&self, trace: &Path, model: Model) -> Result<Validation, String> {
         let dir =
             artifact_dir().map_err(|error| format!("could not create TLC artifact: {error}"))?;
         let copied = dir.join("trace.ndjson");
@@ -244,8 +274,8 @@ impl Tlc {
         let depth = trace_depth(&copied)?;
         let (dfs_trace, dfs_depth, truncated) = Self::dfs_prefix(&copied, &dir, depth)?;
         let (dfs, bfs) = std::thread::scope(|scope| {
-            let dfs = scope.spawn(|| self.run(&dir, &dfs_trace, Some(dfs_depth)));
-            let bfs = self.run(&dir, &copied, None);
+            let dfs = scope.spawn(|| self.run(&dir, &dfs_trace, Some(dfs_depth), model));
+            let bfs = self.run(&dir, &copied, None, model);
             (dfs.join().expect("TLC depth-first thread"), bfs)
         });
         let (dfs_code, dfs_output) = dfs?;
@@ -292,6 +322,52 @@ impl Tlc {
         })
     }
 
+    pub(super) fn replay_directory(&self, dir: &Path) -> Result<usize, String> {
+        if dir.as_os_str().is_empty() {
+            return Err("model trace replay directory must not be empty".into());
+        }
+        let entries = std::fs::read_dir(dir).map_err(|error| {
+            format!(
+                "could not read model trace directory {}: {error}",
+                dir.display()
+            )
+        })?;
+        let mut traces = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(|error| {
+                format!(
+                    "could not read model trace directory {}: {error}",
+                    dir.display()
+                )
+            })?;
+            let path = entry.path();
+            if path.extension() == Some(OsStr::new("ndjson")) && path.is_file() {
+                traces.push(path);
+            }
+        }
+        traces.sort();
+        if traces.is_empty() {
+            return Err(format!("no NDJSON model traces in {}", dir.display()));
+        }
+        let mut rejected = Vec::new();
+        for trace in &traces {
+            let result = match model_of(trace)? {
+                Model::BoundedLock => self.validate(trace)?,
+                Model::WaiterQueue => self.validate_queue(trace)?,
+            };
+            if result.verdict == Verdict::Rejected {
+                rejected.push(trace.display().to_string());
+            }
+        }
+        if !rejected.is_empty() {
+            return Err(format!(
+                "TLC rejected model traces: {}",
+                rejected.join(", ")
+            ));
+        }
+        Ok(traces.len())
+    }
+
     fn dfs_prefix(trace: &Path, dir: &Path, depth: i32) -> Result<(PathBuf, i32, bool), String> {
         if depth <= MAX_DFS_EVENTS + 1 {
             return Ok((trace.to_path_buf(), depth, false));
@@ -329,10 +405,11 @@ impl Tlc {
         dir: &Path,
         trace: &Path,
         depth: Option<i32>,
+        model: Model,
     ) -> Result<(Option<i32>, String), String> {
         let name = if depth.is_some() { "dfs" } else { "tlc" };
         let config = dir.join(format!("{name}.cfg"));
-        let mut text = configuration(trace)?;
+        let mut text = configuration_for(model, trace)?;
         if depth.is_some() {
             text.push_str("INVARIANT Witness_TraceComplete\n");
         }
@@ -357,7 +434,7 @@ impl Tlc {
             .arg("-metadir")
             .arg(&states)
             .args(["-cleanup", "-noGenerateSpecTE"])
-            .arg("BoundedLockTrace.tla")
+            .arg(model.spec())
             .output()
             .map_err(|error| format!("could not run TLC: {error}; trace: {}", trace.display()))?;
         let mut output = String::from_utf8_lossy(&result.stdout).into_owned();
@@ -391,7 +468,7 @@ pub(super) fn trace_depth(trace: &Path) -> Result<i32, String> {
         })?;
     if events == 0 {
         return Err(format!(
-            "cannot validate an empty BoundedLock trace: {}",
+            "cannot validate an empty model trace: {}",
             trace.display()
         ));
     }
@@ -401,15 +478,43 @@ pub(super) fn trace_depth(trace: &Path) -> Result<i32, String> {
 }
 
 pub(super) fn configuration(trace: &Path) -> Result<String, String> {
+    configuration_for(Model::BoundedLock, trace)
+}
+
+fn configuration_for(model: Model, trace: &Path) -> Result<String, String> {
     let path = trace
         .to_str()
         .ok_or_else(|| format!("TLC trace path is not UTF-8: {}", trace.display()))?;
     #[cfg(windows)]
     let path = path.replace('\\', "/");
     let path = path.replace('\\', "\\\\").replace('"', "\\\"");
+    let constants = match model {
+        Model::BoundedLock => "    Procs <- TraceProcs\n    Bounded <- TraceBounded\n",
+        Model::WaiterQueue => {
+            "    QueueMode <- TraceMode\n    Control = \"none\"\n    Local <- TraceLocal\n    Other <- OtherRole\n    Worker <- WorkerRole\n    Asker <- AskerRole\n    DeadlineRank <- TraceRank\n"
+        }
+    };
     Ok(format!(
-        "CONSTANTS\n    TraceFile = \"{path}\"\n    Procs <- TraceProcs\n    Bounded <- TraceBounded\nSPECIFICATION TraceSpec\nPOSTCONDITION TraceAccepted\nCHECK_DEADLOCK FALSE\n"
+        "CONSTANTS\n    TraceFile = \"{path}\"\n{constants}SPECIFICATION TraceSpec\nPOSTCONDITION TraceAccepted\nCHECK_DEADLOCK FALSE\n"
     ))
+}
+
+pub(super) fn model_of(trace: &Path) -> Result<Model, String> {
+    let file = std::fs::File::open(trace)
+        .map_err(|error| format!("could not open {}: {error}", trace.display()))?;
+    for line in io::BufReader::new(file).lines() {
+        let line = line.map_err(|error| format!("could not read {}: {error}", trace.display()))?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let event: serde_json::Value = serde_json::from_str(&line)
+            .map_err(|error| format!("invalid model event in {}: {error}", trace.display()))?;
+        if event["model"] == "WaiterQueue" {
+            return Ok(Model::WaiterQueue);
+        }
+        return Ok(Model::BoundedLock);
+    }
+    Err(format!("empty model trace: {}", trace.display()))
 }
 
 pub(super) fn verdict(code: Option<i32>, output: &str) -> Result<Verdict, String> {

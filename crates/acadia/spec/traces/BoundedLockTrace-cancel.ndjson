@@ -1,0 +1,10 @@
+{"event":"Request","proc":1,"bounded":false,"mode":"exclusive"}
+{"event":"Grant","proc":1,"bounded":false}
+{"event":"Request","proc":2,"bounded":true,"mode":"exclusive"}
+{"event":"Cancel","proc":2,"bounded":true,"outcome":"submitted"}
+{"event":"Expire","proc":2,"bounded":true}
+{"event":"Release","proc":1,"bounded":false}
+{"event":"Request","proc":3,"bounded":true,"mode":"exclusive"}
+{"event":"Cancel","proc":3,"bounded":true,"outcome":"notfound"}
+{"event":"Grant","proc":3,"bounded":true}
+{"event":"Release","proc":3,"bounded":true}

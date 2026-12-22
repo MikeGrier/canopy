@@ -914,3 +914,54 @@ traces, while breadth-first TLC follows the complete recorded sequence. The DFS 
 separate search for early mismatches, not a substitute for the full postcondition. A failure after
 the prefix is therefore still a genuine trace rejection, and a disagreement in the other
 direction is a checker or instrumentation failure.
+
+## <a id="wsl-trace-handoff"></a>WSL trace handoff
+
+The canonical decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#wsl-recordings-are-replayed-on-the-windows-host).
+WSL has the Linux kernel and Rust toolchain but no JDK in this workspace. Skipping validation
+there would discard the only evidence a Linux-only test can produce; installing a second JDK
+there would duplicate the pinned host toolchain. The recording and replay are therefore separate
+invocations of the same Rust test, joined by a shared directory. The producer writes the
+implementation's events and host identity, while the Windows host checks every file with the
+same TLC runner and digest. The handoff uses the existing MemFs recorder as a transport witness;
+instrumenting `OsFs` itself remains separate work.
+
+## <a id="linux-bounded-lock-traces"></a>Linux bounded-lock traces
+
+The canonical decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#linux-worker-traces-its-bounded-locks).
+The bounded waiter queue owns the kernel request, so emitting a grant at the raw syscall while a
+waiter remains would invent a grant for a process that may not claim it. The grant is therefore
+recorded at the claimant's transition under the queue mutex. A syscall grant seen after every
+waiter left is different: it is the public stray hold, recorded at the worker's observation and
+released at its drop. Immediate range-lock calls share the path's trace mutex so a refusal while
+the stray is held is recorded between `TakeStray` and `ReleaseStray`, rather than before a model
+holder can explain it. The explicit sink is per path because `OsFs` itself is stateless; a weak
+registry plus callers and guards holding the entry avoids retaining a test's path indefinitely.
+
+## <a id="waiter-queue-process-identities"></a>WaiterQueue process identities
+
+The canonical decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#waiter-queue-processes-are-configuration).
+The original `IsFirst` compared process identities as numbers because the exhaustive model used
+1 and 2 as both identities and deadline ranks. Trace validation can supply different identities,
+including names, so the rank must be separate. The existing configurations still use the same
+identity/rank pairs, preserving their state counts and controls. The named configurations use
+`"z"` before `"a"` despite lexical order and check that the first waiter is the configured one.
+
+## <a id="waiter-queue-trace-events"></a>WaiterQueue trace events
+
+The canonical decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#waiter-queue-events-are-a-separate-trace).
+The queue mutex is the point where the local request, worker, deadline and claim state changes.
+The public BoundedLock trace already records the holder and the stray it can explain; mixing queue
+mechanism actions into it would make a public event correspond to two different model actions.
+The separate stream records the queue and due snapshots, so a wrong transition or omission cannot
+hide behind a matching action name. Deadlines are relative to the recorder's origin and encoded
+in chunks, so their order is exact without depending on TLC's signed 32-bit JSON limit.
+
+## <a id="windows-overlapped-cancellation"></a>Windows overlapped cancellation
+
+The canonical decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#windows-overlapped-cancellation-is-observed).
+Windows cancellation is an attempt, not a guarantee: `CancelIoEx` can report success while
+completion still wins, or `ERROR_NOT_FOUND` when completion already won. Recording an expiry at
+the cancellation call would therefore lie. The trace records the attempt separately and waits for
+`GetOverlappedResult` to decide expiry or grant. The public BoundedLock model has no cancellation
+action; its trace spec maps that event to stuttering while the bounded process waits.

@@ -69,6 +69,10 @@ jobs:
         env:
           ACADIA_REQUIRE_TLC: '1'
         run: cargo test -p acadia --features model-trace --locked
+      - name: Acadia WSL trace handoff when available
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: pwsh -NoProfile -File tools/check-acadia-model-traces-wsl.ps1
 
   fmt:
     name: rustfmt
