@@ -1331,3 +1331,32 @@ Decided in [DESIGN-SESSION-2026-12-22-what-the-models-establish.md](design-sessi
 the decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#memfs-produces-every-permitted-crash-outcome).
 The work is `MF-1` and `MF-2` in [CHECKLIST.md](CHECKLIST.md), and canopy's adoption is `G-7` in
 [CHECKLIST.md](../canopy/CHECKLIST.md).
+
+### <a id="tg-9"></a>TG-9 -- No append-ordering assumption: checksummed records read as torn however persisted. *(completed 2026-12-22 13:57:59 -05:00)*
+
+Answered by the `TG-10` decision,
+[DESIGN-NOTES.md](DESIGN-NOTES.md#acadia-owns-a-text-record-log): a final line that is unterminated,
+not UTF-8 or fails its CRC-32C is the torn tail, so the contract needs no assumption about the order
+in which a filesystem persists an interrupted append, and nothing remains for a crash test to
+establish. Canopy's newline-framed logs still rely on that ordering until they move onto the record
+log (canopy's `G-5` in [CHECKLIST.md](../canopy/CHECKLIST.md)).
+
+## Moved 2026-12-22 -- M2 archived, and M3 review findings resolved by design
+
+M2 (BoundedLock and WaiterQueue over `OsFs`'s locks) is complete. Its items were archived as each
+finished: [`OL-1`](#ol-1), [`OL-2`](#ol-2), [`OL-3`](#ol-3), [`OL-4`](#ol-4), [`OL-5`](#ol-5).
+
+### <a id="mr-7"></a>MR-7 -- M2's items leave the checklist. *(completed 2026-12-22 14:09:42 -05:00)*
+
+The M2 stubs were removed from [CHECKLIST.md](CHECKLIST.md) when it was restructured after
+[DESIGN-SESSION-2026-12-22-what-the-models-establish.md](design-sessions/DESIGN-SESSION-2026-12-22-what-the-models-establish.md);
+the group above records the milestone.
+
+### <a id="mr-4"></a>MR-4 -- Whether MemFsDurability models MemFs or the contract, answered. *(completed 2026-12-22 14:09:42 -05:00)*
+
+`PublishNew` modeled `MemFs`'s single atomic step rather than the `Vfs` contract. Answered by
+[`TG-2`](#tg-2): `MemFsDurability` is the mechanism model of `MemFs` and refines the contract, so
+modeling `MemFs`'s own choices is legitimate wherever the mapping holds; and by
+[DESIGN-NOTES.md](DESIGN-NOTES.md#publication-is-one-contract-action): publication is one contract
+action, which `MemFs`'s single step refines. The work is `DC-1` and `DC-2` in
+[CHECKLIST.md](CHECKLIST.md).

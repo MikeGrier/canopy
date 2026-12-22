@@ -1112,3 +1112,30 @@ refinement, so `MemFs` cannot become stricter or looser than the contract it sta
 Rejected: random outcome sampling (not reproducible); leaving `MemFs` at one outcome and relying
 on the crash suite alone (the crash suite is slow, run on request, and cannot produce a torn record
 reliably).
+
+## <a id="the-contract-in-two-layers"></a>The contract in two layers
+
+The record log is built on `Vfs::append` and `fsync`, so its guarantee that synced records survive
+a later unsynced append can hold only if the `Vfs` contract says something about appends. A
+purely whole-file contract would make the log's guarantee underivable, so the `Vfs` contract keeps
+one sub-file rule: an unsynced append leaves the synced bytes and adds an indeterminate tail. With
+the record log as a layer over it, the record-level theorem becomes a consequence of that rule and
+the checksum, which is a real lemma to prove rather than a second assumption to trust. Rejected:
+one module holding both (the record-level property would be stated, not derived); record semantics
+in the `Vfs` contract itself (every file would carry record structure it does not have).
+Publication is one action because the contract has no hard links and no reason to expose
+`OsFs`'s staging steps; the crash window those steps open is covered by allowing leftover staging
+names, which acadia already names and recognises. Rejected: modeling stage and place as separate
+contract actions (an atomic implementation could not refine two abstract steps with one).
+
+## <a id="sampled-validation-with-a-full-run-at-the-milestone"></a>Sampled validation with a full run at the milestone
+
+Validating every canopy test's `MemFs` trace costs a TLC run per test, about two seconds each across
+thousands of tests, and the crash suite multiplies scenarios by operation boundaries. A seeded
+subset keeps the evidence flowing during development at a bounded cost, varying which runs are
+checked from one build to the next, and the full run at the milestone boundary means nothing
+reaches a commit unchecked. Seeding keeps the subset reproducible, which is the property the
+repository's rule against random sampling in tests protects. Rejected: validating every run on
+every build (too slow for the development loop); a fixed hand-picked subset (checks the same runs
+forever, which is the weakness `MR-2` names); validating only at milestones (defects found late,
+in bulk).

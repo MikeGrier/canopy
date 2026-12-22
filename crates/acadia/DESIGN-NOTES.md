@@ -2862,10 +2862,12 @@ The durability contract's unit is the whole file. A file changed since its last 
 indeterminate contents after a crash: one abstract value, into which zeros, tears and a length that
 disagrees with the data all collapse. The contract makes no promise about an unsynced in-place
 overwrite; consumers publish new contents through a fresh file and a rename. The one exception is
-an append-only log, modeled as a sequence of records: a crash leaves the synced records, then a
-prefix of the later ones, the last of which may be torn and is recognisable as torn. No length,
-sector or byte appears in the contract. How a torn record is recognised at run time, and what the
-contract assumes about the filesystem to make that possible, is still open. The session is
+an append, which keeps the synced bytes
+([An unsynced append keeps the synced bytes](#an-unsynced-append-keeps-the-synced-bytes)); the
+record log's guarantee, that a crash leaves the synced records, then a prefix of the later ones,
+the last of which may be torn and is recognisable as torn, is built on it
+([The record log is a layer over the Vfs contract](#the-record-log-is-a-layer-over-the-vfs-contract)).
+The session is
 [DESIGN-SESSION-2026-12-22-what-the-models-establish.md](design-sessions/DESIGN-SESSION-2026-12-22-what-the-models-establish.md);
 rationale is in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#whole-file-granularity-with-record-logs).
 
@@ -2969,3 +2971,50 @@ not written to the file. The current behaviour, losing every unsynced change, re
 [MemFsDurability.tla](spec/MemFsDurability.tla) models the choice, so the refinement to the
 contract checks that every policy stays within it. Rationale is in
 [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#an-adversarial-memfs-within-the-contract).
+
+## <a id="an-unsynced-append-keeps-the-synced-bytes"></a>An unsynced append keeps the synced bytes, 2026-12-22
+
+The `Vfs` durability contract, `spec/VfsDurability.tla`, treats an append
+differently from every other change. After a crash, a file whose only changes since its last sync
+are appends holds its synced bytes unchanged, followed by an indeterminate tail no longer than the
+bytes appended; any other unsynced change leaves the whole file indeterminate. The tail is
+indeterminate in the same sense as a whole file is: never bytes that were not written to the file.
+The guarantee rests on a filesystem rewriting the partly filled final block of the synced bytes with
+those same bytes, which sector-atomic writes make safe. It is the one place the contract looks
+inside a file, and it is what lets a record log be built on `Vfs::append` and `fsync`. Rationale is
+in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#the-contract-in-two-layers).
+
+## <a id="publication-is-one-contract-action"></a>Publication is one contract action, 2026-12-22
+
+`publish_new` is a single action of the `Vfs` durability contract: the published file's bytes are
+durable when it returns, and its name is live but not durable until its directory is synced. A
+crash may also leave files whose names carry acadia's staging infix (`PUBLISHING_INFIX`, recognised
+by `is_publication_staging_of`), holding bytes some publication wrote; the contract requires nothing
+else of them, and consumers ignore them. That is how `OsFs`'s staged publication (stage, sync,
+place without replacing) conforms without the contract modeling its steps or hard links, and how
+`MemFs`'s single-step publication refines the same action. `OsFs` records a publication as one
+event, at its placement.
+
+## <a id="the-record-log-is-a-layer-over-the-vfs-contract"></a>The record log is a layer over the Vfs contract, 2026-12-22
+
+The record log's contract is its own module, `spec/RecordLog.tla`, which `INSTANCE`s
+`spec/VfsDurability.tla` and describes the log's operations in terms of the
+`Vfs` actions it performs: an append is a framed line appended and synced, opening cuts a torn
+tail, clearing truncates and syncs. Its theorem, that after a crash the log reads as its synced
+records followed by a prefix of the later ones with at most a final torn record recognised as torn,
+is derived from the `Vfs` contract's append guarantee and the checksum rule, not assumed. That
+derivation is the lemma proved under
+[What acadia proves and what it checks](#what-acadia-proves-and-what-it-checks). Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#the-contract-in-two-layers).
+
+## <a id="trace-validation-samples-during-development"></a>Trace validation samples during development and runs in full at milestone end, 2026-12-22
+
+Validating `MemFs` durability traces from every test run, and running the Linux crash suite at
+every operation boundary of every scenario, cost more than ordinary development can pay on every
+build. During development each runs a seeded random subset; at a milestone's end, before its
+commit, each runs in full. The engineer approved the random sampling, which unit tests otherwise
+may not use: the seed is printed with every run and can be set, so any failure a subset finds is
+reproduced exactly, and the size of the subset is a setting. The crash suite takes the same shape
+if measuring its cost shows a full run is too slow for development; if it is cheap enough, it runs
+in full every time. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#sampled-validation-with-a-full-run-at-the-milestone).

@@ -505,3 +505,75 @@ Reflected in `DC-1` and `MR-8` in [CHECKLIST.md](../CHECKLIST.md).
   covers a device that reorders writes between flushes, and both test only WSL's kernel version,
   neither of which a Linux VM would change. `OV-3` now uses `dm-flakey`, `OV-4` is the Linux prefix
   replay, and the Windows suite is the gated `OV-5`.
+
+- **`TG-9`, closed** (the engineer asked whether it depended on the Windows crash suite): it does
+  not. `TG-10`'s checksummed framing already removed the need for the assumption it asked about,
+  and it should have been closed with that decision. The residual exposure is canopy's current
+  newline-framed logs, noted on canopy's `G-5`.
+
+## Review of the milestones for readiness, 2026-12-22
+
+At the engineer's request, every open milestone in [CHECKLIST.md](../CHECKLIST.md) read for whether
+it can be implemented as written. Findings, none yet acted on:
+
+- **Order.** `M3R` sits after `M3P` but several of its items are prerequisites of `M3C`: `MR-8`
+  (counters) and `MR-1` (copy recorded out of order) must precede `DC-2`, whose trace configurations
+  would otherwise check misordered copy events; `MR-6` (splitting [vfs.rs](../src/mem/vfs.rs))
+  should precede `MF-2`, which adds to the same file; `MR-7` is housekeeping. `MR-4` is answered by
+  `TG-2`: under a refinement, `MemFs`'s atomic publication is legitimate if it refines the
+  contract's, so it folds into `DC-1` and `DC-2`. `PV-2` depends on nothing new and can go anywhere.
+- **`DC-1` is not yet specifiable; three design questions first.**
+  1. *Append at the `Vfs` level.* The record log is built on `Vfs::append` and `fsync`, so its
+     guarantee that synced records survive a later unsynced append must follow from something the
+     `Vfs` contract says about append. Whole-file indeterminacy would make it impossible. The `Vfs`
+     contract needs: an unsynced append leaves the synced bytes intact, followed by an indeterminate
+     tail no longer than what was appended. (It rests on a rewritten final block keeping its
+     synced bytes, which sector-atomic writes provide.)
+  2. *`publish_new` in the contract.* `OsFs` stages a sibling, syncs it and places it; a crash can
+     leave the staging sibling. The contract must say whether a leftover staging name (with
+     acadia's publishing infix) may appear after a crash, and consumers must then ignore it.
+  3. *Where the record log lives in the models.* A separate module layered on the `Vfs` contract
+     would make the record log's prefix property a derived theorem: the `Vfs` append guarantee
+     plus the record log's checksum rule imply it, which is exactly the lemma `PV-1` should prove.
+  Smaller points for `DC-1`: enumerate the operations it covers; take the same path topology
+  constants as `MemFsDurability` (`ParentTable`) so `DC-2`'s mapping works for trace-derived
+  topologies; write Apalache type annotations from the start rather than in `PV-1`.
+- **`RL-1` validates on `OsFs`, but `OsFs` durability tracing is `OV-1`, a later milestone.**
+  `RL-1` should validate on `MemFs` only, and `OV-1` cover the record log on `OsFs`.
+- **`MF-1`'s list of choices** should be the five resolutions the decision names (synced bytes,
+  live bytes, a prefix of an unsynced append, zeros, nothing), not its own shorter list; its
+  "do `MR-8` first if needed" is moot once `MR-8` precedes `DC-2`. **`MF-2`** extends the
+  fault-injection model with a new kind of effect (an outcome chosen at a crash, not a failure of a
+  `Vfs` call); a short design of that extension belongs at the start of the item.
+- **`OV-1` must choose the event granularity of `OsFs`'s composites.** The contract has no hard
+  link, and `publish_new` on Unix links then unlinks; either it is recorded as the contract's one
+  publication event, or the contract has the steps. That follows from question 2.
+- **`OV-3` does not say how a surviving state is checked against the contract.** The natural
+  oracle is the existing one: record the scenario's operations and the observed post-crash state
+  as a trace and let TLC accept or reject it against the contract.
+- **`MR-2`'s remedy has a cost to decide**: validating every `MemFs` run in canopy's tests means a
+  TLC run per test, about two seconds each across thousands of tests.
+- **Ready as written:** `DC-2` (once its prerequisites move), `OV-2`, `OV-4`, `PV-2`, `PV-3`,
+  `MR-1`, `MR-3`, `MR-5`, `MR-6`, `MR-7`, `MR-8`. `M4` was not touched by this session and is
+  unchanged. The completed "Open design questions" stubs can be removed, their entries being
+  archived.
+
+- **Applied, at the engineer's request ("make all your suggested changes including the logging
+  layering").** Decided and recorded in [DESIGN-NOTES.md](../DESIGN-NOTES.md):
+  [An unsynced append keeps the synced bytes](../DESIGN-NOTES.md#an-unsynced-append-keeps-the-synced-bytes),
+  [Publication is one contract action](../DESIGN-NOTES.md#publication-is-one-contract-action) and
+  [The record log is a layer over the Vfs contract](../DESIGN-NOTES.md#the-record-log-is-a-layer-over-the-vfs-contract).
+  The checklist is restructured in dependency order: `M3R` (prepare the model: `MR-1`, `MR-8`,
+  `MR-5`, `MR-3`, `MR-6`) first; `M3C` with `DC-1` revised as above, `DC-2`, a new `DC-3` (the record
+  log's contract module) and `RL-1` validating on `MemFs` only; `M3M` with `MF-1` using the five
+  resolutions and `MF-2` opening with a design of the new fault-model effect; `M3V` with `OV-1`
+  covering the record log on `OsFs` and publication as one event, and `OV-3` checking surviving
+  states by trace validation; `M3P`; `MR-2` in its own `M3E` pending the cost decision. `MR-4` is
+  archived as answered, `MR-7` done, and the completed open-question and M2 stubs removed.
+
+- **The engineer, on the remaining decisions.** `MR-2`: a seeded random subset during normal
+  development to contain the cost, a full run at the end of the milestone before commit; this is
+  the explicit approval of random sampling in tests that the repository's rules require, recorded in
+  [DESIGN-NOTES.md](../DESIGN-NOTES.md#trace-validation-samples-during-development). `OV-3`: depends
+  on time and cost, probably the same shape. `OV-5`: undecided; provisioning a Windows virtual
+  machine is non-trivial, since it needs an operating-system disk.

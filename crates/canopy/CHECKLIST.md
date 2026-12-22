@@ -34,7 +34,10 @@ Each item here names the event it waits on; it joins a milestone once that event
   hand-written append, sync, torn-tail and clear code. The directory-sync debt becomes one record
   per append holding every path it names, not one line per path. Decide the migration of a store
   that opens with a non-empty log in the old format (the commit log is empty at quiescence, the
-  other two once settled), and whether it needs a store format version. Waits on acadia's `RL-1`.
+  other two once settled), and whether it needs a store format version. Until this lands, the
+  three logs' newline-only framing relies on a filesystem persisting an interrupted append in
+  order; if one does not, a log can read as zeros followed by a newline-terminated fragment, which
+  canopy reports as corruption (`D56`) rather than a torn tail. Waits on acadia's `RL-1`.
 
   > **CROSS-COMPONENT PREREQUISITE:** `crates/acadia` -> `M3C` -> `RL-1` (the record log) must
   > land first. See [CHECKLIST.md](../acadia/CHECKLIST.md).
