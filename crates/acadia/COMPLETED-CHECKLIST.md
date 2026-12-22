@@ -1282,3 +1282,52 @@ reject validation. The decision is in
 
 Milestone items: [checker choice](#md-1), [trace topology](#md-2), [event recording](#md-3),
 and [model coverage growth](#md-4).
+
+## Moved 2026-12-22 -- Acadia's durability surface is a contract
+
+### <a id="tg-1"></a>TG-1 -- Acadia states a durability contract with named theorems. *(completed 2026-12-22 12:40:58 -05:00)*
+
+Decided in [DESIGN-SESSION-2026-12-22-what-the-models-establish.md](design-sessions/DESIGN-SESSION-2026-12-22-what-the-models-establish.md);
+the decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#acadia-states-a-durability-contract). Writing the
+contract is `DC-1` in [CHECKLIST.md](CHECKLIST.md).
+
+### <a id="tg-6"></a>TG-6 -- The contract is whole-file, except record logs. *(completed 2026-12-22 12:50:20 -05:00)*
+
+Decided in [DESIGN-SESSION-2026-12-22-what-the-models-establish.md](design-sessions/DESIGN-SESSION-2026-12-22-what-the-models-establish.md);
+the decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#the-durability-contract-is-whole-file-except-record-logs).
+
+### <a id="tg-7"></a>TG-7 -- The contract promises nothing about an unsynced in-place overwrite. *(completed 2026-12-22 12:50:20 -05:00)*
+
+Part of the same decision: consumers publish new contents through a fresh file and a rename.
+
+### <a id="tg-10"></a>TG-10 -- Acadia owns a record log, framed as checksummed UTF-8 text lines. *(completed 2026-12-22 12:54:51 -05:00)*
+
+Decided in [DESIGN-SESSION-2026-12-22-what-the-models-establish.md](design-sessions/DESIGN-SESSION-2026-12-22-what-the-models-establish.md);
+the decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#acadia-owns-a-text-record-log). The work is
+`RL-1` in [CHECKLIST.md](CHECKLIST.md), and canopy's adoption is `G-5` in
+[CHECKLIST.md](../canopy/CHECKLIST.md).
+
+### <a id="tg-2"></a>TG-2 -- MemFsDurability stays and refines the contract, checked exhaustively and per trace. *(completed 2026-12-22 13:02:13 -05:00)*
+
+Decided in [DESIGN-SESSION-2026-12-22-what-the-models-establish.md](design-sessions/DESIGN-SESSION-2026-12-22-what-the-models-establish.md);
+the decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#memfsdurability-refines-the-durability-contract).
+The work is `DC-2` in [CHECKLIST.md](CHECKLIST.md).
+
+### <a id="tg-3"></a>TG-3 -- OsFs is assumed to conform, verified by traces, directed tests and a VM crash suite. *(completed 2026-12-22 13:07:34 -05:00)*
+
+Decided in [DESIGN-SESSION-2026-12-22-what-the-models-establish.md](design-sessions/DESIGN-SESSION-2026-12-22-what-the-models-establish.md);
+the decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#osfs-is-assumed-and-verified-by-directed-tests).
+The work is `OV-1` to `OV-4` and the gated `OV-5` in [CHECKLIST.md](CHECKLIST.md).
+
+### <a id="tg-4"></a>TG-4 -- Prove the contract and record-log safety theorems; check lock invariants; small scope for the rest. *(completed 2026-12-22 13:44:57 -05:00)*
+
+Decided in [DESIGN-SESSION-2026-12-22-what-the-models-establish.md](design-sessions/DESIGN-SESSION-2026-12-22-what-the-models-establish.md);
+the decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#what-acadia-proves-and-what-it-checks). The work
+is `PV-1`, `PV-2` and `PV-3` in [CHECKLIST.md](CHECKLIST.md).
+
+### <a id="tg-8"></a>TG-8 -- MemFs produces every permitted crash outcome, selected explicitly. *(completed 2026-12-22 13:49:19 -05:00)*
+
+Decided in [DESIGN-SESSION-2026-12-22-what-the-models-establish.md](design-sessions/DESIGN-SESSION-2026-12-22-what-the-models-establish.md);
+the decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#memfs-produces-every-permitted-crash-outcome).
+The work is `MF-1` and `MF-2` in [CHECKLIST.md](CHECKLIST.md), and canopy's adoption is `G-7` in
+[CHECKLIST.md](../canopy/CHECKLIST.md).

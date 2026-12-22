@@ -2834,3 +2834,138 @@ Rust recordings use lowercase hex; append concatenates it, and truncate operates
 A copy to a second name of the same inode is refused without mutation. The trace consumer dispatches
 these actions and keeps an unknown `Gap` event as a rejection, not as filtered input. Rationale is in
 [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#memfsdurability-gap-growth).
+
+## <a id="acadia-states-a-durability-contract"></a>Acadia states a durability contract, 2026-12-22
+
+Acadia's durability surface is a TLA+ contract module with no mechanism: a live tree, what is
+durable, and a crash that may leave any state the contract permits. It is nondeterministic where
+filesystems are, so a backend's deterministic choice is one permitted resolution. Its theorems are
+what a consumer may rely on, among them that a synced file under synced names survives a crash with
+its synced bytes, and that a rename leaves the old or the new destination, never a mixture. Each
+permission the contract grants, such as losing an unsynced change, is shown reachable by a witness.
+It is checked exhaustively at two or three paths. Implementations are held to this contract, not
+to one another; how `MemFs` and `OsFs` are held to it is still open.
+
+The contract takes as an assumption, not a checked property, that a crash never exposes bytes that
+were never written to the file: no stale data from freed blocks or other files. Every filesystem
+acadia targets guarantees this, because exposing such bytes is an information leak; acadia does not
+detect or defend against its violation. Whether a crash may leave an unsynced region reading as
+zeros, which is not such a leak, is undecided.
+
+The session that led here is
+[DESIGN-SESSION-2026-12-22-what-the-models-establish.md](design-sessions/DESIGN-SESSION-2026-12-22-what-the-models-establish.md);
+rationale is in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#a-durability-contract-not-a-second-description).
+
+## <a id="the-durability-contract-is-whole-file-except-record-logs"></a>The durability contract is whole-file, except record logs, 2026-12-22
+
+The durability contract's unit is the whole file. A file changed since its last sync has
+indeterminate contents after a crash: one abstract value, into which zeros, tears and a length that
+disagrees with the data all collapse. The contract makes no promise about an unsynced in-place
+overwrite; consumers publish new contents through a fresh file and a rename. The one exception is
+an append-only log, modeled as a sequence of records: a crash leaves the synced records, then a
+prefix of the later ones, the last of which may be torn and is recognisable as torn. No length,
+sector or byte appears in the contract. How a torn record is recognised at run time, and what the
+contract assumes about the filesystem to make that possible, is still open. The session is
+[DESIGN-SESSION-2026-12-22-what-the-models-establish.md](design-sessions/DESIGN-SESSION-2026-12-22-what-the-models-establish.md);
+rationale is in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#whole-file-granularity-with-record-logs).
+
+## <a id="acadia-owns-a-text-record-log"></a>Acadia owns a text record log, 2026-12-22
+
+Acadia provides a record log over `Vfs`, and its operations are the durability contract's record
+actions. `append` frames one record, appends it and syncs the file, and is durable when it returns
+`Ok`; the file's name is made durable when the log creates it. `open` reads the log and durably
+cuts a torn tail; `records` returns the complete records; `clear` empties the log durably.
+Consumers supply only payloads. One append is one record, whatever the payload contains.
+
+The file is UTF-8 text, one record per line: `<checksum> <payload>\n`, where the checksum is a
+fixed-width lowercase hexadecimal checksum of the payload's bytes, and the payload is valid UTF-8
+containing no newline. `append` refuses a payload that breaks either rule. On read, a final line
+that lacks its newline, is not UTF-8, or fails its checksum is the torn tail; a failing line with
+complete lines after it is corruption and is reported, never skipped. Zero-filled or out-of-order
+remnants of an interrupted append therefore read as torn, and the contract needs no assumption
+about the order in which a filesystem persists an append. A log whose first line does not begin
+with a checksum is in a format that predates this one.
+
+The checksum is CRC-32C (Castagnoli), written as eight lowercase hexadecimal digits. It detects
+torn and damaged records; it is not a cryptographic digest and must not be read as one. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#a-text-record-log).
+
+## <a id="memfsdurability-refines-the-durability-contract"></a>MemFsDurability refines the durability contract, 2026-12-22
+
+[MemFsDurability.tla](spec/MemFsDurability.tla) stays as the mechanism model of `MemFs`, and is
+held to the durability contract by a refinement mapping from its state, bookkeeping included, to
+the contract's abstract durable state. The refinement is checked in two places. Its exhaustive
+configurations check it at small scope, which covers every interleaving of `MemFs`'s design there.
+The trace configurations check it along each recorded `MemFs` execution at that execution's own
+size, so a trace is validated against both the mechanism model and the contract in one run. This is
+the structure the lock models already have (`WaiterQueue` checking `BoundedLockRefined`). Rationale
+is in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#keep-the-mechanism-model-and-refine).
+
+## <a id="osfs-is-assumed-and-verified-by-directed-tests"></a>OsFs is assumed to conform, and verified by directed tests, 2026-12-22
+
+`OsFs`'s conformance to the durability contract is an assumption stated in the contract, not a
+checked property, because what it rests on is the operating system's behaviour on a crash. There
+is no model or mock below `OsFs`: a mock of the OS can only encode what is already assumed about
+it. The assumption is verified three ways, each covering what the others cannot. `OsFs`'s
+durability operations are recorded and validated against the contract, which checks the calls it
+makes and their order. Its composites (`publish_new`, `copy_file`) have directed tests. And a small
+directed crash suite runs each contract theorem against a real filesystem whose kernel loses its
+unwritten state mid-run, the Windows directory sync first, because Win32 does not document what
+flushing a directory handle persists.
+
+A crash here means the kernel's page cache is lost, not that a process or container dies; killing
+a process or a container leaves the kernel, and everything it has accepted, intact. The crash
+suite therefore runs inside a virtual machine that acadia's harness owns: inside its own guest it
+is root, so it can mount filesystems, use a block-level write log and force an immediate reboot,
+none of which an unprivileged container may do. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#why-a-vm-not-a-container).
+
+For Linux that virtual machine is WSL2's: its kernel is lost by an immediate reboot from
+`/proc/sysrq-trigger` as root, or by `wsl --shutdown`, and the run is checked on a target filesystem
+inside the guest (its ext4 root, or ext4 or XFS on a loop device), never on `/mnt`, which is the
+host's NTFS and survives the guest. Such a crash loses the guest's page cache but not what the
+guest has already handed to its virtual disk, because the host holding that disk does not crash;
+it catches a missing sync, not a missing flush ordering at the device. Replaying persisted prefixes
+needs `dm-log-writes`, which the stock WSL kernel does not build. It is the WSL instance shared by
+every distribution on the machine, so a crash test stops all of them. WSL tells nothing about
+NTFS or Windows; the Windows half needs a Windows guest.
+
+The Linux crash suite does not reboot WSL. It runs each scenario on a target filesystem made on a
+loop device beneath a `dm-flakey` target, and crashes at a chosen point in the scenario's own
+sequence of operations by switching the target to drop every later write (suspending it without
+freezing or flushing the filesystem first), then remounts the loop device and checks what
+survives. The crash point is an operation boundary, not a moment in time, so it is reproducible,
+and every boundary of a scenario can be tried in turn. Crash states inside one operation, such as a
+torn append, come from replaying each prefix of a `dm-log-writes` log into a fresh image; WSL's
+kernel does not build that target but loads unsigned modules, so it is built for the running
+kernel. Both stand in for a device that persists writes in the order it receives them; a device
+that reorders writes between flushes is not covered. Running the suite needs root in the guest,
+not a reboot.
+
+## <a id="what-acadia-proves-and-what-it-checks"></a>What acadia proves and what it checks, 2026-12-22
+
+Acadia's assurance is layered by the two quantifiers a protocol property carries: every instance
+(any number of processes, paths, depths, records) and every behaviour of one instance (every
+interleaving and crash point). The durability contract's safety theorems and the record log's
+prefix property are proved for every instance: each gets an inductive invariant, checked first by
+TLC from every state satisfying it and by Apalache at larger instances, then proved with TLAPS.
+`BoundedLock`'s safety properties get inductive invariants that are checked the same way but not
+proved. Refinements (`WaiterQueue` to `BoundedLock`, `MemFsDurability` to the durability contract)
+and every liveness property are checked exhaustively at small scope only. The link to running code
+is testing: trace validation, directed tests and the crash suite. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#proof-where-size-matters).
+
+## <a id="memfs-produces-every-permitted-crash-outcome"></a>MemFs produces every permitted crash outcome, 2026-12-22
+
+`MemFs` can produce any crash outcome the durability contract permits, not only the one in which
+every unsynced change is lost: an unsynced change that survives in whole or in part, a torn append,
+an extension of zeros, a file whose synced name survives with empty contents. The caller selects
+the outcome; nothing is sampled at random. A crash takes a policy (lose every unsynced change, keep
+every one, tear unsynced appends at a given point), per-path rules in the fault-injection model
+(`D107`) select outcomes for named paths, and for small scenarios an iterator yields every permitted
+outcome so a test can run recovery against each. Indeterminate contents resolve only to the synced
+bytes, the live bytes, a prefix of an unsynced append, zeros, or nothing; never to bytes that were
+not written to the file. The current behaviour, losing every unsynced change, remains the default.
+[MemFsDurability.tla](spec/MemFsDurability.tla) models the choice, so the refinement to the
+contract checks that every policy stays within it. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#an-adversarial-memfs-within-the-contract).

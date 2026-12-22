@@ -1009,3 +1009,106 @@ string length, concatenation and subsequences, while Rust can serialize arbitrar
 TLC's signed integer JSON limit. Copy must not alias its source, including a second name left by a
 crash, so MemFs refuses that case before the default chunked copy can mutate it. Metadata observes
 without changing state, including `exists`'s default call through metadata.
+
+## <a id="a-durability-contract-not-a-second-description"></a>A durability contract, not a second description
+
+The lock models already had the full chain: a contract with safety and liveness theorems
+([BoundedLock.tla](spec/BoundedLock.tla)), a mechanism model checked to refine it
+([WaiterQueue.tla](spec/WaiterQueue.tla)), and recorded executions checked against both. Durability
+had none of the first link. [MemFsDurability.tla](spec/MemFsDurability.tla) describes `MemFs`,
+bookkeeping included, and its exhaustive configurations check only typing and tree shape;
+[MemFsScenarios.tla](spec/MemFsScenarios.tla) asserts outcomes of fixed sequences. Validating
+`MemFs` traces against that model shows `MemFs` agrees with a second description of itself, and
+found real defects that way, but states nothing a consumer can rely on. A contract gives the
+theorems, and conformance of each implementation becomes an implication rather than agreement
+between two implementations.
+
+The no-invented-contents property was first proposed as a theorem. It is an assumption instead
+because no filesystem acadia targets exposes stale data after a crash, and the engineer judged it
+not worth modelling or defending against; on older filesystems it did not hold, which is why it is
+stated at all. Zero-filled regions after a crash are a separate case, left open: they leak nothing,
+and some current filesystems may produce them for data that was written but not synced.
+
+## <a id="whole-file-granularity-with-record-logs"></a>Whole-file granularity with record logs
+
+Canopy deliberately designs no sub-file actions, so that length, zero-fill and tearing never reach
+its reasoning; the contract keeps the same level. Canopy's production code writes only fresh
+temporary files and publishes them by rename, so whole-file indeterminacy costs it nothing. Its
+three append-only logs (the commit log, the directory-sync debt record and the publication record)
+are the exception: their recovery relies on synced records surviving a later unsynced append, and a
+whole-file rule would make a log indeterminate after any append and lose committed transactions.
+Modeling records rather than bytes keeps the contract at the level canopy reasons at. Rejected: a
+byte-level contract with separately durable length and contents (needed to describe NTFS's valid
+data length and in-place tearing, and far more than any consumer relies on).
+
+## <a id="a-text-record-log"></a>A text record log
+
+Canopy's commit log, directory-sync debt record and publication record each implemented append,
+sync, name sync, torn-tail recognition and cutting by hand, with differences between the copies,
+and recognised a torn tail only by the last newline. Moving the protocol into acadia gives the
+contract's record actions one implementation whose operations are also the trace events. A
+checksum per line makes recognition independent of how a filesystem persists an interrupted
+append, which otherwise had to be assumed and could not be verified. Text rather than a
+length-prefixed binary framing: the engineer judged the logging rate too low to justify a denser
+format, and canopy's commit log is expected to be read by a person during an incident. UTF-8 is
+dense enough. Rejected: length-prefixed binary framing (opaque to a reader, no density need);
+newline framing without a checksum (relies on the unverifiable ordering assumption).
+CRC-32C rather than a truncated SHA-256, although `sha2` is already a dependency: a cryptographic
+hash in a log invites the reading that the records are protected against tampering, which they are
+not; a CRC states plainly that it detects accidents only.
+
+## <a id="keep-the-mechanism-model-and-refine"></a>Keep the mechanism model and refine
+
+The alternative was to retire `MemFsDurability` and validate `MemFs` traces against the contract
+alone: one model, but evidence only from the executions tests make, and weaker trace checks,
+because a nondeterministic contract accepts any permitted crash outcome and would not notice
+`MemFs` changing which one it produces. Keeping the deterministic mechanism model keeps those
+sharp checks, and its exhaustive refinement check is what makes `MemFs`'s conformance a theorem
+about its design rather than about tested executions. Refinement checked only in the exhaustive
+configurations would reach traces by transitivity alone, and only at the small instances TLC is
+run on, whereas traces come from larger ones; checking the refinement property in the trace
+configurations as well closes that gap with the same mapping. The cost accepted is a second model
+and a mapping that every change to `MemFs` must keep valid.
+
+## <a id="why-a-vm-not-a-container"></a>Why a VM, not a container
+
+A container shares the host's kernel. Mounting a block filesystem such as ext4 or XFS, attaching a
+loop device and creating a device-mapper target all need administrative capability in the host's
+initial user namespace; a user namespace may mount only filesystems marked safe for it (tmpfs,
+proc, overlay, FUSE), none of which is a target filesystem. A privileged container could do these,
+but it is root on the host by another name. More fundamentally, ending a container does not lose
+the page cache, so it simulates a process crash, not a power loss. A virtual machine is the
+smallest unit whose kernel can be lost: the harness owns the guest, is root inside it, and can
+crash it with an immediate reboot (Linux's `sysrq` `b`) or a hard power-off from the host. On a
+Linux guest, `dm-log-writes` records every write that reached the block device so each persisted
+prefix can be replayed and checked. Rejected: a mock of the OS below `OsFs` (it can only restate
+the assumption); containers (no crash, no mount).
+
+## <a id="proof-where-size-matters"></a>Proof where size matters
+
+TLC decides a property for every behaviour of one small instance, which is where concurrency and
+crash defects mostly live; a proof adds every instance. That is worth its cost where a property
+rests on induction over size, so that a small instance can miss the case that breaks it, and where
+the property is stable. The durability contract and the record log are both: their theorems run
+over tree depth and log length, they are the surface canopy builds on, and they change rarely.
+`BoundedLock`'s safety properties are local and pairwise and already well evidenced, so an
+inductive invariant, which lets them be checked cheaply at much larger instances, is enough.
+Mechanism models change with the code, so proofs of their refinements would be rewritten often,
+and liveness proofs are expensive in TLAPS; small-scope checking suffices for both. The inductive
+invariant comes first in every case because it is the lemma a proof stands on and can be checked
+mechanically before anyone attempts the proof. Rejected: proving everything (cost and churn);
+proving nothing (leaves the size-dependent properties resting on the small-scope hypothesis alone).
+
+## <a id="an-adversarial-memfs-within-the-contract"></a>An adversarial MemFs within the contract
+
+`MemFs` is the filesystem canopy's crash tests run against, and a crash there always lost every
+unsynced change: one outcome at the losing extreme. Real filesystems also keep unsynced changes in
+part (an unsynced rename persisting without its data is the classic case), and with checksummed
+record logs a torn or zero-filled tail is a case recovery must handle. A test double that never
+produces those outcomes leaves the recovery code for them unexercised. Selection is explicit
+because tests must be reproducible; the default is unchanged so no existing test silently changes
+meaning; the outcomes are confined to the contract's permitted set and checked there by the
+refinement, so `MemFs` cannot become stricter or looser than the contract it stands in for.
+Rejected: random outcome sampling (not reproducible); leaving `MemFs` at one outcome and relying
+on the crash suite alone (the crash suite is slow, run on request, and cannot produce a torn record
+reliably).

@@ -28,6 +28,34 @@ Each item here names the event it waits on; it joins a milestone once that event
   bounded or depth-limited runs first, and decide their tier from the cost. Waits on the
   engineer's approval of a multi-hour closure.
 
+- [ ] **G-5** -- Move the commit log, the directory-sync debt record (`.dir-sync-debt`) and the
+  publication record (`.publication`) onto acadia's record log
+  ([DESIGN-NOTES.md](../acadia/DESIGN-NOTES.md#acadia-owns-a-text-record-log)), deleting their
+  hand-written append, sync, torn-tail and clear code. The directory-sync debt becomes one record
+  per append holding every path it names, not one line per path. Decide the migration of a store
+  that opens with a non-empty log in the old format (the commit log is empty at quiescence, the
+  other two once settled), and whether it needs a store format version. Waits on acadia's `RL-1`.
+
+  > **CROSS-COMPONENT PREREQUISITE:** `crates/acadia` -> `M3C` -> `RL-1` (the record log) must
+  > land first. See [CHECKLIST.md](../acadia/CHECKLIST.md).
+
+- [ ] **G-6** (was acadia's `TG-5`) -- Decide whether canopy's models consume acadia's contracts
+  (the durability contract and the record log, see
+  [DESIGN-NOTES.md](../acadia/DESIGN-NOTES.md#acadia-states-a-durability-contract)) instead of
+  restating fsync and crash semantics themselves, as the publication models do today. Raised in
+  acadia's [DESIGN-SESSION-2026-12-22-what-the-models-establish.md](../acadia/design-sessions/DESIGN-SESSION-2026-12-22-what-the-models-establish.md).
+  Waits on the rationalization of canopy's models beginning.
+
+- [ ] **G-7** -- Run canopy's crash and recovery tests under the crash outcomes `MemFs` can now
+  produce ([DESIGN-NOTES.md](../acadia/DESIGN-NOTES.md#memfs-produces-every-permitted-crash-outcome)):
+  each test under the policy that keeps every unsynced change as well as the default, the record
+  logs under torn and zero-filled tails, and the small recovery scenarios under every permitted
+  outcome. Treat each new failure as a possible canopy defect, not a test to relax. Waits on
+  acadia's `MF-2`.
+
+  > **CROSS-COMPONENT PREREQUISITE:** `crates/acadia` -> `M3M` -> `MF-2` must land first. See
+  > [CHECKLIST.md](../acadia/CHECKLIST.md).
+
 ## M9+ -- Concrete Canopy schema migrations
 
 - [ ] **CANOPY-MIGRATION** -- Specify a concrete Canopy source/target schema change and supply its
