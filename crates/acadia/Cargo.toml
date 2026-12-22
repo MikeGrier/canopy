@@ -16,12 +16,15 @@ exclude = ["DESIGN-NOTES.md"]
 
 [features]
 test-support = []
+model-trace = ["dep:serde", "dep:serde_json"]
 
 [dependencies]
 cap-std = "4.0"
 cap-fs-ext = "4.0"
 memmap2 = "0.9.12"
 sha2 = "0.11"
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }
 
 [dev-dependencies]
 test-timers = { path = "../test-timers" }

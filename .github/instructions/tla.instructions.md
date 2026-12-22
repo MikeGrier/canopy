@@ -42,8 +42,10 @@ below name it unchanged.
   are mutable -- `v1.8.0` was a rolling pre-release until 2026-12-16 and `rolling` is replaced
   with every build -- so a digest mismatch on a fresh download means the asset moved, not that
   the download is corrupt. Re-pinning to a newer build is a deliberate change to this section and
-  to `Get-PinnedTlcToolchain` in [tools/lib/Tlc.ps1](../../tools/lib/Tlc.ps1), which the
-  [TLA+ sweep workflow](../workflows/tla-sweep.yml) and the pair gate read, not a silent upgrade.
+  to [tools/lib/tlc-toolchain.json](../../tools/lib/tlc-toolchain.json), read by
+  `Get-PinnedTlcToolchain` in [tools/lib/Tlc.ps1](../../tools/lib/Tlc.ps1), the
+  [TLA+ sweep workflow](../workflows/tla-sweep.yml), the pair gate and Acadia's Rust trace
+  validator, not a silent upgrade.
 
 - Apalache **v0.63.0**, kept outside the repository at
   `%USERPROFILE%\.apalache\0.63.0\apalache-0.63.0\`:

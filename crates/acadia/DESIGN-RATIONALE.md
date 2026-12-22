@@ -853,3 +853,64 @@ Rejected:
   cannot tell the worker's grant arriving from another holder still holding.
 - **Hide the hold under the projection.** That is the state that let the overstated promise go
   unchecked, and the hide-stray control now shows the refinement rejects it.
+
+## <a id="recorded-executions-and-their-checker"></a>Recorded executions and their checker
+
+The canonical decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#executions-are-checked-against-the-models).
+Acadia's models had been checked by TLC, its waiter state machine by loom, and `MemFs` against
+scenarios mirrored by hand from a model; no execution of an implementation had been compared with a
+model. The engineer asked on 2026-12-21 whether `tla-connect` could close that gap, and the
+investigation, its measurements and the prior art are in
+[DESIGN-SESSION-2026-12-21-trace-validation.md](design-sessions/DESIGN-SESSION-2026-12-21-trace-validation.md).
+The method is the published one (Cirstea, Kuppe, Loillier and Merz; applied at scale to Microsoft's
+CCF), and its two lessons shaped the decision: instrumenting is choosing linearization points, lock
+operations among them, and it is the cheap part; reading a rejection -- bogus logging, a wrong
+mapping, a model stricter than meant, or a bug -- is the expensive one. CCF later replaced its TLA+
+checking with Lean and kept its instrumentation unchanged, which is why the recording is treated as
+the asset and the checker as its consumer.
+
+Rejected:
+
+- **`tla-connect`.** Its trace validation requires Apalache-typed specs; its record format is flat
+  state snapshots with the same keys on every line, typed from the first; its `StateEmitter` writes
+  to a file from inside each call, which would be file I/O under the mutex whose order is recorded;
+  and its validator omits `--no-deadlock`, so a trace the model cannot follow is reported valid --
+  the control trace was. Its model-to-code tools remain usable from tests.
+- **Apalache as the checker.** A 30-event lock trace took 118 s against TLC's 0.8 s, and 150 events
+  had not finished after 18 minutes: the whole trace is one solver query that grows faster than the
+  trace. The `arrays` and `funArrays` encodings were slower and the experimental cvc5 backend did
+  not finish. Typing BoundedLock for it needed seven annotations, so typing is not the obstacle;
+  where Apalache's symbolic choice could pay is a model with large unlogged values, which is why the
+  choice is reconsidered for MemFsDurability.
+- **`bbcvc/tla-rs`, a Rust TLA+ checker.** It gave TLC's verdicts and state counts on the spike
+  traces without a JVM, but re-evaluates constant definitions at each use (300 events took 125 s
+  against TLC's 1.2 s unless the trace is written as a TLA+ literal), lacks a depth-first queue,
+  simulation and resumable runs, and is weeks old with one maintainer. The engineer chose TLC.
+- **Lean.** A proof holds for every size where TLC checks small ones, but costs a written argument
+  that is spent again at each design change; CCF moved to it only after years of TLA+ checking had
+  settled its designs, and acadia's and canopy's models are still moving.
+- **Validation as a separate tool, run at milestone boundaries.** The engineer chose `cargo test`,
+  so a recording is checked whenever the test that makes it runs. TLC's start-up, most of its time
+  on a short trace, is not worth engineering around at this scale.
+- **Recording under `test-support`.** The engineer chose a feature of its own, so a build can be
+  recordable without the rest of the test support, and canopy's tests opt in explicitly.
+- **A silent skip without a JDK.** A machine meant to validate would pass by lacking Java; the
+  skip is reported, and an environment variable makes it a failure where validation is expected.
+
+## <a id="range-projections-and-long-traces"></a>Range projections and long traces
+
+The canonical decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#lock-traces-project-ranges-and-check-long-executions).
+The first automatic run exposed two mappings that a single-file trace hides. TLC's JSON reader
+refused legitimate large offsets, so encoding them as strings preserves the Rust value and leaves
+the model free to ignore range metadata. And disjoint exclusive holders can coexist on one file:
+grouping every connected range into one BoundedLock resource wrongly rejects their grants when a
+later broad refusal bridges them. Projecting into maximal overlapping spans keeps the holders
+separate; filtering a broad refusal in a projection without a holder avoids blaming a different
+range for a refusal that was justified elsewhere. An unjustified refusal is kept in every
+projection so it cannot silently disappear.
+
+The same run showed that depth-first TLC repeats every depth and stalls on coordination stress
+traces, while breadth-first TLC follows the complete recorded sequence. The DFS prefix is a
+separate search for early mismatches, not a substitute for the full postcondition. A failure after
+the prefix is therefore still a genuine trace rejection, and a disagreement in the other
+direction is a checker or instrumentation failure.

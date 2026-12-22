@@ -2652,3 +2652,74 @@ in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#a-stray-hold-in-the-public-contract
 
 [^unix-timed-out-wait-holds-nothing]: [unix-timed-out-wait-holds-nothing](COMPLETED-CHECKLIST.md#unix-timed-out-wait-holds-nothing)
     [completed 2026-12-10]
+
+## <a id="executions-are-checked-against-the-models"></a>Executions are checked against the models they implement, 2026-12-21
+
+Acadia's implementations record what they do as events, and TLC checks each recorded execution
+against the model that implementation follows: some behaviour of the model must match the whole
+recording. The recording is the lasting part. It binds the code to the model whichever checker
+reads it, and it is what a rejection is diagnosed against. BoundedLock over `MemFs`'s locks comes
+first; `OsFs`'s locks and the Unix waiter queue, `MemFs`'s durability, and Creation and Coordination
+follow in [CHECKLIST.md](CHECKLIST.md).
+
+**Where an event is recorded.** At the point where its transition takes effect, under the lock that
+orders it, with the identity the model gives it. An event recorded outside that lock yields a log
+that is wrong in a way no check of the log can detect. For `MemFs`'s locks that is inside the lock
+table's mutex, and each acquisition is a fresh model process, because BoundedLock's processes end
+when their acquisition ends. Events are kept in memory and written out afterwards; no filesystem
+call is made under the mutex. A sink is attached to one instance, never set globally, because tests
+run in parallel.
+
+**What it costs when off.** Recording is compiled only with the `model-trace` feature, which is
+separate from `test-support`; without it no recording code is built. Canopy's tests may enable it to
+make their executions recordable.
+
+**The format is ours.** NDJSON, one object per event: `event` names the model action; the action's
+arguments follow under the names the trace spec reads; model variables the implementation can
+observe may follow, as whole values; `source` names the recorder and `seq` is its own increasing
+counter, so recordings made separately can be merged afterwards. Values are those `Json.tla`
+decodes: strings, integers, booleans, arrays (sequences, turned into sets by the trace spec where
+the model needs a set) and objects (records). Recording a change instead of a whole value comes with
+the first model whose state is too large to record whole, MemFsDurability. How recorders in
+different processes agree on one order is decided with the Coordination trace.
+
+**The checker is TLC**, the repository's pinned `tla2tools.jar`. A trace spec extends its model
+unchanged where it can, reads the log with `ndJsonDeserialize`, lets each step take the action the
+next event names, and accepts the trace only if some behaviour consumed every event (the
+postcondition `TLCGet("stats").diameter - 1 = Len(Trace)`). Acceptance shows that a matching
+behaviour exists, so the less a trace records the more it accepts: every trace spec has a control
+trace it must reject. The models stay untyped for Apalache; whether TLC remains the checker is
+reconsidered for MemFsDurability, whose unlogged values TLC must enumerate.
+
+**Validation runs in `cargo test`.** A test validates each recorded trace with TLC. It finds the jar
+where the repository's TLC tools do and checks it against the same pinned digest, which has one
+source both read; a jar with another digest fails the test, since its verdicts are not the pinned
+TLC's. Without a JDK or the jar the test reports that it skipped, and `ACADIA_REQUIRE_TLC=1` turns
+that skip into a failure for a machine expected to validate. A rejected trace is kept under the
+target directory and its path printed (engineer, 2026-12-21). The work is the trace-validation
+milestones[^tv-1]. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#recorded-executions-and-their-checker).
+
+[^tv-1]: `TV-1` in [COMPLETED-CHECKLIST.md](COMPLETED-CHECKLIST.md#tv-1) [completed 2026-12-21]
+
+## <a id="lock-traces-project-ranges-and-check-long-executions"></a>Lock traces project ranges and check long executions, 2026-12-21
+
+Feature-enabled unit tests attach a recorder to every `MemFs` and validate it when its last view
+or guard ends. Empty traces are not sent to TLC. A file's recorded ranges are projected into every
+maximal overlap of spans: one BoundedLock resource per elementary interval, with a strict subset
+omitted when another interval covers it. A broad acquisition can occur in several projections;
+disjoint exclusive holders never appear together. A broad refusal is kept in a projection only if
+a conflicting holder there justifies it, unless no holder anywhere justified it, in which case it
+is retained so the model rejects it.
+
+TLC's JSON reader accepts signed 32-bit integer numbers only. The trace format keeps smaller
+integers as numbers and encodes larger `u64` values as decimal strings; deserialization accepts
+both and restores the exact value. The model's process identities remain distinct if a counter
+crosses that boundary.
+
+TLC's depth-first mode starts at depth two and repeats the search at each depth, and it does not
+evaluate postconditions. It checks a prefix of at most 32 events for completion; breadth-first TLC
+always checks the complete trace with `TraceAccepted`. A later rejection is allowed after a
+complete prefix, but an exhausted prefix with an accepted full trace is an error. The runner
+retains the prefix, full trace and both logs when it rejects. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#range-projections-and-long-traces).

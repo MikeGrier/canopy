@@ -56,6 +56,22 @@ platform's own wait, without lowering it.
 `read_root` additionally provides `ReadRoot`/`OsReadRoot`, read access anchored to a
 directory handle for paths that come from untrusted input.
 
+## Model trace validation
+
+The opt-in `model-trace` feature adds `MemFs::trace_locks()`. The sink is shared by that
+filesystem's simulated process views; it records BoundedLock events in memory and can write
+them as NDJSON with `LockTrace::write_to`. `cargo test -p acadia --features model-trace`
+checks recorded executions against [BoundedLockTrace.tla](spec/BoundedLockTrace.tla) with
+the pinned TLC. It reports a skip when Java or the jar is absent; set `ACADIA_REQUIRE_TLC=1`
+to fail instead. The jar digest is shared with the PowerShell tooling in
+[tlc-toolchain.json](../../tools/lib/tlc-toolchain.json). Rejected traces and their TLC logs
+are retained under `target/acadia-model-traces/`. `ACADIA_TLC_JAVA` and `ACADIA_TLC_JAR` can
+override discovery; an existing jar must still match the pin.
+Feature-enabled unit tests record `MemFs` locks automatically and validate them when their last
+view or guard ends. A range is checked in each maximal overlap it participates in; disjoint
+exclusive holders remain separate model resources. Integers above TLC's signed 32-bit JSON
+limit are recorded as decimal strings and deserialize back to their original values.
+
 ## Example
 
 ```rust

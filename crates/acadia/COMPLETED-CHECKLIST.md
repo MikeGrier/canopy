@@ -1094,3 +1094,66 @@ No code change was needed beyond importing acadia from `mikegrier/coord`'s uncom
 whose tests ask for a `Waiting::Wait` call to get in within a bound rather than an immediate
 `Waiting::Never` grant. The record is in
 [RESOLVED-TEST-FAILURES.md](RESOLVED-TEST-FAILURES.md).
+
+## Moved 2026-12-21 -- Trace validation: the recording contract and its checker
+
+### <a id="tv-1"></a>TV-1 -- The recording contract, its format and the checker (TLC) are decided and recorded. *(completed 2026-12-21 19:20:13 -05:00)*
+
+The decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#executions-are-checked-against-the-models)
+"Executions are checked against the models they implement", and the alternatives it rejected are in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#recorded-executions-and-their-checker). The investigation
+and its measurements are in
+[DESIGN-SESSION-2026-12-21-trace-validation.md](design-sessions/DESIGN-SESSION-2026-12-21-trace-validation.md).
+The engineer chose BoundedLock over `MemFs` first, validation in `cargo test`, a recording feature
+of its own, and TLC over Apalache and a Rust checker.
+
+## Moved 2026-12-21 -- MemFs lock event recording
+
+### <a id="tv-2"></a>TV-2 -- `MemFs` lock transitions are recorded at their linearization points behind `model-trace`. *(completed 2026-12-21 19:37:58 -05:00)*
+
+The feature adds [model_trace.rs](src/model_trace.rs) and `MemFs::trace_locks`. Events are recorded
+under the lock table's mutex, with fresh acquisition identities, a per-sink sequence and inode/span
+information; one sink is shared by process views and a fork starts a separate sink. It records
+requests, grants, non-waiting refusals, expiry, release, and process death for held or waiting
+acquisitions, including a crash. Starting the sink after acquisitions are active records their
+prefix once. Snapshots and NDJSON export do not hold the sink's lock while calling a writer.
+The lock implementation is in [locks.rs](src/mem/locks.rs); the recorder tests are in
+[lock_trace.rs](src/tests/lock_trace.rs).
+
+## Moved 2026-12-21 -- BoundedLock trace validation
+
+### <a id="tv-3"></a>TV-3 -- The BoundedLock trace spec and Rust TLC runner validate recordings and reject a control. *(completed 2026-12-21 20:03:28 -05:00)*
+
+[BoundedLockTrace.tla](spec/BoundedLockTrace.tla) extends the model unchanged, reads NDJSON and
+derives `Procs` and `Bounded`. Its positive and negative configurations and traces are in
+[spec/](spec/). The Rust integration target [model_trace.rs](tests/model_trace.rs) checks actual
+`MemFs` events, rejects the checked-in control, and keeps rejected traces and both TLC logs under
+the target directory. The pinned TLC's depth-first checker does not evaluate postconditions: it
+finds the completion witness, then breadth-first TLC evaluates `TraceAccepted`; disagreement is an
+error. The common digest is [tlc-toolchain.json](../../tools/lib/tlc-toolchain.json), read by both
+[Tlc.ps1](../../tools/lib/Tlc.ps1) and Rust. CI enables the feature, requires TLC on Windows and
+compiles the feature with Clippy on both platforms.
+
+Verify: `pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/BoundedLockTrace.tla -Filter 'BoundedLockTrace,BoundedLockTrace-Control' -FailFast`;
+`pwsh tools/check-audience-tags.ps1 -Spec crates/acadia/spec/BoundedLockTrace.tla`;
+`pwsh tools/check-run-tlc-all.ps1`;
+`cargo test -p acadia --features model-trace --locked`.
+
+## Moved 2026-12-21 -- Grounding BoundedLock in MemFs executions
+
+### <a id="tv-4"></a>TV-4 -- Every Acadia test that takes a MemFs lock records and validates its execution. *(completed 2026-12-21 21:20:17 -05:00)*
+
+Feature-enabled unit tests attach a recorder to every `MemFs`; the last view or guard validates
+its trace. [lock_trace_execution.rs](src/tests/lock_trace_execution.rs) projects each inode into
+maximal overlapping range sets and keeps a broad refusal only where a holder justified it, or
+everywhere if none did. Equivalent traces under process renaming share a successful validation;
+rejections are never cached. TLC's signed 32-bit JSON limit is handled by decimal strings for
+larger values, with exact round-tripping in [model_trace.rs](src/model_trace.rs). The runner
+checks a bounded DFS prefix and the full BFS postcondition, in parallel.
+[lock_trace_execution_tests.rs](src/tests/lock_trace_execution_tests.rs) neuters the conflict rule
+and proves both explicit and automatic validation reject the resulting trace. The model itself
+needed no change. The decisions are in
+[DESIGN-NOTES.md](DESIGN-NOTES.md#lock-traces-project-ranges-and-check-long-executions).
+
+Verify: `cargo test -p acadia --features model-trace --locked`;
+`pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/BoundedLockTrace.tla -Filter 'BoundedLockTrace,BoundedLockTrace-Control' -FailFast`.

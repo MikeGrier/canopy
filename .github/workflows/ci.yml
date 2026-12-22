@@ -44,6 +44,31 @@ jobs:
           RUST_BACKTRACE: 1
           RUST_LIB_BACKTRACE: 1
         run: cargo test --workspace --locked --no-fail-fast
+      - name: Install the pinned JDK for Acadia trace validation
+        if: runner.os == 'Windows'
+        uses: actions/setup-java@v6
+        with:
+          distribution: microsoft
+          java-version: '25'
+      - name: Install the pinned TLC for Acadia trace validation
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          . tools/lib/Tlc.ps1
+          $pin = Get-PinnedTlcToolchain
+          $dir = Join-Path $env:USERPROFILE '.tla\1.8.0'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $jar = Join-Path $dir 'tla2tools.jar'
+          Invoke-WebRequest -Uri $pin.DownloadUrl -OutFile $jar -UseBasicParsing
+          $hash = (Get-FileHash -LiteralPath $jar -Algorithm SHA256).Hash
+          if ($hash -ne $pin.Sha256) {
+            throw "tla2tools.jar has digest $hash, not the pinned one from $($pin.DownloadUrl)"
+          }
+      - name: Acadia model-trace tests
+        if: runner.os == 'Windows'
+        env:
+          ACADIA_REQUIRE_TLC: '1'
+        run: cargo test -p acadia --features model-trace --locked
 
   fmt:
     name: rustfmt
@@ -70,7 +95,7 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - name: cargo clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        run: cargo clippy --workspace --all-targets --features acadia/model-trace --locked -- -D warnings
 
   # Builds with the declared `rust-version`, which can trail the pinned toolchain.
   msrv:

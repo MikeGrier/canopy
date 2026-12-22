@@ -3,9 +3,10 @@
 
 # The published v1.8.0 asset is rolling; pin both its source and its exact build for installation and gates.
 function Get-PinnedTlcToolchain {
+    $pin = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'tlc-toolchain.json') -Raw | ConvertFrom-Json
     return [ordered]@{
-        DownloadUrl = 'https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar'
-        Sha256 = 'B6CD3C359D6B9F5EE8AF6699FB8E0E87606CBBFF644954FBE79FD8F4B68DA6F7'
+        DownloadUrl = $pin.downloadUrl
+        Sha256 = $pin.sha256
     }
 }
 
@@ -46,6 +47,9 @@ function Get-TlcProfileStampPath([string]$outDir, [string]$name) {
 # else (a parse error).
 function Get-Outcome([string]$outFile) {
     if (-not (Test-Path -LiteralPath $outFile)) { return 'NO-OUTPUT' }
+    $postcondition = Select-String -LiteralPath $outFile -Pattern '^Error: Postcondition (\S+)(?: at .*)? is false' |
+        Select-Object -First 1
+    if ($postcondition) { return $postcondition.Matches[0].Groups[1].Value }
     # TLC names a violated action property by its source location, not its name.
     $located = Select-String -LiteralPath $outFile -Pattern '^Error: (?:Action )?[Pp]roperty line (\d+), col \d+ to line \d+, col \d+ of module (\S+) is violated' |
         Select-Object -First 1

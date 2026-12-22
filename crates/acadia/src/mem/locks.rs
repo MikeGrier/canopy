@@ -39,6 +39,22 @@ pub(super) struct LockShared {
     before_wait: Mutex<Option<CheckHook>>,
 }
 
+#[cfg(all(test, feature = "model-trace"))]
+impl Drop for LockShared {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            return;
+        }
+        // The last view or guard ends this test's execution; TLC must not run under the table.
+        let table = self.table.lock().unwrap_or_else(PoisonError::into_inner);
+        let trace = table.auto_validate.then(|| table.trace.clone()).flatten();
+        drop(table);
+        if let Some(trace) = trace {
+            crate::tests::lock_trace_execution::validate(&trace);
+        }
+    }
+}
+
 #[cfg(test)]
 #[derive(Clone)]
 struct CheckHook(Arc<dyn Fn() + Send + Sync>);
@@ -51,7 +67,8 @@ impl std::fmt::Debug for CheckHook {
 }
 
 /// Every lock held in one filesystem, by every simulated process over it.
-#[derive(Debug, Default)]
+#[derive(Debug)]
+#[cfg_attr(not(all(test, feature = "model-trace")), derive(Default))]
 pub(super) struct LockTable {
     /// The holds on each file, keyed by the file rather than a name of it, so a lock follows its
     /// file through a rename as a native lock follows its handle.
@@ -67,6 +84,56 @@ pub(super) struct LockTable {
     pub(super) ended: HashSet<u64>,
     #[cfg(test)]
     panic_on_lock_drop: HashSet<Vec<OsString>>,
+    #[cfg(feature = "model-trace")]
+    trace: Option<crate::model_trace::LockTrace>,
+    #[cfg(feature = "model-trace")]
+    last_acquisition: u64,
+    #[cfg(feature = "model-trace")]
+    active_trace: std::collections::BTreeMap<u64, ActiveTrace>,
+    #[cfg(all(test, feature = "model-trace"))]
+    auto_validate: bool,
+    #[cfg(all(test, feature = "model-trace"))]
+    ignore_conflicts: bool,
+}
+
+#[cfg(all(test, feature = "model-trace"))]
+impl Default for LockTable {
+    fn default() -> Self {
+        Self {
+            holds: HashMap::new(),
+            last_hold: 0,
+            last_process: 0,
+            ended_through: None,
+            ended: HashSet::new(),
+            #[cfg(test)]
+            panic_on_lock_drop: HashSet::new(),
+            #[cfg(feature = "model-trace")]
+            trace: if cfg!(test) {
+                Some(crate::model_trace::LockTrace::new())
+            } else {
+                None
+            },
+            #[cfg(feature = "model-trace")]
+            last_acquisition: 0,
+            #[cfg(feature = "model-trace")]
+            active_trace: std::collections::BTreeMap::new(),
+            #[cfg(all(test, feature = "model-trace"))]
+            auto_validate: true,
+            #[cfg(all(test, feature = "model-trace"))]
+            ignore_conflicts: false,
+        }
+    }
+}
+
+#[cfg(feature = "model-trace")]
+#[derive(Debug)]
+struct ActiveTrace {
+    process: u64,
+    file: u64,
+    span: LockSpan,
+    mode: LockMode,
+    bounded: bool,
+    held: bool,
 }
 
 /// One holder's lock on `[start, end)` of a file.
@@ -97,9 +164,144 @@ impl LockTable {
     }
 
     fn excludes(&self, file: u64, mode: LockMode, start: u64, end: u64) -> bool {
+        #[cfg(all(test, feature = "model-trace"))]
+        if self.ignore_conflicts {
+            return false;
+        }
         self.holds
             .get(&file)
             .is_some_and(|holds| holds.iter().any(|hold| hold.excludes(mode, start, end)))
+    }
+
+    #[cfg(feature = "model-trace")]
+    pub(super) fn trace_locks(&mut self) -> crate::model_trace::LockTrace {
+        use crate::model_trace::{LockAction, LockTrace};
+
+        if let Some(trace) = &self.trace {
+            return trace.clone();
+        }
+        let trace = LockTrace::new();
+        for (&proc, active) in &self.active_trace {
+            trace.record(
+                proc,
+                active.bounded,
+                active.file,
+                active.span,
+                LockAction::Request { mode: active.mode },
+            );
+            if active.held {
+                trace.record(
+                    proc,
+                    active.bounded,
+                    active.file,
+                    active.span,
+                    LockAction::Grant,
+                );
+            }
+        }
+        self.trace = Some(trace.clone());
+        trace
+    }
+
+    #[cfg(feature = "model-trace")]
+    fn trace_acquisition(
+        &mut self,
+        active: ActiveTrace,
+        op: &'static str,
+        path: &Path,
+    ) -> VfsResult<u64> {
+        let proc = self.last_acquisition.checked_add(1).ok_or_else(|| {
+            err(
+                VfsErrorKind::Other,
+                op,
+                path,
+                "model trace acquisition id exhausted",
+            )
+        })?;
+        self.last_acquisition = proc;
+        self.active_trace.insert(proc, active);
+        Ok(proc)
+    }
+
+    #[cfg(feature = "model-trace")]
+    fn trace_request(&self, proc: u64) {
+        use crate::model_trace::LockAction;
+
+        if let Some(active) = self.active_trace.get(&proc) {
+            Self::trace_action(
+                self.trace.as_ref(),
+                proc,
+                active,
+                LockAction::Request { mode: active.mode },
+            );
+        }
+    }
+
+    #[cfg(feature = "model-trace")]
+    fn trace_refuse(&mut self, proc: u64) {
+        use crate::model_trace::LockAction;
+
+        if let Some(active) = self.active_trace.remove(&proc) {
+            Self::trace_action(
+                self.trace.as_ref(),
+                proc,
+                &active,
+                LockAction::Refuse { mode: active.mode },
+            );
+        }
+    }
+
+    #[cfg(feature = "model-trace")]
+    fn trace_grant(&mut self, proc: u64) {
+        use crate::model_trace::LockAction;
+
+        if let Some(active) = self.active_trace.get_mut(&proc) {
+            active.held = true;
+            Self::trace_action(self.trace.as_ref(), proc, active, LockAction::Grant);
+        }
+    }
+
+    #[cfg(feature = "model-trace")]
+    fn trace_expire(&mut self, proc: u64) {
+        self.trace_remove(proc, crate::model_trace::LockAction::Expire);
+    }
+
+    #[cfg(feature = "model-trace")]
+    fn trace_release(&mut self, proc: u64) {
+        self.trace_remove(proc, crate::model_trace::LockAction::Release);
+    }
+
+    #[cfg(feature = "model-trace")]
+    fn trace_remove(&mut self, proc: u64, action: crate::model_trace::LockAction) {
+        if let Some(active) = self.active_trace.remove(&proc) {
+            Self::trace_action(self.trace.as_ref(), proc, &active, action);
+        }
+    }
+
+    #[cfg(feature = "model-trace")]
+    pub(super) fn trace_end_processes(&mut self, process: Option<u64>) {
+        use crate::model_trace::LockAction;
+
+        let trace = self.trace.as_ref();
+        self.active_trace.retain(|&proc, active| {
+            if process.is_some_and(|process| active.process != process) {
+                return true;
+            }
+            Self::trace_action(trace, proc, active, LockAction::Die);
+            false
+        });
+    }
+
+    #[cfg(feature = "model-trace")]
+    fn trace_action(
+        trace: Option<&crate::model_trace::LockTrace>,
+        proc: u64,
+        active: &ActiveTrace,
+        action: crate::model_trace::LockAction,
+    ) {
+        if let Some(trace) = trace {
+            trace.record(proc, active.bounded, active.file, active.span, action);
+        }
     }
 }
 
@@ -161,6 +363,8 @@ struct MemHold {
     shared: Arc<LockShared>,
     file: u64,
     id: u64,
+    #[cfg(feature = "model-trace")]
+    acquisition: u64,
     #[cfg(test)]
     panic_on_drop: bool,
 }
@@ -180,6 +384,8 @@ impl Drop for MemHold {
                 table.holds.remove(&self.file);
             }
         }
+        #[cfg(feature = "model-trace")]
+        table.trace_release(self.acquisition);
         drop(table);
         self.shared.released.notify_all();
         #[cfg(test)]
@@ -190,6 +396,17 @@ impl Drop for MemHold {
 }
 
 impl MemFs {
+    /// Neuters the conflict rule for a model-trace mutation test.
+    #[cfg(all(test, feature = "model-trace"))]
+    pub(crate) fn ignore_lock_conflicts_for_model_trace(&self) {
+        self.table().ignore_conflicts = true;
+    }
+
+    #[cfg(all(test, feature = "model-trace"))]
+    pub(crate) fn disable_auto_lock_trace_validation(&self) {
+        self.table().auto_validate = false;
+    }
+
     /// A second simulated process over this same filesystem: it sees the same tree and
     /// contends for the same locks, and [`abandon`](MemFs::abandon) on it releases its locks
     /// alone.
@@ -231,6 +448,8 @@ impl MemFs {
         {
             table.ended.insert(process);
         }
+        #[cfg(feature = "model-trace")]
+        table.trace_end_processes(Some(process));
         table.holds.retain(|_, holds| {
             holds.retain(|hold| hold.process != process);
             !holds.is_empty()
@@ -325,6 +544,25 @@ impl MemFs {
         } else {
             self.existing_file(&parts, op, path)?
         };
+        #[cfg(feature = "model-trace")]
+        let acquisition = table.trace_acquisition(
+            ActiveTrace {
+                process,
+                file,
+                span,
+                mode,
+                bounded: matches!(wait, LockWait::Until(_)),
+                held: false,
+            },
+            op,
+            path,
+        )?;
+        #[cfg(feature = "model-trace")]
+        if wait == LockWait::Never && table.excludes(file, mode, start, end) {
+            table.trace_refuse(acquisition);
+        } else {
+            table.trace_request(acquisition);
+        }
         while wait != LockWait::Never && table.excludes(file, mode, start, end) {
             #[cfg(test)]
             if let Some(hook) = self
@@ -341,6 +579,8 @@ impl MemFs {
                     let Some(remaining) =
                         deadline.checked_duration_since(std::time::Instant::now())
                     else {
+                        #[cfg(feature = "model-trace")]
+                        table.trace_expire(acquisition);
                         return Err(err(
                             VfsErrorKind::TimedOut,
                             op,
@@ -353,8 +593,12 @@ impl MemFs {
                         .released
                         .wait_timeout(table, remaining)
                         .unwrap_or_else(PoisonError::into_inner);
+                    #[cfg(feature = "model-trace")]
+                    let mut table = table;
                     table.running(process, op, path)?;
                     if result.timed_out() && table.excludes(file, mode, start, end) {
+                        #[cfg(feature = "model-trace")]
+                        table.trace_expire(acquisition);
                         return Err(err(
                             VfsErrorKind::TimedOut,
                             op,
@@ -393,12 +637,16 @@ impl MemFs {
             start,
             end,
         });
+        #[cfg(feature = "model-trace")]
+        table.trace_grant(acquisition);
         #[cfg(test)]
         let panic_on_drop = table.panic_on_lock_drop.remove(&parts);
         Ok(Box::new(MemHold {
             shared: Arc::clone(&self.locks),
             file,
             id,
+            #[cfg(feature = "model-trace")]
+            acquisition,
             #[cfg(test)]
             panic_on_drop,
         }))

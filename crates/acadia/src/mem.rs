@@ -148,6 +148,15 @@ impl MemFs {
         Self::default()
     }
 
+    /// Starts or returns the model-trace sink shared by this filesystem's process views.
+    ///
+    /// A fork has its own sink. Starting after locks are already active records their current
+    /// state as a prefix; waiting requests and held guards can then be followed normally.
+    #[cfg(feature = "model-trace")]
+    pub fn trace_locks(&self) -> crate::model_trace::LockTrace {
+        self.table().trace_locks()
+    }
+
     /// A filesystem whose directory syncs reconcile every entry, ignoring the change tracking.
     #[cfg(test)]
     pub(crate) fn with_full_directory_sync() -> Self {
@@ -210,6 +219,8 @@ impl MemFs {
             .expect("simulated process identity exhausted");
         table.ended_through = Some(last_process);
         table.ended.clear();
+        #[cfg(feature = "model-trace")]
+        table.trace_end_processes(None);
         table.holds.clear();
         table.last_process = next_process;
         let mut guard = self.tree();

@@ -67,6 +67,8 @@ use std::path::{Component, Path, PathBuf};
 pub mod coord;
 pub mod fault;
 pub mod mem;
+#[cfg(feature = "model-trace")]
+pub mod model_trace;
 mod names;
 pub mod os;
 pub mod read_root;
@@ -339,6 +341,8 @@ pub trait VfsLock: Send + Sync + fmt::Debug {}
 
 /// Whether a lock taken by [`Vfs::try_lock`] admits other holders of the bytes it covers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "model-trace", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "model-trace", serde(rename_all = "lowercase"))]
 pub enum LockMode {
     /// Any number of shared holders at once; no exclusive holder alongside them.
     Shared,
@@ -351,6 +355,8 @@ pub enum LockMode {
 /// Two locks on one file conflict only where their spans overlap, and a span may lie wholly
 /// past the end of the file: a lock covers byte positions, not data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "model-trace", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "model-trace", serde(tag = "kind", rename_all = "lowercase"))]
 pub enum LockSpan {
     /// Every position the file has or could have, overlapping every range.
     File,
@@ -358,8 +364,16 @@ pub enum LockSpan {
     /// [`LockSpan::MAX_END`]; anything else is refused with [`VfsErrorKind::InvalidInput`].
     Range {
         /// The first position covered.
+        #[cfg_attr(
+            feature = "model-trace",
+            serde(with = "crate::model_trace::model_number")
+        )]
         offset: u64,
         /// How many positions are covered.
+        #[cfg_attr(
+            feature = "model-trace",
+            serde(with = "crate::model_trace::model_number")
+        )]
         len: u64,
     },
 }

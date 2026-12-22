@@ -70,6 +70,12 @@ New-Item -ItemType Directory -Force -Path $dir | Out-Null
 Copy-Item (Join-Path $specDir 'Coordination*.tla') $dir
 # The coordination model instances the acquisition model it refines.
 Copy-Item (Join-Path $specDir 'Acquisition.tla') $dir
+. (Join-Path $PSScriptRoot 'lib/Tlc.ps1')
+$pin = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'lib/tlc-toolchain.json') -Raw | ConvertFrom-Json
+Check 'the shared TLC pin is read by the tools' ((Get-PinnedTlcToolchain).Sha256 -eq $pin.sha256)
+$postconditionOut = Join-Path $dir 'postcondition.out'
+[IO.File]::WriteAllText($postconditionOut, "Error: Postcondition TraceAccepted at line 1, col 1 to line 2, col 2 of module BoundedLockTrace is false.`n", (New-Object Text.UTF8Encoding($false)))
+Check 'a failed postcondition names the operator' ((Get-Outcome $postconditionOut) -eq 'TraceAccepted')
 
 # A configuration made from the real control: its header lines replaced, and optionally its
 # Control constant set to something that breaks no rule.

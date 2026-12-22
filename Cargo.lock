@@ -11,6 +11,8 @@ dependencies = [
  "libc",
  "loom",
  "memmap2",
+ "serde",
+ "serde_json",
  "sha2",
  "test-timers",
  "win-sync-sys",

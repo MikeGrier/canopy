@@ -124,6 +124,18 @@ mod conformance;
 mod coord;
 mod copy;
 mod fault;
+#[cfg(feature = "model-trace")]
+mod lock_trace;
+#[cfg(feature = "model-trace")]
+pub(crate) mod lock_trace_execution;
+#[cfg(feature = "model-trace")]
+mod lock_trace_execution_tests;
+// The integration target consumes the live runner; this target exercises its pure helpers.
+#[cfg(feature = "model-trace")]
+#[allow(dead_code)]
+mod lock_trace_validation;
+#[cfg(feature = "model-trace")]
+mod lock_trace_validation_tests;
 mod locks;
 mod mem_delta_sync;
 mod mem_fork;
