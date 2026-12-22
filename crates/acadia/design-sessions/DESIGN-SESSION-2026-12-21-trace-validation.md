@@ -421,3 +421,39 @@ failure by `ACADIA_REQUIRE_TLC=1`; and a recording feature of its own, `model-tr
 [DESIGN-NOTES.md](../DESIGN-NOTES.md#executions-are-checked-against-the-models), its rationale
 [DESIGN-RATIONALE.md](../DESIGN-RATIONALE.md#recorded-executions-and-their-checker), and the work
 [CHECKLIST.md](../CHECKLIST.md).
+
+## MemFsDurability checker spike, 2026-12-22
+
+MD-1's comparison uses the unchanged [MemFsDurability.tla](../spec/MemFsDurability.tla) in a
+scratch copy. The TLC trace wrapper reads generated NDJSON and selects the named action; it leaves
+values unlogged only when requested. The representative traces are 30, 150 and 300 events: create
+and sync a directory, create and sync a file, then repeat write/file-sync/directory-sync, ending in
+a write. The paths are 1, 2 and 3; the file is at 2 and only one inode is allocated. The invalid
+control asks to sync absent path 3 at the last event. TLC's wall time, including starting a fresh
+PowerShell and JVM, was 2.0 s, 1.8 s and 1.8 s respectively; the control rejected event 30 (after
+29 accepted events) in 1.7 s. Hiding only the final write's value produced 32, 46 and 94 distinct
+states for domains of 2, 16 and 64 values; those runs took 1.7-1.8 s each. The model allocates
+inode tags from `nextInode`, so recording every create event decides the tag; content values are
+what the last-event experiment actually left for the checker to choose.
+
+The original model does not pass Apalache's typecheck: its first reported error is the missing
+annotation on `live`. The window spike is a separately typed projection of the same representative
+transition subset (directory and file creation, file write, file sync, directory sync), not a
+claim that the whole model is typed or that Apalache can execute it as written. It records live
+and durable directory names, file inode maps, inode contents and `nextInode` at each boundary, and
+uses a static trace sequence in each generated window. The checker is started separately for each
+window; Apalache 0.63.0's default `oopsla19`/Z3 was used. All valid windows reached the end: exit
+12 is the explicit completion-witness violation, not a deadlock. A five-event window took 6.0-6.2 s;
+width 10 took 6.3-6.7 s (one 8.0 s), and width 15 took 6.9 s. The sequential totals were 36.52 s
+at width 5, 19.52 s at width 10 and 13.82 s at width 15 for 30 events; 99.61 s for 150 events at
+width 10; and 195.69 s for 300 at width 10. The absent-path control was a deadlock, not a completion
+witness, and was distinguishable in Apalache's output. An unlogged final value in a 64-value domain
+was constrained by the logged end boundary: the boundary invariant held (exit 0), and the completion
+witness was violated at the last event (exit 12), about 5.8 s each. Without that constraint the
+boundary invariant failed, because the solver could select another value.
+
+The comparison favors retaining TLC for these recorded executions: it is roughly an order of
+magnitude cheaper even with windows, and the whole model is already consumable without a separate
+typed projection. Logging content at model-visible writes also removes the enumeration concern
+without requiring a separate checker. The engineer confirmed TLC for MemFsDurability on 2026-12-22 and chose to log content values.
+The checker choice is recorded in [DESIGN-NOTES.md](../DESIGN-NOTES.md#memfsdurability-traces-use-tlc).

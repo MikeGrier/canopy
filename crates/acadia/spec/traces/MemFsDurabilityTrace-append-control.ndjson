@@ -1,0 +1,3 @@
+{"event":"Metadata","paths":[1],"parents":[{"path":1,"parent":0}],"moves":[]}
+{"event":"CreateFile","path":1,"value":"41"}
+{"event":"Append","path":1,"suffix":"42","value":"42"}

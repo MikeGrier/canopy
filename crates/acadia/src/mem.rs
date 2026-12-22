@@ -45,6 +45,9 @@ use crate::{
     VfsResult, validate_path_components,
 };
 
+mod copy;
+#[cfg(feature = "model-trace")]
+mod durability_trace;
 mod durable;
 mod locks;
 mod vfs;
@@ -116,6 +119,8 @@ struct Inner {
     next_inode: u64,
     /// How many simulated crashes there have been, which is the boot this filesystem is in.
     boots: u64,
+    #[cfg(feature = "model-trace")]
+    durability: Option<crate::model_trace::DurabilityTrace>,
 }
 
 /// An in-memory [`Vfs`] that models write-vs-durable ordering.
@@ -157,6 +162,38 @@ impl MemFs {
         self.table().trace_locks()
     }
 
+    /// Starts a durability recorder on an untouched filesystem, or returns its existing sink.
+    ///
+    /// The sink is shared by process views and survives a simulated restart. A fork starts
+    /// independently. A filesystem with prior mutations cannot be reconstructed from an empty
+    /// model state, so it is refused rather than emitting an incomplete trace.
+    #[cfg(feature = "model-trace")]
+    pub fn trace_durability(&self) -> VfsResult<crate::model_trace::DurabilityTrace> {
+        let mut inner = self.tree();
+        if let Some(trace) = &inner.durability {
+            return Ok(trace.clone());
+        }
+        if !inner.live.is_empty()
+            || !inner.durable.is_empty()
+            || !inner.live_data.is_empty()
+            || !inner.durable_data.is_empty()
+            || !inner.carried.is_empty()
+            || !inner.replaced.is_empty()
+            || !inner.unnamed.is_empty()
+            || inner.next_inode != 0
+        {
+            return Err(err(
+                VfsErrorKind::InvalidInput,
+                "trace_durability",
+                Path::new(""),
+                "durability tracing must start on an untouched filesystem",
+            ));
+        }
+        let trace = crate::model_trace::DurabilityTrace::new();
+        inner.durability = Some(trace.clone());
+        Ok(trace)
+    }
+
     /// A filesystem whose directory syncs reconcile every entry, ignoring the change tracking.
     #[cfg(test)]
     pub(crate) fn with_full_directory_sync() -> Self {
@@ -189,8 +226,17 @@ impl MemFs {
     /// Locks are not copied: a lock belongs to its holder, not to the stored tree.
     #[must_use]
     pub fn fork(&self) -> Self {
+        let inner = self.tree().clone();
+        #[cfg(feature = "model-trace")]
+        let inner = Inner {
+            durability: inner
+                .durability
+                .as_ref()
+                .map(crate::model_trace::DurabilityTrace::fork),
+            ..inner
+        };
         Self {
-            inner: Arc::new(Mutex::new(self.tree().clone())),
+            inner: Arc::new(Mutex::new(inner)),
             locks: Arc::default(),
             process: AtomicU64::new(0),
         }
@@ -225,6 +271,11 @@ impl MemFs {
         table.last_process = next_process;
         let mut guard = self.tree();
         let inner = &mut *guard;
+        #[cfg(feature = "model-trace")]
+        let before = inner
+            .durability
+            .as_ref()
+            .map(|trace| durability_trace::crash_before(trace, &inner.live, &inner.live_data));
         let mut unnamed: Vec<Vec<OsString>> = inner.unnamed.drain().collect();
         unnamed.sort();
         for parts in unnamed {
@@ -249,6 +300,10 @@ impl MemFs {
         }
         inner.live_data = rebuilt;
         recount(inner);
+        #[cfg(feature = "model-trace")]
+        if let (Some(trace), Some(before)) = (&inner.durability, before) {
+            durability_trace::crash_after(trace, before, &inner.live, &inner.live_data);
+        }
         drop(guard);
         drop(table);
         self.locks.released.notify_all();

@@ -1,0 +1,2 @@
+{"event":"Metadata","paths":[1],"parents":[{"path":1,"parent":0}],"moves":[]}
+{"event":"PublishNew","path":1,"value":"41","durableData":[{"inode":1,"value":"42"}]}

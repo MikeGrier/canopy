@@ -177,7 +177,7 @@ fn a_destination_whose_parent_is_missing_is_not_found() {
 
 #[test]
 fn a_copy_is_lost_to_a_crash_until_it_and_its_name_are_synced() {
-    let fs = MemFs::new();
+    let fs = durability_fs();
     let dir = Path::new("/d");
     fs.create_dir(dir).unwrap();
     fs.fsync(dir).unwrap();
@@ -188,6 +188,7 @@ fn a_copy_is_lost_to_a_crash_until_it_and_its_name_are_synced() {
     fs.copy_file(&dir.join("source"), &dir.join("copy"))
         .unwrap();
     let after_crash = fs.simulate_restart();
+    validate_durability(&after_crash);
     assert!(!after_crash.exists(&dir.join("copy")).unwrap());
 
     after_crash
@@ -196,10 +197,36 @@ fn a_copy_is_lost_to_a_crash_until_it_and_its_name_are_synced() {
     after_crash.fsync(&dir.join("copy")).unwrap();
     after_crash.fsync(dir).unwrap();
     let after_second_crash = after_crash.simulate_restart();
+    validate_durability(&after_second_crash);
     assert_eq!(
         after_second_crash.read(&dir.join("copy")).unwrap(),
         b"payload"
     );
+}
+
+#[test]
+fn mem_copy_refuses_two_names_of_the_same_inode() {
+    let fs = MemFs::new();
+    let left = Path::new("/d/l");
+    let right = Path::new("/d/r");
+    fs.create_dir(Path::new("/d")).unwrap();
+    fs.fsync(Path::new("/d")).unwrap();
+    fs.create_dir(left).unwrap();
+    fs.create_dir(right).unwrap();
+    fs.fsync(Path::new("/d")).unwrap();
+    let source = left.join("f");
+    let target = right.join("f");
+    fs.write(&source, b"one").unwrap();
+    fs.fsync(&source).unwrap();
+    fs.fsync(left).unwrap();
+    fs.rename(&source, &target).unwrap();
+    fs.fsync(right).unwrap();
+    let fs = fs.simulate_restart();
+    assert_eq!(fs.read(&source).unwrap(), b"one");
+    assert_eq!(fs.read(&target).unwrap(), b"one");
+    assert_kind(fs.copy_file(&source, &target), VfsErrorKind::InvalidInput);
+    assert_eq!(fs.read(&source).unwrap(), b"one");
+    assert_eq!(fs.read(&target).unwrap(), b"one");
 }
 
 /// Runs `body` against a [`FaultyFs`] over each backend, with `fault` on the copy's

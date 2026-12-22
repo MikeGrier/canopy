@@ -1,0 +1,14 @@
+{"event":"Metadata","paths":[1,2,3,4],"parents":[{"path":1,"parent":0},{"path":2,"parent":1},{"path":3,"parent":1},{"path":4,"parent":1}],"moves":[]}
+{"event":"CreateDir","path":1}
+{"event":"SyncDir","path":1}
+{"event":"Append","path":2,"suffix":"41","value":"41"}
+{"event":"Append","path":2,"suffix":"42","value":"4142"}
+{"event":"Truncate","path":2,"len":1,"value":"41"}
+{"event":"Truncate","path":2,"len":2,"value":"4100"}
+{"event":"CopyFile","from":2,"to":3,"value":"4100"}
+{"event":"SyncFile","path":2}
+{"event":"SyncFile","path":3}
+{"event":"SyncDir","path":1}
+{"event":"Metadata","path":3,"kind":"file"}
+{"event":"PublishNew","path":4,"value":"43","durableData":[{"inode":3,"value":"43"}]}
+{"event":"Crash","live":[{"path":2,"kind":"file","inode":1},{"path":3,"kind":"file","inode":2},{"path":4,"kind":"absent","inode":0}],"liveData":[{"inode":1,"value":"4100"},{"inode":2,"value":"4100"}]}

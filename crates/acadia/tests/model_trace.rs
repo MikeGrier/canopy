@@ -105,6 +105,38 @@ fn the_checked_in_queue_trace_is_accepted_and_its_control_is_rejected() {
 }
 
 #[test]
+fn durability_replay_dispatches_checked_traces_and_real_memfs_events() {
+    let Some(tlc) = Tlc::for_test() else { return };
+    let dir = artifact_dir().unwrap();
+    let spec = Path::new(env!("CARGO_MANIFEST_DIR")).join("spec/traces");
+    std::fs::copy(
+        spec.join("MemFsDurabilityTrace-accepted.ndjson"),
+        dir.join("accepted.ndjson"),
+    )
+    .unwrap();
+    assert_eq!(tlc.replay_directory(&dir).unwrap(), 1);
+    std::fs::copy(
+        spec.join("MemFsDurabilityTrace-control.ndjson"),
+        dir.join("control.ndjson"),
+    )
+    .unwrap();
+    assert!(tlc.replay_directory(&dir).unwrap_err().contains("control"));
+    std::fs::remove_file(dir.join("control.ndjson")).unwrap();
+    let fs = MemFs::new();
+    let trace = fs.trace_durability().unwrap();
+    fs.create_dir(Path::new("/d")).unwrap();
+    fs.fsync(Path::new("/d")).unwrap();
+    fs.write(Path::new("/d/f"), b"data").unwrap();
+    fs.fsync(Path::new("/d/f")).unwrap();
+    fs.fsync(Path::new("/d")).unwrap();
+    let fs = fs.simulate_restart();
+    assert_eq!(fs.read(Path::new("/d/f")).unwrap(), b"data");
+    trace.write_to(&dir.join("real.ndjson")).unwrap();
+    assert_eq!(tlc.replay_directory(&dir).unwrap(), 2);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn the_checked_in_control_is_rejected_and_its_trace_and_log_are_kept() {
     let Some(tlc) = Tlc::for_test() else { return };
     let validation = tlc.validate(&fixture("control")).unwrap();

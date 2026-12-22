@@ -12,6 +12,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::{LockMode, LockSpan};
 
+pub(crate) mod durability;
+pub use durability::{
+    DataValue, DurabilityAction, DurabilityEvent, DurabilityTrace, MovePair, NodeValue, ParentEntry,
+};
+
 static NEXT_SOURCE: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) mod model_number {

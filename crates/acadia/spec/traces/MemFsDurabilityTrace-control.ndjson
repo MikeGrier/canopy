@@ -1,0 +1,4 @@
+{"event":"Metadata","paths":[20,30],"parents":[{"path":20,"parent":0},{"path":30,"parent":20}],"moves":[]}
+{"event":"CreateDir","path":20}
+{"event":"SyncDir","path":20}
+{"event":"SyncFile","path":30}

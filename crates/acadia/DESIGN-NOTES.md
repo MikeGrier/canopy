@@ -2655,6 +2655,9 @@ in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#a-stray-hold-in-the-public-contract
 
 ## <a id="executions-are-checked-against-the-models"></a>Executions are checked against the models they implement, 2026-12-21
 
+> **SUPERSEDED in part, 2026-12-22, by "MemFsDurability traces use TLC" below.** The checker question
+> for MemFsDurability is resolved; the rest stands.
+
 Acadia's implementations record what they do as events, and TLC checks each recorded execution
 against the model that implementation follows: some behaviour of the model must match the whole
 recording. The recording is the lasting part. It binds the code to the model whichever checker
@@ -2779,3 +2782,55 @@ It records `Cancel` when `CancelIoEx` returns, with `Submitted`, `NotFound` or `
 stuttering while the bounded process waits; it may precede either expiry or a winning grant.
 The native range guard releases under the trace mutex and records `Release` afterward.
 Rationale is in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#windows-overlapped-cancellation).
+
+## <a id="memfsdurability-traces-use-tlc"></a>MemFsDurability traces use TLC, 2026-12-22
+
+TLC remains the checker for `MemFs` durability executions. The unchanged exhaustive model is the
+source of the transition relation; the trace consumer may specialize its paths, topology, moves
+and bound from the log without changing the model's behavior. The recorder logs content values at
+writes that change file data, so a trace does not require enumerating file contents. Inode tags
+are assigned by the model's `nextInode` counter and are determined when each file creation is
+logged. The comparison and its typed window projection are recorded in
+[DESIGN-SESSION-2026-12-21-trace-validation.md](design-sessions/DESIGN-SESSION-2026-12-21-trace-validation.md#memfsdurability-checker-spike-2026-12-22);
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#memfsdurability-checker-choice) records the alternatives.
+
+## <a id="memfsdurability-trace-topology"></a>MemFsDurability trace topology, 2026-12-22
+
+[MemFsDurability.tla](spec/MemFsDurability.tla) takes `ParentTable` and `Moves` as model constants.
+Its existing exhaustive and scenario configurations use `DefaultParentTable` and `DefaultMoves`;
+trace configurations derive them from the first NDJSON record. Paths are positive integer identities,
+not the fixed 1 through 14; parent tables are exact on those paths, and ancestor traversal works at
+arbitrary depth. The action count is the model step bound and inode allocation bound.
+[MemFsDurabilityTrace.tla](spec/MemFsDurabilityTrace.tla) converts header paths and move pairs from
+JSON sequences to model sets and optionally checks recorded live/durable nodes and data after an
+action. The checked fixtures cover an arbitrary deep rename, recursive removal, an empty trace and
+controls for an absent sync and a move missing from the header. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#memfsdurability-trace-topology-choice).
+
+## <a id="memfs-durability-events-and-coverage-gaps"></a>MemFs durability events and coverage gaps, 2026-12-22
+
+> **SUPERSEDED in part, 2026-12-22, by "MemFsDurability covers the recorded gaps" below.** The
+> listed operations are modeled; unknown operations still remain explicit gaps.
+
+`MemFs::trace_durability` starts on an untouched filesystem and returns a sink shared by its
+process views and crash successor; a fork copies the history into a separate sink. Mutations are
+recorded under the tree mutex at their transition, with model path identities and lowercase-hex
+contents. Directory renames log each live descendant's source/destination pair; crash logs only
+paths or surviving inode data that changed. `create_dir_all` is recorded as the sequence of
+missing directory creations. Reads and existence checks do not change durability state; direct
+`metadata` calls are explicit coverage gaps. The raw trace also records `append`, `copy_file`,
+`publish_new`, `truncate`, and the implicit-root file-sync behavior as gaps. Copy suppresses its
+nested implementation writes on that thread so it remains one operation in the log. The Rust
+checker dispatches the header's model, and the replay and selected durability tests validate raw
+recordings. Rationale is in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#memfs-durability-trace-gaps).
+
+## <a id="memfsdurability-covers-recorded-gaps"></a>MemFsDurability covers the recorded gaps, 2026-12-22
+
+[MemFsDurability.tla](spec/MemFsDurability.tla) now describes append (including creation), truncate
+with zero growth, copy to a distinct inode, publication with durable bytes but a live-only name,
+metadata as an observation, and syncing a file directly under the implicit root. The extended
+relation is separate from the original exhaustive relation, so the old state count is unchanged.
+Rust recordings use lowercase hex; append concatenates it, and truncate operates on byte pairs.
+A copy to a second name of the same inode is refused without mutation. The trace consumer dispatches
+these actions and keeps an unknown `Gap` event as a rejection, not as filtered input. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#memfsdurability-gap-growth).

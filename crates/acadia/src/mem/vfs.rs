@@ -1,6 +1,8 @@
 // Copyright (c) Michael Grier.
 // Split from mem.rs at 2367be3.
 
+#[cfg(feature = "model-trace")]
+use super::durability_trace as dt;
 use super::locks::LockWait;
 use super::*;
 
@@ -87,6 +89,8 @@ impl Vfs for MemFs {
         };
         let holds = self.holds("write", path)?;
         let mut guard = self.tree();
+        #[cfg(feature = "model-trace")]
+        let trace = guard.durability.clone();
         let Inner {
             live,
             live_data,
@@ -110,6 +114,8 @@ impl Vfs for MemFs {
                 let touched = old_len.max(contents.len()) as u64;
                 holds.check(id, Access::Write, 0, touched, "write", path)?;
                 live_data.insert(id, contents.to_vec());
+                #[cfg(feature = "model-trace")]
+                dt::write(&trace, &parts, id, contents, false);
                 Ok(())
             }
             None => {
@@ -119,6 +125,8 @@ impl Vfs for MemFs {
                 *refs.entry(id).or_default() += 1;
                 *live_refs.entry(id).or_default() += 1;
                 mark(dirty, parents, name);
+                #[cfg(feature = "model-trace")]
+                dt::write(&trace, &parts, id, contents, true);
                 Ok(())
             }
         }
@@ -137,6 +145,8 @@ impl Vfs for MemFs {
         };
         let holds = self.holds("append", path)?;
         let mut guard = self.tree();
+        #[cfg(feature = "model-trace")]
+        let trace = guard.durability.clone();
         let Inner {
             live,
             live_data,
@@ -161,6 +171,8 @@ impl Vfs for MemFs {
                 let new_len = old_len + contents.len() as u64;
                 holds.check(id, Access::Write, old_len, new_len, "append", path)?;
                 bytes.extend_from_slice(contents);
+                #[cfg(feature = "model-trace")]
+                dt::append(&trace, &parts, id, contents, bytes);
                 Ok(())
             }
             None => {
@@ -170,6 +182,8 @@ impl Vfs for MemFs {
                 *refs.entry(id).or_default() += 1;
                 *live_refs.entry(id).or_default() += 1;
                 mark(dirty, parents, name);
+                #[cfg(feature = "model-trace")]
+                dt::append(&trace, &parts, id, contents, contents);
                 Ok(())
             }
         }
@@ -196,6 +210,8 @@ impl Vfs for MemFs {
         };
         let holds = self.holds("truncate", path)?;
         let mut guard = self.tree();
+        #[cfg(feature = "model-trace")]
+        let trace = guard.durability.clone();
         let Inner {
             live, live_data, ..
         } = &mut *guard;
@@ -223,6 +239,8 @@ impl Vfs for MemFs {
                         )
                     })?;
                 bytes.resize(new_len, 0);
+                #[cfg(feature = "model-trace")]
+                dt::truncate(&trace, &parts, id, len, bytes);
                 Ok(())
             }
             None => Err(err(
@@ -268,6 +286,8 @@ impl Vfs for MemFs {
             return Err(err(VfsErrorKind::InvalidInput, "rename", to, "empty path"));
         };
         let mut guard = self.tree();
+        #[cfg(feature = "model-trace")]
+        let trace = guard.durability.clone();
         let Inner {
             live,
             durable,
@@ -338,6 +358,10 @@ impl Vfs for MemFs {
                 }
             }
         }
+        #[cfg(feature = "model-trace")]
+        let movement = dir_of(live, from_parents, "rename", from)?
+            .get(from_name)
+            .and_then(|node| dt::move_pairs(&trace, &from_parts, &to_parts, node));
         let node = {
             let sdir = dir_of_mut(live, from_parents, "rename", from)?;
             sdir.remove(from_name)
@@ -446,6 +470,8 @@ impl Vfs for MemFs {
                 }
             }
         }
+        #[cfg(feature = "model-trace")]
+        dt::rename(&trace, movement, src_file);
         Ok(())
     }
 
@@ -461,6 +487,8 @@ impl Vfs for MemFs {
             ));
         };
         let mut guard = self.tree();
+        #[cfg(feature = "model-trace")]
+        let trace = guard.durability.clone();
         let Inner {
             live,
             live_data,
@@ -494,6 +522,8 @@ impl Vfs for MemFs {
                     refs.release(id);
                 }
                 mark(dirty, parents, name);
+                #[cfg(feature = "model-trace")]
+                dt::remove_file(&trace, &parts);
                 Ok(())
             }
         }
@@ -511,6 +541,8 @@ impl Vfs for MemFs {
             ));
         };
         let mut guard = self.tree();
+        #[cfg(feature = "model-trace")]
+        let trace = guard.durability.clone();
         let Inner { live, dirty, .. } = &mut *guard;
         let dir = dir_of_mut(live, parents, "create_dir", path)?;
         if dir.contains_key(name) {
@@ -523,6 +555,8 @@ impl Vfs for MemFs {
         }
         dir.insert(name.clone(), Node::Dir(BTreeMap::new()));
         mark(dirty, parents, name);
+        #[cfg(feature = "model-trace")]
+        dt::create_dir(&trace, &parts);
         Ok(())
     }
 
@@ -530,6 +564,10 @@ impl Vfs for MemFs {
         let _process = self.holds("create_dir_all", path)?;
         let parts = split_path(path, "create_dir_all")?;
         let mut guard = self.tree();
+        #[cfg(feature = "model-trace")]
+        let trace = guard.durability.clone();
+        #[cfg(feature = "model-trace")]
+        let mut created = Vec::new();
         let Inner { live, dirty, .. } = &mut *guard;
         // Every level this creates is a new entry in its parent.
         let mut cur = Some(&*live);
@@ -539,11 +577,17 @@ impl Vfs for MemFs {
                 Some(Node::File(_)) => break,
                 None => {
                     mark(dirty, &parts[..depth - 1], &parts[depth - 1]);
+                    #[cfg(feature = "model-trace")]
+                    created.push(parts[..depth].to_vec());
                     None
                 }
             };
         }
         ensure_dir(live, &parts, "create_dir_all", path)?;
+        #[cfg(feature = "model-trace")]
+        for parts in created {
+            dt::create_dir(&trace, &parts);
+        }
         Ok(())
     }
 
@@ -559,6 +603,8 @@ impl Vfs for MemFs {
             ));
         };
         let mut guard = self.tree();
+        #[cfg(feature = "model-trace")]
+        let trace = guard.durability.clone();
         let Inner {
             live,
             durable_data,
@@ -594,6 +640,8 @@ impl Vfs for MemFs {
                     mark(dirty, parents, name);
                     dirty.remove(&parts);
                     replaced.insert(parts.clone());
+                    #[cfg(feature = "model-trace")]
+                    dt::remove_dir(&trace, &parts);
                     Ok(())
                 } else {
                     Err(err(
@@ -619,6 +667,8 @@ impl Vfs for MemFs {
             ));
         };
         let mut guard = self.tree();
+        #[cfg(feature = "model-trace")]
+        let trace = guard.durability.clone();
         let Inner {
             live,
             live_data,
@@ -655,6 +705,11 @@ impl Vfs for MemFs {
             }
             Some(Node::Dir(_)) => {}
         }
+        #[cfg(feature = "model-trace")]
+        let removed = dir
+            .get(name)
+            .map(|node| dt::subtree(&trace, &parts, node))
+            .unwrap_or_default();
         if let Some(Node::Dir(sub)) = dir.remove(name) {
             let mut ids = Vec::new();
             collect_ids(&sub, &mut ids);
@@ -669,6 +724,8 @@ impl Vfs for MemFs {
         }
         mark(dirty, parents, name);
         drop_carried_under(carried, carried_unnamed, &mut refs, &parts);
+        #[cfg(feature = "model-trace")]
+        dt::remove_tree(&trace, &parts, removed);
         replaced.insert(parts);
         Ok(())
     }
@@ -711,7 +768,10 @@ impl Vfs for MemFs {
         let _process = self.holds("metadata", path)?;
         let parts = split_path(path, "metadata")?;
         let guard = self.tree();
-        match node_at(&guard.live, &parts, "metadata", path)? {
+        let node = node_at(&guard.live, &parts, "metadata", path);
+        #[cfg(feature = "model-trace")]
+        dt::metadata(&guard.durability, &parts, &node);
+        match node? {
             Node::File(id) => Ok(Metadata {
                 file_type: FileType::File,
                 len: guard.live_data.get(id).map_or(0, |v| v.len() as u64),
@@ -721,6 +781,10 @@ impl Vfs for MemFs {
                 len: 0,
             }),
         }
+    }
+
+    fn copy_file(&self, from: &Path, to: &Path) -> VfsResult<u64> {
+        super::copy::copy(self, from, to)
     }
 
     // An exclusive hold on the whole file: it excludes every other lock on the path, which on
@@ -782,6 +846,8 @@ impl Vfs for MemFs {
             ));
         };
         let mut guard = self.tree();
+        #[cfg(feature = "model-trace")]
+        let trace = guard.durability.clone();
         let Inner {
             live,
             live_data,
@@ -810,6 +876,8 @@ impl Vfs for MemFs {
         *refs.entry(id).or_default() += 1;
         *live_refs.entry(id).or_default() += 1;
         mark(dirty, parents, name);
+        #[cfg(feature = "model-trace")]
+        dt::publish(&trace, &parts, id, contents);
         Ok(())
     }
 

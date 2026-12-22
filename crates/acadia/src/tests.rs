@@ -123,6 +123,8 @@ use crate::{FileType, MemFs, OsFs, Vfs, VfsErrorKind, VfsResult};
 mod conformance;
 mod coord;
 mod copy;
+#[cfg(feature = "model-trace")]
+mod durability_trace;
 mod fault;
 #[cfg(feature = "model-trace")]
 mod lock_trace;
@@ -144,6 +146,20 @@ mod mem_reclaim;
 mod publish;
 mod signal;
 mod waiting_locks;
+
+fn durability_fs() -> MemFs {
+    let fs = MemFs::new();
+    #[cfg(feature = "model-trace")]
+    fs.trace_durability().unwrap();
+    fs
+}
+
+fn validate_durability(fs: &MemFs) {
+    #[cfg(feature = "model-trace")]
+    durability_trace::assert_modeled(&fs.trace_durability().unwrap());
+    #[cfg(not(feature = "model-trace"))]
+    let _ = fs;
+}
 
 /// A unique, self-cleaning scratch directory on the real filesystem for driving
 /// [`OsFs`]. Created and removed through [`OsFs`] itself so the tests exercise

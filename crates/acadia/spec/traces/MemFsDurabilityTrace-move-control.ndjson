@@ -1,0 +1,4 @@
+{"event":"Metadata","paths":[20,30,60],"parents":[{"path":20,"parent":0},{"path":30,"parent":20},{"path":60,"parent":20}],"moves":[]}
+{"event":"CreateDir","path":20}
+{"event":"CreateDir","path":30}
+{"event":"Move","from":30,"to":60}

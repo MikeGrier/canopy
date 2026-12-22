@@ -43,7 +43,7 @@ enum Expected<'a> {
 }
 
 fn replay(name: &str, actions: &[Action], expected: &[Expected<'_>]) {
-    let mut fs = MemFs::new();
+    let mut fs = durability_fs();
     for (step, action) in actions.iter().enumerate() {
         let result = match action {
             Action::CreateDir(path) => fs.create_dir(Path::new(path)),
@@ -64,6 +64,7 @@ fn replay(name: &str, actions: &[Action], expected: &[Expected<'_>]) {
         );
         fs.audit_refs();
     }
+    validate_durability(&fs);
     for projection in expected {
         match projection {
             Expected::Missing(path) => assert!(
@@ -99,7 +100,7 @@ fn mem_model_double_name_after_a_one_parent_sync() {
         Action::Fsync("/d/r"),
         Action::Crash,
     ];
-    let mut fs = MemFs::new();
+    let mut fs = durability_fs();
     for action in actions {
         match action {
             Action::CreateDir(path) => fs.create_dir(Path::new(path)).unwrap(),
@@ -113,6 +114,7 @@ fn mem_model_double_name_after_a_one_parent_sync() {
         }
         fs.audit_refs();
     }
+    validate_durability(&fs);
     let (left_live, left_durable) = fs.file_inodes(Path::new("/d/l/f")).unwrap();
     let (right_live, right_durable) = fs.file_inodes(Path::new("/d/r/f")).unwrap();
     assert_eq!(left_live, right_live);
@@ -123,7 +125,7 @@ fn mem_model_double_name_after_a_one_parent_sync() {
 
 #[test]
 fn mem_model_rename_over_file_keeps_source_inode_after_crash() {
-    let fs = MemFs::new();
+    let fs = durability_fs();
     let root = Path::new("/d");
     let left = root.join("l");
     let right = root.join("r");
@@ -149,6 +151,7 @@ fn mem_model_rename_over_file_keeps_source_inode_after_crash() {
     fs.fsync(&right).unwrap();
     fs.fsync(&left).unwrap();
     let restarted = fs.simulate_restart();
+    validate_durability(&restarted);
     assert!(!restarted.exists(&source).unwrap());
     assert_eq!(restarted.file_inodes(&target).unwrap(), inode);
     assert_eq!(restarted.read(&target).unwrap(), b"A");

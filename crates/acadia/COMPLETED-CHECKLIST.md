@@ -1231,3 +1231,54 @@ native Windows traces and pin the grant-winning `ERROR_NOT_FOUND` race. The deci
 
 Verify: `pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/BoundedLockTrace.tla -Filter 'BoundedLockTrace,BoundedLockTrace-Control,BoundedLockTrace-Cancel' -FailFast`;
 `cargo test -p acadia --features model-trace --locked`.
+
+## Moved 2026-12-22 -- MemFsDurability checker choice
+
+### <a id="md-1"></a>MD-1 -- Retain TLC for MemFsDurability and log content values. *(completed 2026-12-22 07:27:02 -05:00)*
+
+The engineer confirmed TLC after comparison with a windowed Apalache spike. The unchanged model
+accepted 30, 150 and 300 event traces in TLC and rejected the absent-path control. Apalache's typed
+projection used logged boundary states and separate windows; it was substantially slower, and an
+unlogged write needed the end boundary to constrain its value. The measurement and checker choice
+are in [DESIGN-SESSION-2026-12-21-trace-validation.md](design-sessions/DESIGN-SESSION-2026-12-21-trace-validation.md#memfsdurability-checker-spike-2026-12-22)
+and [DESIGN-NOTES.md](DESIGN-NOTES.md#memfsdurability-traces-use-tlc).
+
+## Moved 2026-12-22 -- MemFsDurability trace topology
+
+### <a id="md-2"></a>MD-2 -- Take MemFsDurability topology, moves and bound from the trace. *(completed 2026-12-22 07:37:48 -05:00)*
+
+[MemFsDurability.tla](spec/MemFsDurability.tla) now takes path parents and moves as constants and
+walks arbitrary depth; the exhaustive configuration retains its 1,752 distinct states, and all
+existing scenario outcomes are unchanged. [MemFsDurabilityTrace.tla](spec/MemFsDurabilityTrace.tla)
+derives paths, parent table, moves, content domain and step bound from NDJSON metadata and events.
+Fixtures cover a deep move at non-default path identities, recursive removal, an empty trace and
+controls for an absent file sync and an unlogged move. The decision is in
+[DESIGN-NOTES.md](DESIGN-NOTES.md#memfsdurability-trace-topology).
+
+## Moved 2026-12-22 -- MemFs durability event recording
+
+### <a id="md-3"></a>MD-3 -- Record MemFs durability events and report coverage gaps. *(completed 2026-12-22 08:06:07 -05:00)*
+
+`MemFs::trace_durability` records writes, renames with live descendant pairs, removals, syncs and
+crash deltas under the tree mutex. The Rust runner dispatches the durability model, and replay and
+selected durability tests validate raw recordings. The sink reports `append`, `copy_file`,
+`publish_new`, `metadata`, `truncate`, and implicit-root file sync as gaps; copy suppresses only its
+nested implementation calls. The decision is in
+[DESIGN-NOTES.md](DESIGN-NOTES.md#memfs-durability-events-and-coverage-gaps).
+
+## Moved 2026-12-22 -- MemFsDurability coverage growth
+
+### <a id="md-4"></a>MD-4 -- Grow MemFsDurability to cover every recorded gap. *(completed 2026-12-22 08:36:25 -05:00)*
+
+The engineer chose model growth. [MemFsDurability.tla](spec/MemFsDurability.tla) now describes
+append, truncate with zero growth, copy to a distinct inode, publication with durable bytes and a
+live-only name, metadata observation and root-file sync. The extended relation is separate from the
+original exhaustive relation, whose distinct-state count remains unchanged. Rust emits the modeled
+actions and refuses copy between two names of the same inode; unknown gaps remain in raw traces and
+reject validation. The decision is in
+[DESIGN-NOTES.md](DESIGN-NOTES.md#memfsdurability-covers-recorded-gaps).
+
+## Moved 2026-12-22 -- MemFsDurability over MemFs (M3)
+
+Milestone items: [checker choice](#md-1), [trace topology](#md-2), [event recording](#md-3),
+and [model coverage growth](#md-4).

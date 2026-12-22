@@ -11,6 +11,8 @@ impl MemFs {
             return Err(err(VfsErrorKind::InvalidInput, "fsync", path, "empty path"));
         };
         let mut guard = self.tree();
+        #[cfg(feature = "model-trace")]
+        let trace = guard.durability.clone();
         #[cfg(test)]
         let full_sync = guard.full_directory_sync;
         #[cfg(not(test))]
@@ -54,6 +56,29 @@ impl MemFs {
                         refs.release_node(&displaced);
                     }
                 }
+                #[cfg(feature = "model-trace")]
+                if let Some(path) = super::super::durability_trace::path(&trace, &parts)
+                    && let Some(trace) = &trace
+                {
+                    trace.record_with_gap(
+                        crate::model_trace::DurabilityAction::SyncFile { path },
+                        Vec::new(),
+                        if parents.is_empty() {
+                            vec![super::super::durability_trace::node(
+                                path,
+                                Some(&Node::File(id)),
+                            )]
+                        } else {
+                            Vec::new()
+                        },
+                        Vec::new(),
+                        vec![super::super::durability_trace::data(
+                            id,
+                            refs.durable_data.get(&id).expect("synced file data"),
+                        )],
+                        None,
+                    );
+                }
             }
             Resolved::Dir => {
                 let parent = dir_of(live, parents, "fsync", path)?;
@@ -71,7 +96,21 @@ impl MemFs {
                         unnamed,
                         refs: &mut refs,
                     };
-                    sync_into_carried(&mut books, &parts, depth, live_children, path)?;
+                    let result = sync_into_carried(&mut books, &parts, depth, live_children, path);
+                    #[cfg(feature = "model-trace")]
+                    if result.is_ok()
+                        && let Some(path) = super::super::durability_trace::path(&trace, &parts)
+                    {
+                        super::super::durability_trace::record(
+                            &trace,
+                            crate::model_trace::DurabilityAction::SyncDir { path },
+                            Vec::new(),
+                            Vec::new(),
+                            Vec::new(),
+                            Vec::new(),
+                        );
+                    }
+                    result?;
                     return Ok(());
                 }
                 // A directory the durable tree does not hold once its ancestors are renewed has
@@ -163,6 +202,17 @@ impl MemFs {
                         || matches!(live_children.get(&marked[parts.len()]), Some(Node::Dir(_)))
                 });
                 retain_replaced_marks(replaced, carried, &parts, live_children);
+                #[cfg(feature = "model-trace")]
+                if let Some(path) = super::super::durability_trace::path(&trace, &parts) {
+                    super::super::durability_trace::record(
+                        &trace,
+                        crate::model_trace::DurabilityAction::SyncDir { path },
+                        Vec::new(),
+                        Vec::new(),
+                        Vec::new(),
+                        Vec::new(),
+                    );
+                }
             }
         }
         Ok(())

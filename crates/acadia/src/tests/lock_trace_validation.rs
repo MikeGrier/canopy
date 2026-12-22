@@ -18,6 +18,7 @@ const MAX_DFS_EVENTS: i32 = 32;
 pub(super) enum Model {
     BoundedLock,
     WaiterQueue,
+    MemFsDurability,
 }
 
 impl Model {
@@ -25,6 +26,7 @@ impl Model {
         match self {
             Self::BoundedLock => "BoundedLockTrace.tla",
             Self::WaiterQueue => "WaiterQueueTrace.tla",
+            Self::MemFsDurability => "MemFsDurabilityTrace.tla",
         }
     }
 }
@@ -260,6 +262,10 @@ impl Tlc {
         self.validate_model(trace, Model::WaiterQueue)
     }
 
+    pub(super) fn validate_durability(&self, trace: &Path) -> Result<Validation, String> {
+        self.validate_model(trace, Model::MemFsDurability)
+    }
+
     fn validate_model(&self, trace: &Path, model: Model) -> Result<Validation, String> {
         let dir =
             artifact_dir().map_err(|error| format!("could not create TLC artifact: {error}"))?;
@@ -354,6 +360,7 @@ impl Tlc {
             let result = match model_of(trace)? {
                 Model::BoundedLock => self.validate(trace)?,
                 Model::WaiterQueue => self.validate_queue(trace)?,
+                Model::MemFsDurability => self.validate_durability(trace)?,
             };
             if result.verdict == Verdict::Rejected {
                 rejected.push(trace.display().to_string());
@@ -493,6 +500,9 @@ fn configuration_for(model: Model, trace: &Path) -> Result<String, String> {
         Model::WaiterQueue => {
             "    QueueMode <- TraceMode\n    Control = \"none\"\n    Local <- TraceLocal\n    Other <- OtherRole\n    Worker <- WorkerRole\n    Asker <- AskerRole\n    DeadlineRank <- TraceRank\n"
         }
+        Model::MemFsDurability => {
+            "    Paths <- TracePaths\n    ParentTable <- TraceParents\n    Moves <- TraceMoves\n    MaxSteps <- TraceMaxSteps\n    Values <- TraceValues\n    Control = \"none\"\n"
+        }
     };
     Ok(format!(
         "CONSTANTS\n    TraceFile = \"{path}\"\n{constants}SPECIFICATION TraceSpec\nPOSTCONDITION TraceAccepted\nCHECK_DEADLOCK FALSE\n"
@@ -511,6 +521,9 @@ pub(super) fn model_of(trace: &Path) -> Result<Model, String> {
             .map_err(|error| format!("invalid model event in {}: {error}", trace.display()))?;
         if event["model"] == "WaiterQueue" {
             return Ok(Model::WaiterQueue);
+        }
+        if event["model"] == "MemFsDurability" || event["event"] == "Metadata" {
+            return Ok(Model::MemFsDurability);
         }
         return Ok(Model::BoundedLock);
     }

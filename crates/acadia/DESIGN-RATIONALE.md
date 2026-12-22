@@ -965,3 +965,47 @@ completion still wins, or `ERROR_NOT_FOUND` when completion already won. Recordi
 the cancellation call would therefore lie. The trace records the attempt separately and waits for
 `GetOverlappedResult` to decide expiry or grant. The public BoundedLock model has no cancellation
 action; its trace spec maps that event to stuttering while the bounded process waits.
+
+## <a id="memfsdurability-checker-choice"></a>MemFsDurability checker choice
+
+The canonical decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#memfsdurability-traces-use-tlc).
+The windowed Apalache spike did not solve the unlogged-value cost for free: it used a typed
+projection of the exercised transitions, started a checker for each window, and needed matching
+boundary states to constrain an unlogged write. The production model failed Apalache typechecking
+as written. TLC followed the unchanged model, accepted each representative trace, rejected the
+invalid sync and enumerated a 64-value final write in under two seconds. Logging file contents at
+writes avoids even that enumeration in normal traces. Retaining TLC also keeps the existing Rust
+validation and WSL handoff as the single path for checking recorded executions. The measurements,
+model subset, and control are in
+[DESIGN-SESSION-2026-12-21-trace-validation.md](design-sessions/DESIGN-SESSION-2026-12-21-trace-validation.md#memfsdurability-checker-spike-2026-12-22).
+
+## <a id="memfsdurability-trace-topology-choice"></a>MemFsDurability trace topology choice
+
+The canonical decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#memfsdurability-trace-topology).
+The exhaustive model's fixed parent table and moves are useful defaults, but their identities and
+three-level subtree bound cannot describe arbitrary recorded paths. Keeping them as configured
+operators preserves the old exhaustive configurations while letting a trace supply its own finite
+topology and move pairs. A recursive walk with a visited set handles deeper paths and rejects a
+parent cycle; the explicit parent-domain and unique-entry checks reject malformed headers. The
+trace's event count gives a finite inode domain without making a recorder invent a separate bound.
+
+## <a id="memfs-durability-trace-gaps"></a>MemFs durability trace gaps
+
+The canonical decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#memfs-durability-events-and-coverage-gaps).
+A recorder must not silently omit an operation outside the model: a gap is kept in raw NDJSON and
+reported by name, and an unmodeled action rejects the trace rather than disappearing from it. The
+copy gap is one operation, not its default chunked write/append implementation. The implicit-root
+file sync is a separate gap: MemFs names a directly rooted file when it syncs it, whereas the
+current model's file sync only advances bytes. The engineer chose to grow the model for these gaps;
+that work follows in [CHECKLIST.md](CHECKLIST.md).
+
+## <a id="memfsdurability-gap-growth"></a>MemFsDurability gap growth
+
+The canonical decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#memfsdurability-covers-recorded-gaps).
+The engineer chose model growth rather than leaving these operations outside it. The old exhaustive
+relation stays separate so its outcome and state count remain a baseline; `ExtendedNext` explores
+the new operations in a separate finite configuration. Hex strings are used because TLC supports
+string length, concatenation and subsequences, while Rust can serialize arbitrary bytes without
+TLC's signed integer JSON limit. Copy must not alias its source, including a second name left by a
+crash, so MemFs refuses that case before the default chunked copy can mutate it. Metadata observes
+without changing state, including `exists`'s default call through metadata.

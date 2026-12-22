@@ -1,0 +1,4 @@
+{"event":"Metadata","paths":[1],"parents":[{"path":1,"parent":0}],"moves":[]}
+{"event":"CreateFile","path":1,"value":"41"}
+{"event":"SyncFile","path":1,"durable":[{"path":1,"kind":"file","inode":1}]}
+{"event":"Crash","live":[{"path":1,"kind":"file","inode":1}],"liveData":[{"inode":1,"value":"41"}]}

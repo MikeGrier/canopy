@@ -17,11 +17,15 @@ CONSTANTS
     Paths,
     Values,
     MaxSteps,
+    ParentTable,
+    Moves,
     Control
 
-ASSUME Paths \subseteq 1..14
+ASSUME Paths \subseteq Nat \ {0}
 ASSUME Values # {}
 ASSUME MaxSteps \in Nat
+ASSUME DOMAIN ParentTable = Paths
+ASSUME \A p \in Paths : ParentTable[p] = 0 \/ ParentTable[p] \in Paths
 ASSUME Control \in {"none", "file-fsync-skips-data", "dir-fsync-fails-to-name",
                     "rename-loses-carried", "crash-keeps-live",
                     "removal-keeps-carried", "remove-tree-leaves-descendants",
@@ -57,7 +61,7 @@ Init ==
     /\ nextInode = 1
     /\ steps = 0
 
-Parent(p) ==
+DefaultParent(p) ==
     CASE p = 1 -> 0
       [] p \in {2, 3, 6, 7, 8} -> 1
       [] p = 4 -> 2
@@ -69,15 +73,23 @@ Parent(p) ==
       [] p = 14 -> 13
       [] OTHER -> 0
 
+DefaultParentTable == [p \in Paths |-> DefaultParent(p)]
+Parent(p) == IF p \in DOMAIN ParentTable THEN ParentTable[p] ELSE 0
+
 DirectChildren(p) == {q \in Paths : Parent(q) = p}
 
-Below(root) == {q \in Paths :
-    \/ q = root
-    \/ Parent(q) = root
-    \/ Parent(q) \in DirectChildren(root)
-    \/ \E middle \in Paths : Parent(q) = middle /\ Parent(middle) \in DirectChildren(root)}
+RECURSIVE WalkParents(_, _)
+WalkParents(p, seen) ==
+    IF p = 0 \/ p \in seen THEN {}
+    ELSE LET parent == Parent(p)
+         IN IF parent = 0 THEN {} ELSE {parent} \cup WalkParents(parent, seen \cup {p})
 
-Moves == {
+Ancestors(p) == WalkParents(p, {})
+ASSUME \A p \in Paths : p \notin Ancestors(p)
+
+Below(root) == {q \in Paths : q = root \/ root \in Ancestors(q)}
+
+DefaultMoves == {
     [from |-> 8, to |-> 6,
      pairs |-> {[old |-> 8, new |-> 6], [old |-> 9, new |-> 11],
                 [old |-> 10, new |-> 12]}],
@@ -148,6 +160,60 @@ WriteFile(p, value) ==
     /\ steps' = steps + 1
     /\ UNCHANGED <<live, durable, durableData, carried, replaced, nextInode>>
 
+AppendFile(p, suffix, value) ==
+    IF live[p] = Absent THEN CreateFile(p, value) /\ value = suffix
+    ELSE /\ steps < MaxSteps
+         /\ live[p].kind = "file"
+         /\ value \in Values
+         /\ value = liveData[live[p].inode] \o suffix
+         /\ liveData' = [liveData EXCEPT ![live[p].inode] = value]
+         /\ steps' = steps + 1
+         /\ UNCHANGED <<live, durable, durableData, carried, replaced, nextInode>>
+
+RECURSIVE Zeros(_)
+Zeros(n) == IF n = 0 THEN "" ELSE "00" \o Zeros(n - 1)
+
+TruncateFile(p, len, value) ==
+    /\ steps < MaxSteps
+    /\ live[p].kind = "file"
+    /\ len \in Nat
+    /\ value \in Values
+    /\ LET old == liveData[live[p].inode]
+       IN value = IF len * 2 <= Len(old)
+                  THEN IF len = 0 THEN "" ELSE SubSeq(old, 1, len * 2)
+                  ELSE old \o Zeros(len - Len(old) \div 2)
+    /\ liveData' = [liveData EXCEPT ![live[p].inode] = value]
+    /\ steps' = steps + 1
+    /\ UNCHANGED <<live, durable, durableData, carried, replaced, nextInode>>
+
+CopyFile(from, to, value) ==
+    /\ from # to
+    /\ live[from].kind = "file"
+    /\ live[to].kind = "file" => live[to].inode # live[from].inode
+    /\ value = liveData[live[from].inode]
+    /\ IF live[to] = Absent THEN CreateFile(to, value)
+       ELSE IF live[to].kind = "file" THEN WriteFile(to, value)
+       ELSE FALSE
+
+PublishNew(p, value) ==
+    /\ steps < MaxSteps
+    /\ value \in Values
+    /\ live[p] = Absent
+    /\ ParentLive(Parent(p))
+    /\ nextInode <= MaxSteps
+    /\ live' = [live EXCEPT ![p] = File(nextInode)]
+    /\ liveData' = [liveData EXCEPT ![nextInode] = value]
+    /\ durableData' = [durableData EXCEPT ![nextInode] = value]
+    /\ nextInode' = nextInode + 1
+    /\ steps' = steps + 1
+    /\ UNCHANGED <<durable, carried, replaced>>
+
+Metadata(p, kind) ==
+    /\ steps < MaxSteps
+    /\ live[p].kind = kind
+    /\ steps' = steps + 1
+    /\ UNCHANGED <<live, durable, liveData, durableData, carried, replaced, nextInode>>
+
 RemoveFile(p) ==
     /\ steps < MaxSteps
     /\ live[p].kind = "file"
@@ -187,6 +253,17 @@ SyncFile(p) ==
                       ELSE [durableData EXCEPT ![live[p].inode] = liveData[live[p].inode]]
     /\ steps' = steps + 1
     /\ UNCHANGED <<live, durable, liveData, carried, replaced, nextInode>>
+
+SyncRootFile(p) ==
+    /\ Parent(p) = 0
+    /\ steps < MaxSteps
+    /\ live[p].kind = "file"
+    /\ durableData' = IF Control = "file-fsync-skips-data"
+                      THEN durableData
+                      ELSE [durableData EXCEPT ![live[p].inode] = liveData[live[p].inode]]
+    /\ durable' = [durable EXCEPT ![p] = live[p]]
+    /\ steps' = steps + 1
+    /\ UNCHANGED <<live, liveData, carried, replaced, nextInode>>
 
 RemoveSubtree(state, root) == [p \in Paths |->
     IF p \in Below(root) THEN Absent ELSE state[p]]
@@ -346,7 +423,21 @@ Next ==
     \/ \E move \in AvailableMoves : Move(move)
     \/ Crash
 
+ExtendedNext ==
+    \/ \E p \in Paths : CreateDir(p) \/ RemoveEmptyDir(p) \/ RemoveTree(p)
+    \/ \E p \in Paths, value \in Values : CreateFile(p, value) \/ WriteFile(p, value)
+    \/ \E p \in Paths, suffix, value \in Values : AppendFile(p, suffix, value)
+    \/ \E p \in Paths, len \in 0..MaxSteps, value \in Values : TruncateFile(p, len, value)
+    \/ \E from, to \in Paths, value \in Values : CopyFile(from, to, value)
+    \/ \E p \in Paths, value \in Values : PublishNew(p, value)
+    \/ \E p \in Paths : Metadata(p, live[p].kind)
+    \/ \E p \in Paths : RemoveFile(p) \/ SyncDir(p)
+    \/ \E p \in Paths : IF Parent(p) = 0 THEN SyncRootFile(p) ELSE SyncFile(p)
+    \/ \E move \in AvailableMoves : Move(move)
+    \/ Crash
+
 Spec == Init /\ [][Next]_vars
+ExtendedSpec == Init /\ [][ExtendedNext]_vars
 
 \* Audience: internal.
 LiveAndDurableTyped ==

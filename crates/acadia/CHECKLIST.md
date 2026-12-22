@@ -21,25 +21,6 @@ the lasting part, and the checker consumes it.
 
 - [x] **OL-5** -- Windows overlapped waits record grants, expiry and cancellation outcomes. -> [completed 2026-12-22](COMPLETED-CHECKLIST.md#ol-5)
 
-## M3 -- MemFsDurability over `MemFs`
-
-- [ ] **MD-1** -- Reconsider the checker for this model with the engineer. Its unlogged values
-  range over inode tags and contents, where TLC must enumerate and Apalache need not; measure TLC on
-  representative traces, and spike a windowed Apalache encoding (trace split into windows whose
-  boundary states are logged) against it before deciding.
-
-- [ ] **MD-2** -- Make [MemFsDurability.tla](spec/MemFsDurability.tla) take its paths, `Parent`
-  table, `Moves` and step bound from the trace, leaving every exhaustive configuration's outcome
-  and distinct-state count unchanged.
-
-- [ ] **MD-3** -- Record `MemFs`'s durability events -- writes, renames, removals, syncs and
-  crashes -- and validate traces from the durability and replay tests. An operation the model does
-  not describe (append, `copy_file`, publication, metadata) is reported as a coverage gap, not
-  filtered.
-
-- [ ] **MD-4** -- Decide with the engineer, for each coverage gap MD-3 reports, whether the model
-  grows to describe it or the gap is recorded as outside the model.
-
 ## M4 -- Creation and Coordination over acadia's implementations
 
 - [ ] **CC-1** -- Decide with the engineer where acadia's Creation and Coordination conformance

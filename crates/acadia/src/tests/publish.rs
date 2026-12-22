@@ -129,12 +129,13 @@ fn of_racing_publishers_exactly_one_wins() {
 
 #[test]
 fn a_crash_before_the_parent_is_synced_leaves_no_file() {
-    let fs = MemFs::new();
+    let fs = durability_fs();
     let root = Path::new("/r");
     fs.create_dir_all(root).unwrap();
     fs.fsync(root).unwrap();
     fs.publish_new(&root.join("record"), b"complete").unwrap();
     let fs = fs.simulate_restart();
+    validate_durability(&fs);
     assert!(!fs.exists(&root.join("record")).unwrap());
 }
 
@@ -142,12 +143,13 @@ fn a_crash_before_the_parent_is_synced_leaves_no_file() {
 fn a_crash_after_the_parent_is_synced_leaves_the_whole_file() {
     // A plain write needs its own fsync before the name's; a publication's bytes are durable
     // before its name exists, so syncing the name is enough.
-    let fs = MemFs::new();
+    let fs = durability_fs();
     let root = Path::new("/r");
     fs.create_dir_all(root).unwrap();
     fs.publish_new(&root.join("record"), b"complete").unwrap();
     fs.fsync(root).unwrap();
     let fs = fs.simulate_restart();
+    validate_durability(&fs);
     assert_eq!(fs.read(&root.join("record")).unwrap(), b"complete");
     fs.audit_refs();
 }

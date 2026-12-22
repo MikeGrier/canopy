@@ -418,43 +418,47 @@ fn os_error_edge_cases_surface_typed_errors() {
 
 #[test]
 fn mem_crash_loses_unsynced_writes() {
-    let fs = MemFs::new();
+    let fs = durability_fs();
     fs.create_dir_all(Path::new("/d")).unwrap();
     fs.write(Path::new("/d/f"), b"never synced").unwrap();
     // Nothing was fsync'd, so a crash reverts to the (empty) durable state.
     let fs = fs.simulate_restart();
+    validate_durability(&fs);
     assert!(!fs.exists(Path::new("/d/f")).unwrap());
 }
 
 #[test]
 fn mem_fsynced_file_and_name_survive_crash() {
-    let fs = MemFs::new();
+    let fs = durability_fs();
     fs.create_dir(Path::new("/d")).unwrap();
     fs.fsync(Path::new("/d")).unwrap(); // make the directory name durable
     fs.write(Path::new("/d/f"), b"payload").unwrap();
     fs.fsync(Path::new("/d/f")).unwrap(); // make the file bytes durable
     fs.fsync(Path::new("/d")).unwrap(); // make the file's name durable
     let fs = fs.simulate_restart();
+    validate_durability(&fs);
     assert_eq!(fs.read(Path::new("/d/f")).unwrap(), b"payload");
 }
 
 #[test]
 fn mem_a_fsynced_file_directly_under_the_implicit_root_survives() {
-    let fs = MemFs::new();
+    let fs = durability_fs();
     fs.write(Path::new("/record"), b"payload").unwrap();
     fs.fsync(Path::new("/record")).unwrap();
     let fs = fs.simulate_restart();
+    validate_durability(&fs);
     assert_eq!(fs.read(Path::new("/record")).unwrap(), b"payload");
 }
 
 #[test]
 fn mem_fsynced_bytes_without_dir_fsync_lose_the_name() {
-    let fs = MemFs::new();
+    let fs = durability_fs();
     fs.create_dir(Path::new("/d")).unwrap();
     fs.fsync(Path::new("/d")).unwrap();
     fs.write(Path::new("/d/f"), b"payload").unwrap();
     fs.fsync(Path::new("/d/f")).unwrap(); // bytes durable, but the name is not
     let fs = fs.simulate_restart();
+    validate_durability(&fs);
     // The containing directory was never fsync'd after the create, so the name
     // does not survive even though the bytes were flushed.
     assert!(!fs.exists(Path::new("/d/f")).unwrap());
@@ -462,55 +466,59 @@ fn mem_fsynced_bytes_without_dir_fsync_lose_the_name() {
 
 #[test]
 fn mem_syncing_a_directory_does_not_make_its_own_name_durable() {
-    let fs = MemFs::new();
+    let fs = durability_fs();
     fs.create_dir_all(Path::new("/d/sub")).unwrap();
     fs.write(Path::new("/d/sub/f"), b"payload").unwrap();
     fs.fsync(Path::new("/d/sub/f")).unwrap();
     fs.fsync(Path::new("/d/sub")).unwrap(); // `sub`'s entries, not `sub` itself
     let fs = fs.simulate_restart();
+    validate_durability(&fs);
     assert!(!fs.exists(Path::new("/d/sub")).unwrap());
 }
 
 #[test]
 fn mem_syncing_the_parent_too_makes_a_new_directory_survive() {
-    let fs = MemFs::new();
+    let fs = durability_fs();
     fs.create_dir_all(Path::new("/d/sub")).unwrap();
     fs.write(Path::new("/d/sub/f"), b"payload").unwrap();
     fs.fsync(Path::new("/d/sub/f")).unwrap();
     fs.fsync(Path::new("/d/sub")).unwrap();
     fs.fsync(Path::new("/d")).unwrap();
     let fs = fs.simulate_restart();
+    validate_durability(&fs);
     assert_eq!(fs.read(Path::new("/d/sub/f")).unwrap(), b"payload");
 }
 
 #[test]
 fn mem_syncing_the_parent_first_still_needs_the_child_synced() {
-    let fs = MemFs::new();
+    let fs = durability_fs();
     fs.create_dir_all(Path::new("/d/sub")).unwrap();
     fs.fsync(Path::new("/d")).unwrap(); // `sub`'s name is durable, its entries are not
     fs.write(Path::new("/d/sub/f"), b"payload").unwrap();
     fs.fsync(Path::new("/d/sub/f")).unwrap();
     let fs = fs.simulate_restart();
+    validate_durability(&fs);
     assert!(fs.exists(Path::new("/d/sub")).unwrap());
     assert!(!fs.exists(Path::new("/d/sub/f")).unwrap());
 }
 
 #[test]
 fn mem_an_unnamed_chain_is_lost_from_its_first_unsynced_link() {
-    let fs = MemFs::new();
+    let fs = durability_fs();
     fs.create_dir_all(Path::new("/d/a/b")).unwrap();
     fs.write(Path::new("/d/a/b/f"), b"payload").unwrap();
     fs.fsync(Path::new("/d/a/b/f")).unwrap();
     fs.fsync(Path::new("/d/a/b")).unwrap();
     fs.fsync(Path::new("/d")).unwrap(); // names `a`, but `a`'s entry for `b` is not durable
     let fs = fs.simulate_restart();
+    validate_durability(&fs);
     assert!(fs.exists(Path::new("/d/a")).unwrap());
     assert!(!fs.exists(Path::new("/d/a/b")).unwrap());
 }
 
 /// A durable directory `/d/x` holding a durable file `f`.
 fn mem_with_durable_dir() -> MemFs {
-    let fs = MemFs::new();
+    let fs = durability_fs();
     fs.create_dir_all(Path::new("/d/x")).unwrap();
     fs.write(Path::new("/d/x/f"), b"payload").unwrap();
     fs.fsync(Path::new("/d/x/f")).unwrap();
@@ -525,6 +533,7 @@ fn mem_a_renamed_directory_keeps_its_durable_contents() {
     fs.rename(Path::new("/d/x"), Path::new("/d/y")).unwrap();
     fs.fsync(Path::new("/d")).unwrap();
     let fs = fs.simulate_restart();
+    validate_durability(&fs);
     assert_eq!(fs.read(Path::new("/d/y/f")).unwrap(), b"payload");
     assert!(!fs.exists(Path::new("/d/x")).unwrap());
 }
@@ -539,6 +548,7 @@ fn mem_a_directory_moved_across_parents_keeps_its_contents() {
     fs.fsync(Path::new("/d/other")).unwrap();
     fs.fsync(Path::new("/d")).unwrap();
     let fs = fs.simulate_restart();
+    validate_durability(&fs);
     assert_eq!(fs.read(Path::new("/d/other/x/f")).unwrap(), b"payload");
     assert!(!fs.exists(Path::new("/d/x")).unwrap());
 }
@@ -553,6 +563,7 @@ fn mem_a_moved_directory_survives_its_old_parent_being_synced_first() {
     fs.fsync(Path::new("/d")).unwrap();
     fs.fsync(Path::new("/d/other")).unwrap();
     let fs = fs.simulate_restart();
+    validate_durability(&fs);
     assert_eq!(fs.read(Path::new("/d/other/x/f")).unwrap(), b"payload");
     assert!(!fs.exists(Path::new("/d/x")).unwrap());
 }
