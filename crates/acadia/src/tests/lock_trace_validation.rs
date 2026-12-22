@@ -1,0 +1,476 @@
+// Copyright (c) Michael Grier.
+
+//! The Rust-side TLC runner; a rejected trace and its TLC log are kept for diagnosis.
+
+use std::ffi::{OsStr, OsString};
+use std::io::{self, BufRead, Read};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use sha2::{Digest, Sha256};
+
+const PIN: &str = include_str!("../../../../tools/lib/tlc-toolchain.json");
+static NEXT_ARTIFACT: AtomicU64 = AtomicU64::new(0);
+const MAX_DFS_EVENTS: i32 = 32;
+
+#[derive(serde::Deserialize)]
+pub(super) struct Pin {
+    #[serde(rename = "downloadUrl")]
+    pub(super) url: String,
+    pub(super) sha256: String,
+}
+
+#[derive(Debug)]
+pub(super) enum Availability {
+    Ready(Tlc),
+    Missing(String),
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Tlc {
+    java: OsString,
+    jar: PathBuf,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Verdict {
+    Accepted,
+    Rejected,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Search {
+    Complete,
+    Exhausted,
+}
+
+#[derive(Debug)]
+pub(super) struct Validation {
+    pub(super) verdict: Verdict,
+    pub(super) artifact: Option<PathBuf>,
+    pub(super) output: String,
+}
+
+fn report(message: &str) {
+    eprintln!("{message}");
+}
+
+pub(super) fn missing(required: bool, reason: &str) -> Result<(), String> {
+    if required {
+        Err(format!("TLC validation required: {reason}"))
+    } else {
+        report(&format!("SKIPPED: TLC validation unavailable: {reason}"));
+        Ok(())
+    }
+}
+
+pub(super) fn pin() -> Pin {
+    serde_json::from_str(PIN).expect("the shared TLC pin is valid JSON")
+}
+
+fn spec_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("spec")
+}
+
+pub(super) fn artifact_root() -> PathBuf {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("the crate lives beneath the repository root");
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| repo.join("target"));
+    let target = if target.is_absolute() {
+        target
+    } else {
+        repo.join(target)
+    };
+    target.join("acadia-model-traces")
+}
+
+pub(super) fn artifact_dir() -> io::Result<PathBuf> {
+    let root = artifact_root();
+    std::fs::create_dir_all(&root)?;
+    loop {
+        let n = NEXT_ARTIFACT.fetch_add(1, Ordering::AcqRel);
+        let dir = root.join(format!("{}-{n}", std::process::id()));
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+fn absolute(path: &Path) -> io::Result<PathBuf> {
+    if path.is_absolute() {
+        Ok(path.to_path_buf())
+    } else {
+        Ok(std::env::current_dir()?.join(path))
+    }
+}
+
+pub(super) fn java_available(java: &OsStr) -> Result<bool, String> {
+    match Command::new(java).arg("-version").output() {
+        Ok(output) if output.status.success() => Ok(true),
+        Ok(output) => Err(format!(
+            "java -version failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        )),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(format!("could not start java: {error}")),
+    }
+}
+
+fn jar_digest(jar: &Path) -> Result<Option<String>, String> {
+    let mut file = match std::fs::File::open(jar) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("could not open {}: {error}", jar.display())),
+    };
+    let mut hash = Sha256::new();
+    let mut bytes = [0; 64 * 1024];
+    loop {
+        let n = file
+            .read(&mut bytes)
+            .map_err(|error| format!("could not read {}: {error}", jar.display()))?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&bytes[..n]);
+    }
+    Ok(Some(
+        hash.finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect(),
+    ))
+}
+
+fn verify_jar(jar: &Path) -> Result<bool, String> {
+    let Some(actual) = jar_digest(jar)? else {
+        return Ok(false);
+    };
+    let pin = pin();
+    if actual.eq_ignore_ascii_case(&pin.sha256) {
+        Ok(true)
+    } else {
+        Err(format!(
+            "tla2tools.jar SHA-256 at {} is {actual}; expected {} from {}",
+            jar.display(),
+            pin.sha256,
+            pin.url
+        ))
+    }
+}
+
+impl Tlc {
+    pub(super) fn locate(
+        java: Option<&OsStr>,
+        jar: Option<&OsStr>,
+        profile: Option<&OsStr>,
+        home: Option<&OsStr>,
+    ) -> Result<Availability, String> {
+        let jar = if let Some(jar) = jar {
+            absolute(Path::new(jar))
+                .map_err(|error| format!("could not resolve TLC jar: {error}"))?
+        } else {
+            let Some(home) = profile.or(home) else {
+                return Ok(Availability::Missing(
+                    "USERPROFILE or HOME is unset; cannot locate tla2tools.jar".into(),
+                ));
+            };
+            Path::new(home)
+                .join(".tla")
+                .join("1.8.0")
+                .join("tla2tools.jar")
+        };
+        if !verify_jar(&jar)? {
+            return Ok(Availability::Missing(format!(
+                "tla2tools.jar is missing: {}",
+                jar.display()
+            )));
+        }
+        let java = java.unwrap_or_else(|| OsStr::new("java")).to_os_string();
+        let java = if java != "java"
+            && !Path::new(&java).is_absolute()
+            && Path::new(&java).components().count() > 1
+        {
+            absolute(Path::new(&java))
+                .map_err(|error| format!("could not resolve java: {error}"))?
+                .into_os_string()
+        } else {
+            java
+        };
+        if !java_available(&java)? {
+            return Ok(Availability::Missing(format!(
+                "JDK java is missing: {}",
+                Path::new(&java).display()
+            )));
+        }
+        Ok(Availability::Ready(Self { java, jar }))
+    }
+
+    pub(super) fn for_test() -> Option<Self> {
+        let availability = Self::locate(
+            std::env::var_os("ACADIA_TLC_JAVA").as_deref(),
+            std::env::var_os("ACADIA_TLC_JAR").as_deref(),
+            std::env::var_os("USERPROFILE").as_deref(),
+            std::env::var_os("HOME").as_deref(),
+        )
+        .unwrap_or_else(|error| panic!("{error}"));
+        let required = std::env::var_os("ACADIA_REQUIRE_TLC").as_deref() == Some(OsStr::new("1"));
+        match availability {
+            Availability::Ready(tlc) => Some(tlc),
+            Availability::Missing(reason) => {
+                missing(required, &reason).unwrap_or_else(|error| panic!("{error}"));
+                None
+            }
+        }
+    }
+
+    pub(super) fn validate(&self, trace: &Path) -> Result<Validation, String> {
+        let dir =
+            artifact_dir().map_err(|error| format!("could not create TLC artifact: {error}"))?;
+        let copied = dir.join("trace.ndjson");
+        std::fs::copy(trace, &copied).map_err(|error| {
+            format!(
+                "could not copy {} to {}: {error}",
+                trace.display(),
+                copied.display()
+            )
+        })?;
+        let depth = trace_depth(&copied)?;
+        let (dfs_trace, dfs_depth, truncated) = Self::dfs_prefix(&copied, &dir, depth)?;
+        let (dfs, bfs) = std::thread::scope(|scope| {
+            let dfs = scope.spawn(|| self.run(&dir, &dfs_trace, Some(dfs_depth)));
+            let bfs = self.run(&dir, &copied, None);
+            (dfs.join().expect("TLC depth-first thread"), bfs)
+        });
+        let (dfs_code, dfs_output) = dfs?;
+        let search = dfs_verdict(dfs_code, &dfs_output).map_err(|error| {
+            format!(
+                "{error}; trace: {}; DFS log: {}",
+                copied.display(),
+                dir.join("dfs.log").display()
+            )
+        })?;
+        let (code, output) = bfs?;
+        let verdict = verdict(code, &output).map_err(|error| {
+            format!(
+                "{error}; trace: {}; TLC log: {}",
+                copied.display(),
+                dir.join("tlc.log").display()
+            )
+        })?;
+        reconcile(search, verdict, truncated).map_err(|error| {
+            format!(
+                "{error}; trace: {}; logs: {}",
+                copied.display(),
+                dir.display()
+            )
+        })?;
+        if verdict == Verdict::Rejected {
+            report(&format!("TLC rejected trace: {}", copied.display()));
+            return Ok(Validation {
+                verdict,
+                artifact: Some(copied),
+                output,
+            });
+        }
+        std::fs::remove_dir_all(&dir).map_err(|error| {
+            format!(
+                "could not remove successful TLC artifact {}: {error}",
+                dir.display()
+            )
+        })?;
+        Ok(Validation {
+            verdict,
+            artifact: None,
+            output,
+        })
+    }
+
+    fn dfs_prefix(trace: &Path, dir: &Path, depth: i32) -> Result<(PathBuf, i32, bool), String> {
+        if depth <= MAX_DFS_EVENTS + 1 {
+            return Ok((trace.to_path_buf(), depth, false));
+        }
+        let file = std::fs::File::open(trace)
+            .map_err(|error| format!("could not open {}: {error}", trace.display()))?;
+        let prefix = dir.join("dfs.ndjson");
+        let mut output = std::io::BufWriter::new(
+            std::fs::File::create(&prefix)
+                .map_err(|error| format!("could not create {}: {error}", prefix.display()))?,
+        );
+        use std::io::Write;
+        let mut count = 0;
+        for line in io::BufReader::new(file).lines() {
+            let line =
+                line.map_err(|error| format!("could not read {}: {error}", trace.display()))?;
+            if line.trim().is_empty() {
+                continue;
+            }
+            writeln!(output, "{line}")
+                .map_err(|error| format!("could not write {}: {error}", prefix.display()))?;
+            count += 1;
+            if count == MAX_DFS_EVENTS {
+                break;
+            }
+        }
+        output
+            .flush()
+            .map_err(|error| format!("could not flush {}: {error}", prefix.display()))?;
+        Ok((prefix, MAX_DFS_EVENTS + 1, true))
+    }
+
+    fn run(
+        &self,
+        dir: &Path,
+        trace: &Path,
+        depth: Option<i32>,
+    ) -> Result<(Option<i32>, String), String> {
+        let name = if depth.is_some() { "dfs" } else { "tlc" };
+        let config = dir.join(format!("{name}.cfg"));
+        let mut text = configuration(trace)?;
+        if depth.is_some() {
+            text.push_str("INVARIANT Witness_TraceComplete\n");
+        }
+        std::fs::write(&config, text)
+            .map_err(|error| format!("could not write {}: {error}", config.display()))?;
+        let states = dir.join(format!("{name}-states"));
+        std::fs::create_dir(&states)
+            .map_err(|error| format!("could not create {}: {error}", states.display()))?;
+        let mut command = Command::new(&self.java);
+        command
+            .current_dir(spec_dir())
+            .arg("-XX:+UseParallelGC")
+            .arg("-cp")
+            .arg(&self.jar)
+            .args(["tlc2.TLC", "-config"])
+            .arg(&config)
+            .args(["-workers", "1"]);
+        if let Some(depth) = depth {
+            command.args(["-dfid", &depth.to_string()]);
+        }
+        let result = command
+            .arg("-metadir")
+            .arg(&states)
+            .args(["-cleanup", "-noGenerateSpecTE"])
+            .arg("BoundedLockTrace.tla")
+            .output()
+            .map_err(|error| format!("could not run TLC: {error}; trace: {}", trace.display()))?;
+        let mut output = String::from_utf8_lossy(&result.stdout).into_owned();
+        output.push_str(&String::from_utf8_lossy(&result.stderr));
+        std::fs::write(dir.join(format!("{name}.log")), &output).map_err(|error| {
+            format!(
+                "could not write TLC log: {error}; trace: {}",
+                trace.display()
+            )
+        })?;
+        Ok((result.status.code(), output))
+    }
+}
+
+pub(super) fn trace_depth(trace: &Path) -> Result<i32, String> {
+    let file = std::fs::File::open(trace)
+        .map_err(|error| format!("could not open {}: {error}", trace.display()))?;
+    let events = io::BufReader::new(file)
+        .lines()
+        .try_fold(0i32, |count, line| {
+            line.map_err(|error| format!("could not read {}: {error}", trace.display()))
+                .and_then(|line| {
+                    if line.trim().is_empty() {
+                        Ok(count)
+                    } else {
+                        count
+                            .checked_add(1)
+                            .ok_or_else(|| "TLC trace is too long".into())
+                    }
+                })
+        })?;
+    if events == 0 {
+        return Err(format!(
+            "cannot validate an empty BoundedLock trace: {}",
+            trace.display()
+        ));
+    }
+    events
+        .checked_add(1)
+        .ok_or_else(|| "TLC trace is too long".into())
+}
+
+pub(super) fn configuration(trace: &Path) -> Result<String, String> {
+    let path = trace
+        .to_str()
+        .ok_or_else(|| format!("TLC trace path is not UTF-8: {}", trace.display()))?;
+    #[cfg(windows)]
+    let path = path.replace('\\', "/");
+    let path = path.replace('\\', "\\\\").replace('"', "\\\"");
+    Ok(format!(
+        "CONSTANTS\n    TraceFile = \"{path}\"\n    Procs <- TraceProcs\n    Bounded <- TraceBounded\nSPECIFICATION TraceSpec\nPOSTCONDITION TraceAccepted\nCHECK_DEADLOCK FALSE\n"
+    ))
+}
+
+pub(super) fn verdict(code: Option<i32>, output: &str) -> Result<Verdict, String> {
+    if code == Some(10)
+        && output.lines().any(|line| {
+            line.starts_with("Error: Postcondition TraceAccepted ") && line.contains(" is false")
+        })
+    {
+        return Ok(Verdict::Rejected);
+    }
+    if code == Some(0) && output.contains("No error has been found") {
+        return Ok(Verdict::Accepted);
+    }
+    Err(format!(
+        "TLC did not produce a trace verdict (exit {code:?}):\n{output}"
+    ))
+}
+
+pub(super) fn dfs_verdict(code: Option<i32>, output: &str) -> Result<Search, String> {
+    if code == Some(12) && output.contains("Error: Invariant Witness_TraceComplete is violated") {
+        return Ok(Search::Complete);
+    }
+    if code == Some(0)
+        && output.contains("Finished in ")
+        && output.contains("distinct states found")
+    {
+        return Ok(Search::Exhausted);
+    }
+    Err(format!(
+        "TLC depth-first search did not produce a trace verdict (exit {code:?}):\n{output}"
+    ))
+}
+
+pub(super) fn reconcile(
+    search: Search,
+    verdict: Verdict,
+    truncated: bool,
+) -> Result<Verdict, String> {
+    if (search == Search::Exhausted && verdict == Verdict::Accepted)
+        || (search == Search::Complete && verdict == Verdict::Rejected && !truncated)
+    {
+        return Err(format!(
+            "TLC depth-first and breadth-first disagree: {search:?}, {verdict:?}"
+        ));
+    }
+    Ok(verdict)
+}
+
+pub(super) fn fixture(name: &str) -> PathBuf {
+    spec_dir()
+        .join("traces")
+        .join(format!("BoundedLockTrace-{name}.ndjson"))
+}
+
+pub(super) fn assert_trace(trace: &Path) {
+    let Some(tlc) = Tlc::for_test() else { return };
+    let validation = tlc.validate(trace).unwrap();
+    assert_eq!(
+        validation.verdict,
+        Verdict::Accepted,
+        "{}",
+        validation.output
+    );
+}

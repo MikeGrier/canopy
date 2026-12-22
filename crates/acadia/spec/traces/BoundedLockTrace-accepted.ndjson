@@ -1,0 +1,9 @@
+{"source":"fixture","seq":1,"proc":1,"bounded":false,"file":0,"span":{"kind":"file"},"event":"Request","mode":"exclusive"}
+{"source":"fixture","seq":2,"proc":1,"bounded":false,"file":0,"span":{"kind":"file"},"event":"Grant"}
+{"source":"fixture","seq":3,"proc":2,"bounded":true,"file":0,"span":{"kind":"file"},"event":"Request","mode":"shared"}
+{"source":"fixture","seq":4,"proc":3,"bounded":false,"file":0,"span":{"kind":"file"},"event":"Refuse","mode":"exclusive"}
+{"source":"fixture","seq":5,"proc":2,"bounded":true,"file":0,"span":{"kind":"file"},"event":"Expire"}
+{"source":"fixture","seq":6,"proc":1,"bounded":false,"file":0,"span":{"kind":"file"},"event":"Release"}
+{"source":"fixture","seq":7,"proc":4,"bounded":false,"file":0,"span":{"kind":"file"},"event":"Request","mode":"shared"}
+{"source":"fixture","seq":8,"proc":4,"bounded":false,"file":0,"span":{"kind":"file"},"event":"Grant"}
+{"source":"fixture","seq":9,"proc":4,"bounded":false,"file":0,"span":{"kind":"file"},"event":"Die"}
