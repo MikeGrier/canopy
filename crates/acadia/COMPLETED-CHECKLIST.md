@@ -1435,3 +1435,74 @@ Verify: `pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/VfsDurability.tla -
 `pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/VfsDurabilityWitness.tla -FailFast`;
 `pwsh tools/run-apalache.ps1 -Spec crates/acadia/spec/VfsDurability.tla -Command typecheck`;
 `pwsh tools/check-audience-tags.ps1 -Spec crates/acadia/spec/VfsDurability.tla`.
+
+## Moved 2026-12-23 -- MemFs durability refinement closure
+
+### <a id="dc-2"></a>DC-2 -- MemFsDurability refines the durability contract, including the fresh extended closure. *(completed 2026-12-23 16:26:26 -05:00)*
+
+The fresh unbounded [MemFsDurability-Extended.cfg](spec/MemFsDurability-Extended.cfg) closure
+completed without violations on the current model. The run used 8 workers, a 24 GB heap and 8 GB
+of off-heap fingerprints, with 30-minute checkpoints; its run identifier was
+`26-12-23-14-59-08.885`. The original bounded, item and finite closures, paired quotient checks,
+trace configurations, and publication and file-move controls had also passed.
+
+The refinement mapping from [MemFsDurability.tla](spec/MemFsDurability.tla) to the durability
+contract is checked as a property in both the original and extended exhaustive relations and in
+every `MemFsDurabilityTrace` configuration. The mapping drops inode numbers, maps `MemFs`'s
+single-step publication to the contract's single publication action, and names the individual
+mapping clauses as TLC invariants. The exhaustive quotient identifies symmetric sibling paths only
+when their topology and available moves admit the swap. At empty subtrees it maps pending removal
+to no pending action and stale synced data to no data; it clears same-file history unless pending
+history is rename or publication. It drops replacement marks when no durable directory can consult
+them. Trace replay retains recorded IDs. The paired transition check in
+[MemFsDurabilityQuotient.tla](spec/MemFsDurabilityQuotient.tla) checks these facts across paired
+transitions. File renames leave directory replacement bookkeeping unchanged, matching `MemFs`;
+the file-move control rejects a file rename that marks either path replaced. The decision is in
+[DESIGN-NOTES.md](DESIGN-NOTES.md#memfsdurability-refines-the-durability-contract).
+
+## Moved 2026-12-23 -- Record log contract
+
+### <a id="dc-3"></a>DC-3 -- Wrote and exhaustively checked the record log contract and its controls. *(completed 2026-12-23 17:08:41 -05:00)*
+
+[RecordLog.tla](spec/RecordLog.tla) instances [VfsDurability.tla](spec/VfsDurability.tla).
+It models `open`, `append`, `records` and `clear` over Vfs actions; opening names a missing file
+durably, and an append and its sync are separate transitions so a crash can interrupt them. The
+crash-prefix theorem checks the Vfs synced data and the acknowledged calls against the records
+recovered and the history of attempts; it also requires a final torn record to be recognised.
+The parser uses exact CRC-32C values for the finite payload alphabet and distinguishes a final
+torn line, a failing non-final line and legacy input. The only size parameter is the maximum record
+count, exhaustively checked at two and three records. Controls omit append sync and accept
+a zero-filled checksum; witnesses cover kept and lost appends, concrete and abstract torn tails,
+cutting after synced records, clearing, legacy input and corruption. The Vfs truncate rule now
+resolves an indeterminate tail when the cut ends within its known prefix; `TruncateKnownPrefix`
+checks that rule in the Vfs contract.
+
+Verify: `pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/RecordLog.tla -FailFast`;
+`pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/VfsDurability.tla -FailFast`;
+`pwsh tools/check-audience-tags.ps1 -Spec crates/acadia/spec/RecordLog.tla`.
+
+## Moved 2026-12-23 -- Record log implementation
+
+### <a id="rl-1"></a>RL-1 -- Implemented and traced acadia's checksummed record log. *(completed 2026-12-23 18:50:02 -05:00)*
+
+[record_log.rs](src/record_log.rs) provides `open`, `append`, `records` and `clear` over `Vfs`.
+It frames UTF-8 payloads as eight lowercase CRC-32C hex digits, a space, payload and newline;
+empty payloads are valid, and invalid UTF-8 or a newline is refused. Opening repairs a final torn
+line durably, reports corruption when a failing line has a complete line after it, and recognises
+pre-checksum input. An append syncs its frame before returning; opening a missing file syncs its
+data and name. A failed partial append is repaired before a later append.
+
+[RecordLogTrace.tla](spec/RecordLogTrace.tla) replays public operations and their Vfs boundaries
+against [RecordLog.tla](spec/RecordLog.tla). The recorder shares across restart and maps distinct
+payloads to finite identities; the Rust runner supplies only the histories that trace can reach.
+The checked-in trace and a wrong-frame control are in [RecordLogTrace.cfg](spec/RecordLogTrace.cfg)
+and [RecordLogTrace-Control.cfg](spec/RecordLogTrace-Control.cfg). MemFs integration tests replay
+successful operations, failed sync and torn-append recovery, and reject a changed frame.
+The feature-enabled full suite also exposed unrelated directory-only MemFs crash trace rejections;
+they are recorded in [UNRESOLVED-TEST-FAILURES.md](UNRESOLVED-TEST-FAILURES.md).
+
+Verify: `cargo test -p acadia`; `cargo test -p acadia --all-features -- record_log` with
+`ACADIA_REQUIRE_TLC=1`; `pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/RecordLogTrace.tla -FailFast`.
+
+> **CROSS-COMPONENT HANDOFF:** next work is in component `crates/canopy` -> `Gated` -> `G-5`
+> (adopt acadia's record log for canopy's three logs). See [CHECKLIST.md](../canopy/CHECKLIST.md).

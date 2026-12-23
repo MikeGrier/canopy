@@ -2,6 +2,7 @@
 
 //! The Rust-side TLC runner; a rejected trace and its TLC log are kept for diagnosis.
 
+use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, BufRead, Read};
 use std::path::{Path, PathBuf};
@@ -19,6 +20,7 @@ pub(super) enum Model {
     BoundedLock,
     WaiterQueue,
     MemFsDurability,
+    RecordLog,
 }
 
 impl Model {
@@ -27,6 +29,7 @@ impl Model {
             Self::BoundedLock => "BoundedLockTrace.tla",
             Self::WaiterQueue => "WaiterQueueTrace.tla",
             Self::MemFsDurability => "MemFsDurabilityTrace.tla",
+            Self::RecordLog => "RecordLogTrace.tla",
         }
     }
 }
@@ -266,6 +269,10 @@ impl Tlc {
         self.validate_model(trace, Model::MemFsDurability)
     }
 
+    pub(super) fn validate_record_log(&self, trace: &Path) -> Result<Validation, String> {
+        self.validate_model(trace, Model::RecordLog)
+    }
+
     fn validate_model(&self, trace: &Path, model: Model) -> Result<Validation, String> {
         let dir =
             artifact_dir().map_err(|error| format!("could not create TLC artifact: {error}"))?;
@@ -361,6 +368,7 @@ impl Tlc {
                 Model::BoundedLock => self.validate(trace)?,
                 Model::WaiterQueue => self.validate_queue(trace)?,
                 Model::MemFsDurability => self.validate_durability(trace)?,
+                Model::RecordLog => self.validate_record_log(trace)?,
             };
             if result.verdict == Verdict::Rejected {
                 rejected.push(trace.display().to_string());
@@ -503,10 +511,115 @@ fn configuration_for(model: Model, trace: &Path) -> Result<String, String> {
         Model::MemFsDurability => {
             "    Paths <- TracePaths\n    ParentTable <- TraceParents\n    Moves <- TraceMoves\n    MaxInodes <- TraceMaxInodes\n    Values <- TraceValues\n    Control = \"none\"\n"
         }
+        Model::RecordLog => return record_log_configuration(trace),
     };
     Ok(format!(
         "CONSTANTS\n    TraceFile = \"{path}\"\n{constants}SPECIFICATION TraceSpec\nPOSTCONDITION TraceAccepted\nCHECK_DEADLOCK FALSE\n"
     ))
+}
+
+fn record_log_configuration(trace: &Path) -> Result<String, String> {
+    let file = std::fs::File::open(trace)
+        .map_err(|error| format!("could not open {}: {error}", trace.display()))?;
+    let mut checksums = BTreeMap::new();
+    let mut values = std::collections::BTreeSet::new();
+    let mut current = Vec::<u32>::new();
+    let mut count = 0;
+    for line in io::BufReader::new(file).lines() {
+        let line = line.map_err(|error| format!("could not read {}: {error}", trace.display()))?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        count += 1;
+        let event: serde_json::Value = serde_json::from_str(&line)
+            .map_err(|error| format!("invalid model event in {}: {error}", trace.display()))?;
+        if event["event"] == "Append"
+            && let (Some(payload), Some(checksum), Some(index)) = (
+                event["payload"].as_str(),
+                event["checksum"].as_str(),
+                event["index"].as_u64(),
+            )
+        {
+            let index = u32::try_from(index).map_err(|_| "record log trace index too large")?;
+            if let Some(previous) = checksums.insert(index, checksum.to_owned())
+                && previous != checksum
+            {
+                return Err(format!("inconsistent record checksum for {payload:?}"));
+            }
+            current.push(index);
+            values.insert(encode_records(&current));
+            values.insert(encode_records(&[index]));
+        }
+        if let Some(records) = event["records"].as_array() {
+            let mut observed = Vec::new();
+            for record in records {
+                if let (Some(payload), Some(checksum), Some(index)) = (
+                    record["payload"].as_str(),
+                    record["checksum"].as_str(),
+                    record["index"].as_u64(),
+                ) {
+                    let index =
+                        u32::try_from(index).map_err(|_| "record log trace index too large")?;
+                    if let Some(previous) = checksums.insert(index, checksum.to_owned())
+                        && previous != checksum
+                    {
+                        return Err(format!("inconsistent record checksum for {payload:?}"));
+                    }
+                    observed.push(index);
+                }
+            }
+            if !observed.is_empty() {
+                values.insert(encode_records(&observed));
+            }
+            if matches!(event["event"].as_str(), Some("Open" | "Cut")) {
+                current = observed;
+            }
+        }
+        if event["event"] == "Clear" && event["ok"] == true {
+            current.clear();
+        }
+    }
+    if checksums.is_empty() {
+        checksums.insert(1, "e16dcdee".into());
+    }
+    let path = trace
+        .to_str()
+        .ok_or_else(|| format!("TLC trace path is not UTF-8: {}", trace.display()))?;
+    #[cfg(windows)]
+    let path = path.replace('\\', "/");
+    let path = path.replace('\\', "\\\\").replace('"', "\\\"");
+    let payloads = checksums
+        .keys()
+        .map(|index| tla_string(&format!("P{index}")))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let data = checksums
+        .iter()
+        .map(|(index, checksum)| tla_string(&format!("{index}:{checksum}")))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let values = values
+        .iter()
+        .map(|value| tla_string(value))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Ok(format!(
+        "CONSTANTS\n    TraceFile = \"{path}\"\n    MaxRecords = {}\n    Fault = \"none\"\n    Payloads = {{{payloads}}}\n    ChecksumData = {{{data}}}\n    ValueSequences = {{}}\n    EncodedValues = {{{values}}}\nSPECIFICATION TraceSpec\nPOSTCONDITION TraceAccepted\nCHECK_DEADLOCK FALSE\n",
+        count + 1
+    ))
+}
+
+fn tla_string(value: &str) -> String {
+    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+fn encode_records(records: &[u32]) -> String {
+    let mut value = String::new();
+    for record in records {
+        value.push('~');
+        value.push_str(&record.to_string());
+    }
+    value
 }
 
 pub(super) fn model_of(trace: &Path) -> Result<Model, String> {
@@ -524,6 +637,9 @@ pub(super) fn model_of(trace: &Path) -> Result<Model, String> {
         }
         if event["model"] == "MemFsDurability" || event["event"] == "Metadata" {
             return Ok(Model::MemFsDurability);
+        }
+        if event["model"] == "RecordLog" {
+            return Ok(Model::RecordLog);
         }
         return Ok(Model::BoundedLock);
     }

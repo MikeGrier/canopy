@@ -7,7 +7,10 @@ use std::path::Path;
 #[cfg(any(windows, target_os = "linux"))]
 use acadia::OsFs;
 use acadia::model_trace::{LockAction, LockEvent};
-use acadia::{LockMode, LockSpan, MemFs, Vfs, VfsErrorKind};
+use acadia::{
+    Fault, FaultOp, FaultPolicy, FaultyFs, LockMode, LockSpan, MemFs, RecordLog, Vfs, VfsErrorKind,
+    When,
+};
 
 // The unit tests exercise the pure helpers; this target runs the JVM.
 #[path = "../src/tests/lock_trace_validation.rs"]
@@ -133,6 +136,89 @@ fn durability_replay_dispatches_checked_traces_and_real_memfs_events() {
     assert_eq!(fs.read(Path::new("/d/f")).unwrap(), b"data");
     trace.write_to(&dir.join("real.ndjson")).unwrap();
     assert_eq!(tlc.replay_directory(&dir).unwrap(), 2);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn record_log_memfs_operations_replay_against_the_record_contract() {
+    let Some(tlc) = Tlc::for_test() else { return };
+    let fs = MemFs::new();
+    let path = Path::new("log");
+    let log = RecordLog::open(&fs, path).unwrap();
+    let trace = log.trace();
+    log.append(b"A").unwrap();
+    log.append(b"B").unwrap();
+    assert_eq!(log.records().unwrap(), vec![b"A".to_vec(), b"B".to_vec()]);
+    log.clear().unwrap();
+    log.append(b"after clear").unwrap();
+    let fs = fs.simulate_restart();
+    trace.crash();
+    let log = RecordLog::open_with_trace(&fs, path, trace.clone()).unwrap();
+    assert_eq!(log.records().unwrap(), vec![b"after clear".to_vec()]);
+    let dir = artifact_dir().unwrap();
+    let file = dir.join("record.ndjson");
+    trace.write_to(&file).unwrap();
+    let result = tlc.validate_record_log(&file).unwrap();
+    assert_eq!(result.verdict, Verdict::Accepted, "{}", result.output);
+    assert_eq!(tlc.replay_directory(&dir).unwrap(), 1);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn record_log_trace_rejects_a_wrong_frame() {
+    use acadia::model_trace::RecordLogAction;
+    use std::io::Write;
+
+    let Some(tlc) = Tlc::for_test() else { return };
+    let fs = MemFs::new();
+    let log = RecordLog::open(&fs, "log").unwrap();
+    log.append(b"A").unwrap();
+    let mut events = log.trace().events();
+    let RecordLogAction::Append { frame, .. } = &mut events[2].action else {
+        panic!("third event is the append");
+    };
+    frame.replace_range(0..2, "00");
+    let dir = artifact_dir().unwrap();
+    let file = dir.join("bad-frame.ndjson");
+    let mut output = std::fs::File::create(&file).unwrap();
+    for event in events {
+        serde_json::to_writer(&mut output, &event).unwrap();
+        output.write_all(b"\n").unwrap();
+    }
+    let result = tlc.validate_record_log(&file).unwrap();
+    assert_eq!(result.verdict, Verdict::Rejected, "{}", result.output);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn record_log_trace_replays_failed_sync_and_torn_append_repair() {
+    let Some(tlc) = Tlc::for_test() else { return };
+    let mem = MemFs::new();
+    let path = Path::new("log");
+    let policy = FaultPolicy::new()
+        .inject(FaultOp::Fsync, path, Fault::io_error(), When::OnCall(2))
+        .inject(
+            FaultOp::Append,
+            path,
+            Fault::short_write(4),
+            When::OnCall(3),
+        );
+    let fs = FaultyFs::new(mem.another_process(), policy);
+    let log = RecordLog::open(&fs, path).unwrap();
+    let trace = log.trace();
+    assert!(log.append(b"A").is_err());
+    assert!(log.append(b"B").is_err());
+    assert_eq!(log.records().unwrap(), vec![b"A".to_vec()]);
+    log.append(b"C").unwrap();
+    let mem = mem.simulate_restart();
+    trace.crash();
+    let log = RecordLog::open_with_trace(&mem, path, trace.clone()).unwrap();
+    assert_eq!(log.records().unwrap(), vec![b"A".to_vec(), b"C".to_vec()]);
+    let dir = artifact_dir().unwrap();
+    let file = dir.join("faults.ndjson");
+    trace.write_to(&file).unwrap();
+    let result = tlc.validate_record_log(&file).unwrap();
+    assert_eq!(result.verdict, Verdict::Accepted, "{}", result.output);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

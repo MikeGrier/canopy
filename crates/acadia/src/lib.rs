@@ -53,6 +53,8 @@
 //! mock ([`MemFs`]) build on top of it; fault injection ([`FaultyFs`]) layers over any
 //! backend, and the conformance suite exercises both backends and the fault decorator
 //! against this contract.
+//! [`RecordLog`] layers checksummed UTF-8 records over this seam. It owns framing, torn-tail
+//! recovery and durability; consumers supply payloads rather than implementing a log format.
 //!
 //! # Coordination
 //!
@@ -72,6 +74,7 @@ pub mod model_trace;
 mod names;
 pub mod os;
 pub mod read_root;
+pub mod record_log;
 pub mod signal;
 
 #[cfg(test)]
@@ -82,6 +85,7 @@ pub use fault::{
 };
 pub use mem::MemFs;
 pub use os::OsFs;
+pub use record_log::{RecordLog, RecordLogError};
 #[cfg(canopy_loom)]
 pub use signal::LoomSignal;
 pub use signal::{CondvarSignal, PlatformSignal, Signal, Watch};

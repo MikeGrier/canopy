@@ -28,56 +28,14 @@ each remedy is part of its item.
 
 - [x] **DC-1** -- Wrote the abstract Vfs durability contract with witnesses and negative controls. -> [completed 2026-12-22](COMPLETED-CHECKLIST.md#dc-1)
 
-- [ ] **DC-2** -- Write the refinement mapping from [MemFsDurability.tla](spec/MemFsDurability.tla)
-  to `DC-1`'s contract, per
-  [DESIGN-NOTES.md](DESIGN-NOTES.md#memfsdurability-refines-the-durability-contract), and check it
-  as a property both in the exhaustive configurations (the original and the extended relation) and
-  in every `MemFsDurabilityTrace` configuration, with a negative control showing a broken mapping or
-  a contract-violating action is caught. The mapping drops inode numbers; `MemFs`'s single-step
-  publication maps to the contract's one publication action. Keep the conjunction and also name
-  its clauses as separate TLC invariants, so failures identify the mapping part that broke. The
-  exhaustive quotient also identifies symmetric sibling paths only where the topology and available
-  moves admit that swap. At empty subtrees it maps pending removal to no pending action and stale
-  synced data to no data; it clears same-file history unless pending history is rename or
-  publication. It drops replacement marks when no durable directory can consult them. Trace replay
-  retains recorded IDs. The paired transition
-  check in [MemFsDurabilityQuotient.tla](spec/MemFsDurabilityQuotient.tla) checks these facts across paired transitions.
-  File renames leave directory replacement bookkeeping unchanged, matching `MemFs`; a negative
-  control proves the action property rejects a file rename that marks either path replaced.
+- [x] **DC-2** -- MemFsDurability refines the durability contract, including the fresh extended closure. -> [completed 2026-12-23](COMPLETED-CHECKLIST.md#dc-2)
 
-  **Remaining gate:** Run a fresh, unbounded closure of [MemFsDurability-Extended.cfg](spec/MemFsDurability-Extended.cfg)
-  on the latest model. Use [run-tlc-resumable.ps1](../../tools/run-tlc-resumable.ps1) so the faster
-  host can checkpoint and resume it: `pwsh tools/run-tlc-resumable.ps1 -Spec crates/acadia/spec/MemFsDurability.tla -Config crates/acadia/spec/MemFsDurability-Extended.cfg -CheckpointMinutes 30`.
-  Choose workers and heap for that host; keep workers and fingerprint settings fixed when adding
-  `-Resume`. Do not resume the earlier checkpoint: it predates the current quotient and file-move
-  alignment changes. The bounded depth-8 probe is not a closure and cannot close this item.
+- [x] **DC-3** -- Wrote and exhaustively checked the record log contract and its controls. -> [completed 2026-12-23](COMPLETED-CHECKLIST.md#dc-3)
 
-  **Handoff:** Transfer the working tree before switching hosts; do not assume origin contains these
-  uncommitted changes. The [original bounded config](spec/MemFsDurability.cfg), [item](spec/MemFsDurability-Item.cfg)
-  and [finite](spec/MemFsDurability-Finite.cfg) closures, paired [two-path](spec/MemFsDurabilityQuotient.cfg)
-  and [three-path](spec/MemFsDurabilityQuotient-Three.cfg) checks, all [trace configurations](spec/MemFsDurabilityTrace.tla),
-  and the [publication](spec/MemFsDurability-ContractControl.cfg) and [file-move](spec/MemFsDurability-FileMoveControl.cfg)
-  controls are already exercised; rerun them if their inputs change. After the extended closure passes,
-  check off and archive DC-2. The pinned toolchain is in [tla.instructions.md](../../.github/instructions/tla.instructions.md).
+- [x] **RL-1** -- Implemented and traced acadia's checksummed record log. -> [completed 2026-12-23](COMPLETED-CHECKLIST.md#rl-1)
 
-- [ ] **DC-3** -- Write the record log's contract as `spec/RecordLog.tla`, per
-  [DESIGN-NOTES.md](DESIGN-NOTES.md#the-record-log-is-a-layer-over-the-vfs-contract): it
-  `INSTANCE`s `DC-1`'s contract and describes `open`, `append`, `records` and `clear` as the `Vfs`
-  actions they perform. State its theorem (after a crash the log reads as its synced records, then
-  a prefix of the later ones, with at most a final torn record recognised as torn) and check it
-  exhaustively at small scope, with negative controls (an append without its sync, a checksum that
-  accepts a torn line). The record count is bounded by a maximum length, the only size parameter.
-
-- [ ] **RL-1** -- Implement acadia's record log as
-  [DESIGN-NOTES.md](DESIGN-NOTES.md#acadia-owns-a-text-record-log) specifies: `open`, `append`,
-  `records` and `clear` over `Vfs`, lines `<checksum> <payload>\n` in UTF-8, payloads refused if
-  not UTF-8 or containing a newline, a torn final line cut durably on open, a failing non-final line
-  reported as corruption, and a pre-checksum log recognised as such. The checksum is CRC-32C,
-  eight lowercase hex digits. Record its operations as trace events and validate them on `MemFs`
-  against `DC-3`'s contract; `OV-1` covers `OsFs`.
-
-  > **CROSS-COMPONENT HANDOFF:** next work is in component `crates/canopy` -> `Gated` -> `G-5`
-  > (adopt acadia's record log for canopy's three logs). See [CHECKLIST.md](../canopy/CHECKLIST.md).
+> **CROSS-COMPONENT HANDOFF:** next work is in component `crates/canopy` -> `Gated` -> `G-5`
+> (adopt acadia's record log for canopy's three logs). See [CHECKLIST.md](../canopy/CHECKLIST.md).
 
 ## M3M -- MemFs produces every permitted crash outcome
 

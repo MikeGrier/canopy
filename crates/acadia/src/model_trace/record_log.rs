@@ -1,0 +1,274 @@
+// Copyright (c) Michael Grier.
+
+use std::collections::BTreeMap;
+use std::io::{self, Write};
+use std::path::Path;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use super::{NEXT_SOURCE, durability};
+use crate::record_log::format::{Parsed, Status, checksum};
+
+/// A complete payload and its checksum, as observed by a record log.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RecordLogRecord {
+    pub payload: String,
+    pub checksum: String,
+    #[serde(rename = "payloadHex")]
+    pub payload_hex: String,
+    pub index: u32,
+}
+
+impl RecordLogRecord {
+    fn new(bytes: &[u8]) -> Self {
+        Self {
+            payload: std::str::from_utf8(bytes)
+                .expect("a parsed record is valid UTF-8")
+                .to_owned(),
+            checksum: String::from_utf8(checksum(bytes).to_vec()).expect("ASCII checksum"),
+            payload_hex: durability::contents(bytes),
+            index: 0,
+        }
+    }
+}
+
+/// An operation of the record log, including the boundaries of its Vfs mutations.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "event", rename_all = "PascalCase")]
+pub enum RecordLogAction {
+    Open {
+        created: bool,
+        status: String,
+        records: Vec<RecordLogRecord>,
+        cut: u64,
+    },
+    Cut {
+        records: Vec<RecordLogRecord>,
+        cut: u64,
+    },
+    SyncCreate {
+        ok: bool,
+    },
+    SyncCut {
+        ok: bool,
+    },
+    Append {
+        payload: String,
+        #[serde(rename = "payloadHex")]
+        payload_hex: String,
+        checksum: String,
+        frame: String,
+        ok: bool,
+        index: u32,
+    },
+    SyncAppend {
+        ok: bool,
+    },
+    Records {
+        status: String,
+        records: Vec<RecordLogRecord>,
+    },
+    Clear {
+        ok: bool,
+    },
+    SyncClear {
+        ok: bool,
+    },
+    Crash,
+    Error {
+        operation: String,
+    },
+}
+
+/// One record-log event in operation order.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RecordLogEvent {
+    pub model: String,
+    pub source: String,
+    pub seq: u64,
+    #[serde(flatten)]
+    pub action: RecordLogAction,
+}
+
+#[derive(Debug)]
+struct Records {
+    source: String,
+    events: Vec<RecordLogEvent>,
+    payloads: BTreeMap<String, u32>,
+}
+
+/// An opt-in recorder for a record log and its recovery across restarts.
+#[derive(Clone, Debug)]
+pub struct RecordLogTrace(Arc<Mutex<Records>>);
+
+impl RecordLogTrace {
+    pub(crate) fn new() -> Self {
+        let id = NEXT_SOURCE.fetch_add(1, Ordering::AcqRel);
+        Self(Arc::new(Mutex::new(Records {
+            source: format!("record-log-{}-{id}", std::process::id()),
+            events: Vec::new(),
+            payloads: BTreeMap::new(),
+        })))
+    }
+
+    /// The recorder's name, shared by every event.
+    #[must_use]
+    pub fn source(&self) -> String {
+        self.state().source.clone()
+    }
+
+    /// The recorded events in operation order.
+    #[must_use]
+    pub fn events(&self) -> Vec<RecordLogEvent> {
+        self.state().events.clone()
+    }
+
+    /// Writes the snapshot as one JSON object per line.
+    pub fn write(&self, mut writer: impl Write) -> io::Result<()> {
+        for event in self.events() {
+            serde_json::to_writer(&mut writer, &event)?;
+            writer.write_all(b"\n")?;
+        }
+        Ok(())
+    }
+
+    /// Creates or replaces a file containing the snapshot.
+    pub fn write_to(&self, path: &Path) -> io::Result<()> {
+        let mut file = std::fs::File::create(path)?;
+        self.write(&mut file)?;
+        file.flush()
+    }
+
+    /// Records an external crash between log operations. The next open can share this recorder.
+    pub fn crash(&self) {
+        self.record(RecordLogAction::Crash);
+    }
+
+    pub(crate) fn open(&self, created: bool, parsed: &Parsed, _path: &Path) {
+        self.record(RecordLogAction::Open {
+            created,
+            status: status(parsed.status).into(),
+            records: records(&parsed.records),
+            cut: abstract_cut(&parsed.records),
+        });
+    }
+
+    pub(crate) fn cut(&self, parsed: &Parsed) {
+        self.record(RecordLogAction::Cut {
+            records: records(&parsed.records),
+            cut: abstract_cut(&parsed.records),
+        });
+    }
+
+    pub(crate) fn records(&self, parsed: &Parsed) {
+        self.record(RecordLogAction::Records {
+            status: status(parsed.status).into(),
+            records: records(&parsed.records),
+        });
+    }
+
+    pub(crate) fn append(&self, payload: &[u8], frame: &[u8], ok: bool) {
+        let record = RecordLogRecord::new(payload);
+        self.record(RecordLogAction::Append {
+            payload: record.payload,
+            payload_hex: record.payload_hex,
+            checksum: record.checksum,
+            frame: durability::contents(frame),
+            ok,
+            index: 0,
+        });
+    }
+
+    pub(crate) fn outcome(&self, event: &str, ok: bool) {
+        let action = match event {
+            "SyncCreate" => RecordLogAction::SyncCreate { ok },
+            "SyncCut" => RecordLogAction::SyncCut { ok },
+            "SyncAppend" => RecordLogAction::SyncAppend { ok },
+            "Clear" => RecordLogAction::Clear { ok },
+            "SyncClear" => RecordLogAction::SyncClear { ok },
+            _ => unreachable!("unknown record log outcome"),
+        };
+        self.record(action);
+    }
+
+    pub(crate) fn error(&self, operation: &str) {
+        self.record(RecordLogAction::Error {
+            operation: operation.into(),
+        });
+    }
+
+    fn record(&self, mut action: RecordLogAction) {
+        let mut records = self.state();
+        match &mut action {
+            RecordLogAction::Open {
+                records: observed, ..
+            }
+            | RecordLogAction::Cut {
+                records: observed, ..
+            }
+            | RecordLogAction::Records {
+                records: observed, ..
+            } => {
+                for record in observed {
+                    record.index = index(&mut records.payloads, &record.payload);
+                }
+            }
+            RecordLogAction::Append {
+                payload, index: id, ..
+            } => {
+                *id = index(&mut records.payloads, payload);
+            }
+            _ => {}
+        }
+        let seq = u64::try_from(records.events.len())
+            .ok()
+            .and_then(|n| n.checked_add(1))
+            .expect("record log trace sequence exhausted");
+        let source = records.source.clone();
+        records.events.push(RecordLogEvent {
+            model: "RecordLog".into(),
+            source,
+            seq,
+            action,
+        });
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, Records> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+fn records(records: &[Vec<u8>]) -> Vec<RecordLogRecord> {
+    records
+        .iter()
+        .map(|record| RecordLogRecord::new(record))
+        .collect()
+}
+
+fn index(payloads: &mut BTreeMap<String, u32>, payload: &str) -> u32 {
+    if let Some(index) = payloads.get(payload) {
+        return *index;
+    }
+    let index = u32::try_from(payloads.len())
+        .ok()
+        .and_then(|n| n.checked_add(1))
+        .expect("record log trace payload identities exhausted");
+    payloads.insert(payload.to_owned(), index);
+    index
+}
+
+fn status(status: Status) -> &'static str {
+    match status {
+        Status::Ok => "ok",
+        Status::Torn => "torn",
+        Status::Legacy => "legacy",
+        Status::Corrupt => "corrupt",
+    }
+}
+
+fn abstract_cut(records: &[Vec<u8>]) -> u64 {
+    u64::try_from(records.len())
+        .ok()
+        .and_then(|n| n.checked_mul(11))
+        .expect("record log trace cut exhausted")
+}

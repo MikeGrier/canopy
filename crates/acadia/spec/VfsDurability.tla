@@ -180,9 +180,10 @@ AppendFile(p, suffix) ==
 Truncate(p, len) ==
     /\ CanName(p) /\ live[p].kind = "file" /\ len \in 0..MaxLen
     /\ LET old == live[p].value
+           \* A cut inside the known prefix removes an indeterminate tail.
            result == IF len = 0 THEN Known(<<>>)
-                     ELSE IF live[p].tail THEN TornData(old, MaxLen)
                      ELSE IF len <= Len(old) THEN Known(SubSeq(old, 1, len))
+                     ELSE IF live[p].tail THEN TornData(old, MaxLen)
                      ELSE Known(old \o Zeros(len - Len(old)))
        IN /\ result.tail \/ result.value \in Values
           /\ live' = [live EXCEPT ![p] = File(result)]
@@ -431,6 +432,14 @@ AppendKeepsSyncedPrefix ==
            /\ (live'[p].tail => live'[p].limit <=
                IF live[p].tail THEN live[p].limit
                ELSE Len(live[p].value) - Len(synced[p].value))
+    ]_vars
+
+\* Audience: client. Truncating to a known prefix removes an indeterminate append tail.
+\* Shows through: a cut at or before the known bytes leaves exactly those bytes, not an unknown tail.
+TruncateKnownPrefix ==
+    [][\A p \in Paths, len \in 0..MaxLen :
+        (Truncate(p, len) /\ live[p].tail /\ len <= Len(live[p].value)) =>
+            live'[p] = File(Known(IF len = 0 THEN <<>> ELSE SubSeq(live[p].value, 1, len)))
     ]_vars
 
 \* Audience: client. A publication's bytes are durable when it returns, even if its name is lost.
