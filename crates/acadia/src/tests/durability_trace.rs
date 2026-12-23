@@ -112,7 +112,7 @@ fn a_crash_logs_changed_paths_and_bytes_not_an_entire_snapshot() {
 }
 
 #[test]
-fn formerly_gapped_operations_are_modeled_and_copy_does_not_emit_nested_writes() {
+fn formerly_gapped_mutations_are_modeled_without_nested_writes_or_reads() {
     let fs = MemFs::new();
     let trace = fs.trace_durability().unwrap();
     let source = Path::new("source");
@@ -126,14 +126,170 @@ fn formerly_gapped_operations_are_modeled_and_copy_does_not_emit_nested_writes()
     fs.exists(source).unwrap();
     fs.truncate(source, 2).unwrap();
     assert!(trace.gaps().is_empty());
-    assert_eq!(trace.events().len(), 7);
+    assert_eq!(trace.events().len(), 5);
     assert!(matches!(
         trace.events()[2].action,
         DurabilityAction::CopyFile { .. }
     ));
+    assert!(matches!(
+        trace.events()[4].action,
+        DurabilityAction::Truncate { .. }
+    ));
     if let Some(verdict) = validate(&trace) {
         assert_eq!(verdict, Verdict::Accepted);
     }
+}
+
+#[test]
+fn metadata_and_exists_do_not_record_events_or_register_read_only_paths() {
+    let fs = MemFs::new();
+    let trace = fs.trace_durability().unwrap();
+    fs.create_dir(Path::new("/dir")).unwrap();
+    fs.write(Path::new("/dir/file"), b"data").unwrap();
+    let mutations = trace.events();
+    for _ in 0..4 {
+        assert!(fs.metadata(Path::new("/dir")).unwrap().is_dir());
+        assert_eq!(fs.metadata(Path::new("/dir/file")).unwrap().len, 4);
+        assert!(fs.exists(Path::new("/dir/file")).unwrap());
+        assert!(!fs.exists(Path::new("/dir/missing")).unwrap());
+        assert!(!fs.exists(Path::new("/unknown")).unwrap());
+        assert_eq!(
+            fs.metadata(Path::new("/dir/missing")).unwrap_err().kind(),
+            VfsErrorKind::NotFound
+        );
+    }
+    assert_eq!(trace.events(), mutations);
+    assert!(trace.gaps().is_empty());
+    let mut output = Vec::new();
+    trace.write(&mut output).unwrap();
+    let header = std::str::from_utf8(&output)
+        .unwrap()
+        .lines()
+        .next()
+        .unwrap();
+    let header: serde_json::Value = serde_json::from_str(header).unwrap();
+    assert_eq!(header["paths"], serde_json::json!([1, 2]));
+    assert_modeled(&trace);
+}
+
+#[test]
+fn copy_records_the_destination_transition_once_for_new_and_existing_names() {
+    let fs = MemFs::new();
+    let trace = fs.trace_durability().unwrap();
+    let source = Path::new("/source");
+    let target = Path::new("/target");
+    fs.write(source, b"abc").unwrap();
+    fs.copy_file(source, target).unwrap();
+    fs.write(source, b"xyz").unwrap();
+    fs.copy_file(source, target).unwrap();
+    assert!(fs.copy_file(source, source).is_err());
+    assert!(fs.copy_file(Path::new("/absent"), target).is_err());
+    let events = trace.events();
+    assert_eq!(events.len(), 4);
+    for (index, value) in [(1, "616263"), (3, "78797a")] {
+        let event = &events[index];
+        assert!(
+            matches!(&event.action, DurabilityAction::CopyFile { value: recorded, .. } if recorded == value)
+        );
+        assert_eq!(event.live.len(), 1);
+        assert_eq!(event.live[0].kind, "file");
+        assert_eq!(event.live_data.len(), 1);
+        assert_eq!(event.live_data[0].inode, event.live[0].inode);
+        assert_eq!(event.live_data[0].value, value);
+    }
+    assert_eq!(events[1].live[0], events[3].live[0]);
+    assert_modeled(&trace);
+}
+
+#[test]
+fn copy_orders_its_event_before_a_waiting_destination_write() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Mutex, mpsc};
+
+    let fs = MemFs::new();
+    let trace = fs.trace_durability().unwrap();
+    let other = fs.another_process();
+    let source = Path::new("/source");
+    let target = Path::new("/target");
+    fs.write(source, b"source").unwrap();
+    fs.write(target, b"old").unwrap();
+    let (checked, checking) = mpsc::channel();
+    let (release, paused) = mpsc::channel::<()>();
+    let paused = Mutex::new(paused);
+    let armed = AtomicBool::new(true);
+    fs.after_lock_check(move || {
+        if armed.swap(false, Ordering::AcqRel) {
+            checked.send(()).unwrap();
+            paused.lock().unwrap().recv().unwrap();
+        }
+    });
+    std::thread::scope(|scope| {
+        let copy = scope.spawn(|| fs.copy_file(source, target));
+        checking.recv().unwrap();
+        let (attempted, attempting) = mpsc::channel();
+        let write = scope.spawn(move || {
+            attempted.send(()).unwrap();
+            other.write(target, b"writer")
+        });
+        attempting.recv().unwrap();
+        release.send(()).unwrap();
+        copy.join().unwrap().unwrap();
+        write.join().unwrap().unwrap();
+    });
+    let events = trace.events();
+    assert_eq!(events.len(), 4);
+    assert!(matches!(
+        events[2].action,
+        DurabilityAction::CopyFile { .. }
+    ));
+    assert!(
+        matches!(&events[3].action, DurabilityAction::WriteFile { value, .. } if value == "777269746572")
+    );
+    assert_eq!(events[2].live[0], events[3].live[0]);
+    assert_modeled(&trace);
+}
+
+#[test]
+fn recorded_inode_identities_are_kept_when_a_new_file_takes_a_freed_path() {
+    let fs = MemFs::new();
+    let trace = fs.trace_durability().unwrap();
+    let first = Path::new("/first");
+    let second = Path::new("/second");
+    fs.write(first, b"old").unwrap();
+    fs.remove_file(first).unwrap();
+    fs.write(second, b"new").unwrap();
+    fs.fsync(second).unwrap();
+    let events = trace.events();
+    assert_ne!(events[0].live[0].inode, events[2].live[0].inode);
+    assert_eq!(events[2].live[0].inode, events[3].durable_data[0].inode);
+    assert_modeled(&trace);
+}
+
+#[test]
+fn syncing_a_root_file_over_a_durable_directory_records_its_removed_descendants() {
+    let fs = MemFs::new();
+    let trace = fs.trace_durability().unwrap();
+    let root = Path::new("/root");
+    let child = Path::new("/root/child");
+    fs.create_dir(root).unwrap();
+    fs.create_dir(child).unwrap();
+    fs.fsync(root).unwrap();
+    fs.remove_dir_all(root).unwrap();
+    fs.write(root, b"file").unwrap();
+    fs.fsync(root).unwrap();
+    let events = trace.events();
+    let sync = events.last().unwrap();
+    assert!(matches!(sync.action, DurabilityAction::SyncFile { .. }));
+    assert_eq!(sync.durable.len(), 2);
+    assert_eq!(sync.durable[0].kind, "file");
+    assert_eq!(sync.durable[1].kind, "absent");
+    let fs = fs.simulate_restart();
+    assert_eq!(fs.read(root).unwrap(), b"file");
+    assert_eq!(
+        fs.metadata(child).unwrap_err().kind(),
+        VfsErrorKind::NotADirectory
+    );
+    assert_modeled(&trace);
 }
 
 #[test]

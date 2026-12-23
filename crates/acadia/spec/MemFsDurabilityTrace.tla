@@ -3,7 +3,7 @@
 (***************************************************************************)
 (* The first NDJSON record is metadata; the remaining records name actions. *)
 (* Paths and moves are converted from JSON sequences to model sets. The    *)
-(* action count bounds both model steps and inode allocation.              *)
+(* action count bounds unobserved inode allocation; observed IDs are kept. *)
 (***************************************************************************)
 EXTENDS MemFsDurability, Json, TLC, Sequences
 
@@ -21,9 +21,19 @@ TraceParents == [p \in TracePaths |->
 TraceMove(move) == [from |-> move.from, to |-> move.to,
     pairs |-> {[old |-> pair.old, new |-> pair.new] : pair \in ToSet(move.pairs)}]
 TraceMoves == {TraceMove(move) : move \in ToSet(Header.moves)}
-TraceMaxSteps == Len(Trace)
+TraceFieldInodes(field) == UNION {
+    IF field \in DOMAIN event THEN {entry.inode : entry \in ToSet(event[field])} ELSE {}
+    : event \in ToSet(Trace)}
+TraceInodes == {1, Len(Trace)} \cup
+    UNION {TraceFieldInodes(field) : field \in {"live", "durable", "liveData", "durableData"}}
+TraceMaxInodes == CHOOSE n \in TraceInodes : \A m \in TraceInodes : m <= n
+TraceFieldValues(field) == UNION {
+    IF field \in DOMAIN event THEN {entry.value : entry \in ToSet(event[field])} ELSE {}
+    : event \in ToSet(Trace)}
 TraceValues ==
     LET logged == {Trace[i].value : i \in {j \in 1..Len(Trace) : "value" \in DOMAIN Trace[j]}}
+                  \cup {Trace[i].suffix : i \in {j \in 1..Len(Trace) : "suffix" \in DOMAIN Trace[j]}}
+                  \cup TraceFieldValues("liveData") \cup TraceFieldValues("durableData")
     IN IF logged = {} THEN {""} ELSE logged
 
 ASSUME Header.event = "Metadata"
@@ -36,6 +46,23 @@ VARIABLE l
 Event == IF l \in 1..Len(Trace) THEN Trace[l] ELSE [event |-> "end"]
 EventPairs == {[old |-> pair.old, new |-> pair.new] : pair \in ToSet(Event.pairs)}
 IsEvent(name) == l \in 1..Len(Trace) /\ Event.event = name /\ l' = l + 1
+
+TraceCreatedInode(p) ==
+    IF "live" \in DOMAIN Event
+    THEN LET ids == {entry.inode : entry \in {e \in ToSet(Event.live) :
+                        e.path = p /\ e.kind = "file"}}
+         IN IF ids # {} THEN CHOOSE id \in ids : TRUE
+            ELSE IF FreeInodes # {} THEN Fresh ELSE 0
+    ELSE IF FreeInodes # {} THEN Fresh ELSE 0
+
+TraceCreate(p, value) == CreateFileAt(p, value, TraceCreatedInode(p))
+TraceAppend(p, suffix, value) ==
+    IF live[p] = Absent THEN AppendFileAt(p, suffix, value, TraceCreatedInode(p))
+    ELSE AppendFile(p, suffix, value)
+TraceCopy(from, to, value) ==
+    IF live[to] = Absent THEN CopyFileAt(from, to, value, TraceCreatedInode(to))
+    ELSE CopyFile(from, to, value)
+TracePublish(p, value) == PublishNewAt(p, value, TraceCreatedInode(p))
 
 NodesMatch(state, entries) ==
     \A entry \in ToSet(entries) :
@@ -52,31 +79,33 @@ Observed ==
 TraceInit == Init /\ l = 1
 
 TraceNext ==
-    /\ \/ IsEvent("CreateDir") /\ CreateDir(Event.path)
-       \/ IsEvent("CreateFile") /\ CreateFile(Event.path, Event.value)
-       \/ IsEvent("WriteFile") /\ WriteFile(Event.path, Event.value)
-       \/ IsEvent("Append") /\ AppendFile(Event.path, Event.suffix, Event.value)
-       \/ IsEvent("Truncate") /\ TruncateFile(Event.path, Event.len, Event.value)
-       \/ IsEvent("CopyFile") /\ CopyFile(Event.from, Event.to, Event.value)
-       \/ IsEvent("PublishNew") /\ PublishNew(Event.path, Event.value)
-       \/ IsEvent("Metadata") /\ Metadata(Event.path, Event.kind)
-       \/ IsEvent("RemoveFile") /\ RemoveFile(Event.path)
-       \/ IsEvent("RemoveEmptyDir") /\ RemoveEmptyDir(Event.path)
-       \/ IsEvent("RemoveTree") /\ RemoveTree(Event.path)
-       \/ IsEvent("SyncFile") /\ IF Parent(Event.path) = 0
-                                  THEN SyncRootFile(Event.path) ELSE SyncFile(Event.path)
-       \/ IsEvent("SyncDir") /\ SyncDir(Event.path)
+    /\ \/ IsEvent("CreateDir") /\ CreateDir(Event.path) /\ Vfs!CreateDir(Event.path)
+       \/ IsEvent("CreateFile") /\ TraceCreate(Event.path, Event.value) /\ Vfs!Write(Event.path, Bytes(Event.value))
+       \/ IsEvent("WriteFile") /\ WriteFile(Event.path, Event.value) /\ Vfs!Write(Event.path, Bytes(Event.value))
+       \/ IsEvent("Append") /\ TraceAppend(Event.path, Event.suffix, Event.value) /\ Vfs!AppendFile(Event.path, Bytes(Event.suffix))
+       \/ IsEvent("Truncate") /\ TruncateFile(Event.path, Event.len, Event.value) /\ Vfs!Truncate(Event.path, Event.len)
+       \/ IsEvent("CopyFile") /\ TraceCopy(Event.from, Event.to, Event.value) /\ Vfs!Copy(Event.from, Event.to)
+       \/ IsEvent("PublishNew") /\ TracePublish(Event.path, Event.value) /\ Vfs!PublishNew(Event.path, Bytes(Event.value))
+       \/ IsEvent("Metadata") /\ Metadata(Event.path, Event.kind) /\ UNCHANGED contract
+       \/ IsEvent("RemoveFile") /\ RemoveFile(Event.path) /\ Vfs!RemoveFile(Event.path)
+       \/ IsEvent("RemoveEmptyDir") /\ RemoveEmptyDir(Event.path) /\ Vfs!RemoveDir(Event.path)
+       \/ IsEvent("RemoveTree") /\ RemoveTree(Event.path) /\ Vfs!RemoveTree(Event.path)
+       \/ IsEvent("SyncFile") /\ (IF Parent(Event.path) = 0
+                                  THEN SyncRootFile(Event.path) ELSE SyncFile(Event.path)) /\ Vfs!SyncFile(Event.path)
+       \/ IsEvent("SyncDir") /\ SyncDir(Event.path) /\ Vfs!SyncDir(Event.path)
        \/ IsEvent("Move") /\ \E move \in AvailableMoves :
             /\ move.from = Event.from /\ move.to = Event.to
             /\ "pairs" \in DOMAIN Event => move.pairs = EventPairs
-            /\ Move(move)
-       \/ IsEvent("Crash") /\ Crash
+            /\ Move(move) /\ Vfs!Move(move)
+       \/ IsEvent("Crash") /\ Crash /\ Vfs!Crash /\ ContractMatches' /\ CrashDataMatches
     /\ Observed
 
 TraceSpec == TraceInit /\ [][TraceNext]_<<vars, l>>
 
-\* Audience: internal. Every recorded action consumes exactly one model step and the trace bounds it.
-TraceBound == MaxSteps = Len(Trace) /\ steps = l - 1
+\* Audience: internal. Every recorded action consumes exactly one trace event and the trace bounds it.
+TraceBound ==
+    /\ l \in 1..Len(Trace) + 1
+    /\ ("seq" \in DOMAIN Event) => Event.seq = l
 
 \* The DFS goal; its violation means a behaviour consumed every event.
 Witness_TraceComplete == l <= Len(Trace)

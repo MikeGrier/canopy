@@ -1,26 +1,10 @@
 // Copyright (c) Michael Grier.
 
-use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 
-use super::{Node, Path};
+use super::Node;
 use crate::model_trace::{DataValue, DurabilityAction, DurabilityTrace, MovePair, NodeValue};
-
-thread_local! {
-    static SUPPRESSED: Cell<bool> = const { Cell::new(false) };
-}
-
-pub(super) fn suppress<T>(body: impl FnOnce() -> T) -> T {
-    struct Reset(bool);
-    impl Drop for Reset {
-        fn drop(&mut self) {
-            SUPPRESSED.set(self.0);
-        }
-    }
-    let _reset = Reset(SUPPRESSED.replace(true));
-    body()
-}
 
 pub(super) fn record(
     trace: &Option<DurabilityTrace>,
@@ -30,9 +14,7 @@ pub(super) fn record(
     live_data: Vec<DataValue>,
     durable_data: Vec<DataValue>,
 ) {
-    if let Some(trace) = trace
-        && !SUPPRESSED.get()
-    {
+    if let Some(trace) = trace {
         trace.record(action, live, durable, live_data, durable_data);
     }
 }
@@ -226,22 +208,16 @@ pub(super) fn data(id: u64, bytes: &[u8]) -> DataValue {
     }
 }
 
-pub(super) fn copy(fs: &super::MemFs, from: &Path, to: &Path) -> crate::VfsResult<u64> {
-    let copied = suppress(|| crate::copy_in_chunks(fs, from, to))?;
-    let from_parts = path_parts(from);
-    let to_parts = path_parts(to);
-    let guard = fs.tree();
-    if let (Some(trace), Some(from_parts), Some(to_parts)) =
-        (&guard.durability, from_parts, to_parts)
-        && let Ok(Node::File(id)) = super::node_at(&guard.live, &to_parts, "copy_file", to)
-    {
-        let from = trace.path(&from_parts);
-        let to = trace.path(&to_parts);
-        let bytes = guard
-            .live_data
-            .get(id)
-            .map(Vec::as_slice)
-            .unwrap_or_default();
+pub(super) fn copy(
+    trace: &Option<DurabilityTrace>,
+    from: &[OsString],
+    to: &[OsString],
+    id: u64,
+    bytes: &[u8],
+) {
+    if let Some(trace) = trace {
+        let from = trace.path(from);
+        let to = trace.path(to);
         record(
             &Some(trace.clone()),
             DurabilityAction::CopyFile {
@@ -249,13 +225,12 @@ pub(super) fn copy(fs: &super::MemFs, from: &Path, to: &Path) -> crate::VfsResul
                 to,
                 value: crate::model_trace::durability::contents(bytes),
             },
-            vec![node(to, Some(&Node::File(*id)))],
+            vec![node(to, Some(&Node::File(id)))],
             Vec::new(),
-            vec![data(*id, bytes)],
+            vec![data(id, bytes)],
             Vec::new(),
         );
     }
-    Ok(copied)
 }
 
 pub(super) fn move_pairs(
@@ -374,34 +349,4 @@ pub(super) fn crash_after(
         live_data,
         Vec::new(),
     );
-}
-
-pub(super) fn metadata(
-    trace: &Option<DurabilityTrace>,
-    parts: &[OsString],
-    node: &crate::VfsResult<&Node>,
-) {
-    let kind = match node {
-        Ok(Node::File(_)) => "file",
-        Ok(Node::Dir(_)) => "dir",
-        Err(error) if error.kind() == crate::VfsErrorKind::NotFound => "absent",
-        Err(_) => return,
-    };
-    if let Some(path) = path(trace, parts) {
-        record(
-            trace,
-            DurabilityAction::Metadata {
-                path,
-                kind: kind.into(),
-            },
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-        );
-    }
-}
-
-pub(super) fn path_parts(path: &Path) -> Option<Vec<OsString>> {
-    super::split_path(path, "trace").ok()
 }

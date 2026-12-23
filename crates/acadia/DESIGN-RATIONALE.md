@@ -981,6 +981,9 @@ model subset, and control are in
 
 ## <a id="memfsdurability-trace-topology-choice"></a>MemFsDurability trace topology choice
 
+> **SUPERSEDED in part, 2026-12-22, by "Finite domains instead of model counters" below.** The
+> trace's event count alone no longer bounds the inode domain.
+
 The canonical decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#memfsdurability-trace-topology).
 The exhaustive model's fixed parent table and moves are useful defaults, but their identities and
 three-level subtree bound cannot describe arbitrary recorded paths. Keeping them as configured
@@ -999,7 +1002,20 @@ file sync is a separate gap: MemFs names a directly rooted file when it syncs it
 current model's file sync only advances bytes. The engineer chose to grow the model for these gaps;
 that work follows in [CHECKLIST.md](CHECKLIST.md).
 
+## <a id="finite-domains-instead-of-model-counters"></a>Finite domains instead of model counters
+
+An action count in the state makes equivalent trees reached at different depths distinct, and a
+monotone allocator makes different creation histories distinct. Removing both permits state
+merging. The exhaustive model chooses the smallest free inode; recorded raw Rust IDs remain exact
+because trace creation actions can supply a free ID explicitly. Reclaiming data is what makes
+the freed ID safe to reuse, including data in snapshots. A checker depth bound remains only for
+the original larger topology, so its old comparison stays cheap; the smaller finite topologies
+close in full and expose defects that the old action-count bound could not reach.
+
 ## <a id="memfsdurability-gap-growth"></a>MemFsDurability gap growth
+
+> **SUPERSEDED in part, 2026-12-22, by "Explicit durability observations only" below.** The
+> metadata action is no longer automatically recorded from `exists` or from `metadata`.
 
 The canonical decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#memfsdurability-covers-recorded-gaps).
 The engineer chose model growth rather than leaving these operations outside it. The old exhaustive
@@ -1009,6 +1025,26 @@ string length, concatenation and subsequences, while Rust can serialize arbitrar
 TLC's signed integer JSON limit. Copy must not alias its source, including a second name left by a
 crash, so MemFs refuses that case before the default chunked copy can mutate it. Metadata observes
 without changing state, including `exists`'s default call through metadata.
+
+## <a id="extended-durability-composition"></a>Extended durability composition
+
+The extended actions were individually described but their interaction with renames, removals and
+crashes was not checked by a scenario. The exhaustive relation adds sibling moves to make those
+interactions reachable; the two-path full closure stays item-tier so the larger three-path closure
+does not slow every change. Each fixed scenario pairs its expected outcome with a fault control
+and a probe, so the test is demonstrated to fail when its particular rule is broken. The empty
+data observed after copying and naming but not syncing the target showed why trace values must
+include observations: otherwise the trace could reject a valid empty file that no action explicitly
+wrote.
+
+## <a id="explicit-durability-observations-only"></a>Explicit durability observations only
+
+A read is not a transition of the durability model. Recording every `metadata` and `exists` call
+lets ordinary test assertions lengthen a trace and register paths that no mutation touched, without
+evidence about mutation ordering. The explicit `Metadata` trace event remains useful when a fixture
+deliberately asserts what a path should be: the checker verifies its kind against the live tree,
+including `absent`, and rejects a wrong observation. Removing automatic emission preserves that
+evidence without paying for incidental reads.
 
 ## <a id="a-durability-contract-not-a-second-description"></a>A durability contract, not a second description
 
@@ -1139,3 +1175,63 @@ repository's rule against random sampling in tests protects. Rejected: validatin
 every build (too slow for the development loop); a fixed hand-picked subset (checks the same runs
 forever, which is the weakness `MR-2` names); validating only at milestones (defects found late,
 in bulk).
+
+## <a id="the-abstract-durability-state"></a>The abstract durability state
+
+The canonical decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#the-vfs-durability-contract-model).
+An inode identity would make two equivalent abstract trees distinct and would require a counter or
+allocation budget unrelated to the public contract. The `same` relation is enough to tell whether
+a durable name belongs to the live object; `synced` holds what a file sync made durable, even when
+its name has not yet been synced. Keeping those facts separate also makes publication and rename
+expressible without exposing `MemFs`'s inode bookkeeping or `OsFs`'s hard links and staging steps.
+
+The rename theorem must distinguish whole-file indeterminacy from a blend. An unsynced source may
+leave its old synced data (including empty data) or abstract unknown data at its new name; mixing
+the old destination's bytes with the source's bytes is a different outcome and is forbidden. The
+rename control makes that mixture concrete so its property must reject it, not merely reject an
+unrepresentable value. Likewise, an old durable name that reappears after an unsynced removal is
+not evidence that a new publication lost its data: the publication guarantee applies when its own
+name is retained, not when a previous object reappears there.
+
+## <a id="refinement-history-and-effective-durable-names"></a>Refinement history and effective durable names
+
+The canonical decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#memfs-durability-refinement-mapping).
+The mechanism does not retain an operation tag for an unsynced write versus an append, and the
+contract must distinguish them. The refinement therefore keeps finite abstract state, advanced
+by the same action as the concrete transition, rather than inferring a tag from data values.
+The mapping separately checks every live and effective durable name and every known data value;
+unknown whole-file contents are permitted to resolve to MemFs's concrete outcome. Carried
+snapshots are effective durable descendants while their own root marker is not a name. A move
+must retain that state at the destination, while removal must drop it if an ancestor is unnamed.
+Otherwise a concrete action could silently disappear from the abstract relation, or an abstract
+name could survive a removal the mechanism has already discarded.
+
+The inode quotient alone still distinguishes states reached in opposite orders at the two root
+children. Those children are interchangeable only when their parent relation and available moves
+are unchanged by swapping them; in particular the larger topology does not assume symmetry for
+its unidirectional move. The exhaustive view keeps both orientations as a set rather than choosing
+one, so equivalent states have the same key without depending on raw inode order. Every path-indexed
+component is swapped together, including carried snapshots and abstract history; trace replay keeps
+its recorded IDs.
+
+A file created and removed without naming or syncing it leaves the same live and durable trees as
+before creation, but the contract's `remove` tag remains. At an empty subtree that tag is inert:
+creation resets it, a crash has no live or durable file to consult it, and a parent sync clears it.
+The view maps only that tag to `none`, and only when no live or effective durable name or carried
+snapshot remains at or below the path. It does not erase `rename` or `publish`: `NewName` explicitly
+preserves them. The paired model lets one copy normalize the tag and checks that every concrete
+action remains enabled with the same abstract outputs in both copies.
+
+The same empty-subtree guard also makes synced data inert: no live or durable file can consult it,
+and creation resets it. The same-file flag is inert there unless pending history is `rename` or
+`publish`, because `NewName` preserves those tags only when the flag is false. Replacement marks
+have a different guard: they are inert when neither the durable nor effective durable node is a
+directory. A carried snapshot takes precedence, so a mark can stay inert after a directory is
+recreated and its own snapshot appears. The paired model normalizes each field and compares
+concrete and contract actions, so a future dependency must fail the paired check rather than
+silently changing the quotient.
+
+Rust records replacement marks only for directory removals and directory moves. A file move changes
+live names and inode references but not directory replacement history. The trace captures the move's
+kind and live observations, not the mark itself, so the model's action property guards the alignment
+directly; a mutation that marks file moves must violate it.

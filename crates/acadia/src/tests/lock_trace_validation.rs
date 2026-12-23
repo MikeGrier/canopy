@@ -501,7 +501,7 @@ fn configuration_for(model: Model, trace: &Path) -> Result<String, String> {
             "    QueueMode <- TraceMode\n    Control = \"none\"\n    Local <- TraceLocal\n    Other <- OtherRole\n    Worker <- WorkerRole\n    Asker <- AskerRole\n    DeadlineRank <- TraceRank\n"
         }
         Model::MemFsDurability => {
-            "    Paths <- TracePaths\n    ParentTable <- TraceParents\n    Moves <- TraceMoves\n    MaxSteps <- TraceMaxSteps\n    Values <- TraceValues\n    Control = \"none\"\n"
+            "    Paths <- TracePaths\n    ParentTable <- TraceParents\n    Moves <- TraceMoves\n    MaxInodes <- TraceMaxInodes\n    Values <- TraceValues\n    Control = \"none\"\n"
         }
     };
     Ok(format!(

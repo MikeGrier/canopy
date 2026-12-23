@@ -1360,3 +1360,78 @@ modeling `MemFs`'s own choices is legitimate wherever the mapping holds; and by
 [DESIGN-NOTES.md](DESIGN-NOTES.md#publication-is-one-contract-action): publication is one contract
 action, which `MemFs`'s single step refines. The work is `DC-1` and `DC-2` in
 [CHECKLIST.md](CHECKLIST.md).
+
+## Moved 2026-12-22 -- MemFs copy event ordering
+
+### <a id="mr-1-memfs-copy"></a>MR-1 -- MemFs records the copy event at its single tree transition. *(completed 2026-12-22 14:33:23 -05:00)*
+
+`copy_file` copied in chunks through nested operations and recorded `CopyFile` only after a fresh
+tree-mutex acquisition, so a competing mutation could be ordered wrongly in a way no trace check
+could detect. The native copy is now one transition under the tree mutex and records its event
+before releasing it; source and destination locks are checked together. An existing destination
+retains its inode; a new name gets one only at the transition. The superseding decision is
+[DESIGN-NOTES.md](DESIGN-NOTES.md#memfs-copy-is-one-tree-transition).
+
+## Moved 2026-12-22 -- MemFs durability finite domains
+
+### <a id="mr-8"></a>MR-8 -- MemFsDurability uses finite domains and reuses the smallest free inode. *(completed 2026-12-22 15:13:15 -05:00)*
+
+The mechanism model no longer carries `steps` or `nextInode`. Its exhaustive actions take the
+smallest inode unreferenced by the live tree, durable tree and carried snapshots; losing the last
+reference clears its data. Scenarios alone own their step counter, and trace replay keeps exact
+recorded Rust IDs when supplied. The original five-path comparison retains a checker-only depth
+bound, while separate three-path and extended two-path configurations close without one. The
+closure exposed and fixed root-file sync leaving durable descendants of the replaced directory.
+State-count comparisons are recorded in
+[DESIGN-SESSION-2026-12-22-what-the-models-establish.md](design-sessions/DESIGN-SESSION-2026-12-22-what-the-models-establish.md).
+
+## Moved 2026-12-22 -- Extended durability compositions
+
+### <a id="mr-5"></a>MR-5 -- Extended durability scenarios, controls and probes compose with renames and crashes. *(completed 2026-12-22 15:33:08 -05:00)*
+
+The exhaustive extended model now includes sibling moves in both directions on a three-path
+topology at milestone tier, with a separate two-path full closure for the item tier. Five fixed
+scenarios in [MemFsScenarios.tla](spec/MemFsScenarios.tla) check append and crash, truncate and
+crash, copy and rename, publication and removal, and root-file sync after recursive removal. Each
+has a negative control and a probe. Rust bridge tests run the same operations and check their
+intermediate states. Trace replay also accepts empty bytes observed after a durable copy name
+without a file sync. See [DESIGN-NOTES.md](DESIGN-NOTES.md#extended-durability-scenarios-compose).
+
+## Moved 2026-12-22 -- Durability traces omit ordinary reads
+
+### <a id="mr-3-durability-reads"></a>MR-3 -- Durability traces omit ordinary metadata and exists reads. *(completed 2026-12-22 15:56:52 -05:00)*
+
+`MemFs::metadata` and `Vfs::exists` no longer emit events or register paths in the durability
+trace. Explicit `Metadata` trace events remain supported: the checker validates their reported
+kind against the live tree, including `absent`, and rejects wrong observations. The exhaustive
+relation no longer generates these read-only actions. See
+[DESIGN-NOTES.md](DESIGN-NOTES.md#durability-traces-omit-ordinary-reads).
+
+## Moved 2026-12-22 -- MemFs Vfs rename split
+
+### <a id="mr-6"></a>MR-6 -- Extracted MemFs rename bookkeeping from vfs.rs. *(completed 2026-12-22 16:09:00 -05:00)*
+
+The rename transition and its carried-directory bookkeeping moved into
+[rename.rs](src/mem/vfs/rename.rs); the trait method delegates to it without changing behavior.
+The split is commit `de048ee`. The remaining [vfs.rs](src/mem/vfs.rs) is below 32 KiB.
+
+## Moved 2026-12-22 -- The abstract Vfs durability contract
+
+### <a id="dc-1"></a>DC-1 -- Wrote the abstract Vfs durability contract with witnesses and negative controls. *(completed 2026-12-22 18:47:16 -05:00)*
+
+[VfsDurability.tla](spec/VfsDurability.tla) models live and durable names, per-path synced data,
+whole-file indeterminacy, and append-only prefix preservation without a step counter or inode
+identities. It covers writes, appends, truncates, copies, renames, file and directory creation and
+removal, syncs and publication. The no-stale-data condition is an explicit assumption. The named
+properties cover synced file survival, rename atomicity, append prefix preservation and publication
+bytes. [VfsDurabilityWitness.tla](spec/VfsDurabilityWitness.tla) exposes each permission, including
+both rename outcomes and publication staging leftovers; separate controls break each named safety
+rule. The composed rename, unsynced overwrite and append scenario checks both reachability and
+safety, including that an append cannot erase the whole-file status carried by a rename. The
+abstract state and its distinction between old durable names and new publication objects are
+recorded in [DESIGN-NOTES.md](DESIGN-NOTES.md#the-vfs-durability-contract-model).
+
+Verify: `pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/VfsDurability.tla -FailFast`;
+`pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/VfsDurabilityWitness.tla -FailFast`;
+`pwsh tools/run-apalache.ps1 -Spec crates/acadia/spec/VfsDurability.tla -Command typecheck`;
+`pwsh tools/check-audience-tags.ps1 -Spec crates/acadia/spec/VfsDurability.tla`.

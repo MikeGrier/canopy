@@ -577,3 +577,18 @@ it can be implemented as written. Findings, none yet acted on:
   [DESIGN-NOTES.md](../DESIGN-NOTES.md#trace-validation-samples-during-development). `OV-3`: depends
   on time and cost, probably the same shape. `OV-5`: undecided; provisioning a Windows virtual
   machine is non-trivial, since it needs an operating-system disk.
+
+## MR-8: counters removed and finite closures measured, 2026-12-22
+
+The pre-change five-path exhaustive model (five model steps) generated 4,080 states, 1,752
+distinct. With no state step counter and smallest-free inode allocation, at the corresponding
+checker depth of six states it generated 8,346, 721 distinct. The old extended model (three model
+steps) generated 810 states, 262 distinct; at the matching checker depth of four states the new
+model generated 1,333, 95 distinct. The new full two-path extended closure generated 43,714,
+3,114 distinct; the new full three-path base closure generated 698,635, 70,360 distinct. The
+original five-path full closure was stopped after it had reached over a million distinct states
+at depth 17, so the original configuration retains a checker-only depth bound and the smaller
+configurations establish finite closure. Removing that step bound also exposed root-file fsync
+leaving durable descendants of a replaced directory, which the model and Rust trace recorder now
+clear explicitly. The reuse control rejects an observed inode 2 when no inode was recorded for
+the earlier creation and inode 1 was freed; real Rust traces retain their larger raw IDs.

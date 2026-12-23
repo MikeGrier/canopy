@@ -1,0 +1,9 @@
+{"event":"Metadata","paths":[1,2,3],"parents":[{"path":1,"parent":0},{"path":2,"parent":1},{"path":3,"parent":1}],"moves":[{"from":3,"to":2,"pairs":[{"old":3,"new":2}]}]}
+{"event":"CreateDir","path":1}
+{"event":"CreateFile","path":3,"value":"41"}
+{"event":"SyncDir","path":1}
+{"event":"RemoveFile","path":3}
+{"event":"CreateDir","path":3}
+{"event":"Move","from":3,"to":2,"pairs":[{"old":3,"new":2}]}
+{"event":"SyncDir","path":1}
+{"event":"Crash","live":[{"path":2,"kind":"dir","inode":0},{"path":3,"kind":"absent","inode":0}],"durable":[{"path":2,"kind":"dir","inode":0},{"path":3,"kind":"absent","inode":0}]}

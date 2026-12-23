@@ -2796,6 +2796,10 @@ logged. The comparison and its typed window projection are recorded in
 
 ## <a id="memfsdurability-trace-topology"></a>MemFsDurability trace topology, 2026-12-22
 
+> **SUPERSEDED in part, 2026-12-22, by "MemFsDurability has finite domains, not counters" below.**
+> The action count is no longer the model's step bound or its inode domain; recorded inode IDs
+> and a finite allocator domain are distinct.
+
 [MemFsDurability.tla](spec/MemFsDurability.tla) takes `ParentTable` and `Moves` as model constants.
 Its existing exhaustive and scenario configurations use `DefaultParentTable` and `DefaultMoves`;
 trace configurations derive them from the first NDJSON record. Paths are positive integer identities,
@@ -2812,6 +2816,12 @@ controls for an absent sync and a move missing from the header. Rationale is in
 > **SUPERSEDED in part, 2026-12-22, by "MemFsDurability covers the recorded gaps" below.** The
 > listed operations are modeled; unknown operations still remain explicit gaps.
 
+> **SUPERSEDED in part, 2026-12-22, by "MemFs copy is one tree transition" below.** The copy
+> no longer suppresses nested implementation writes, and its event is recorded at its transition.
+
+> **SUPERSEDED in part, 2026-12-22, by "Durability traces omit ordinary reads" below.** Direct
+> metadata calls are not recorded automatically; explicit observations remain supported.
+
 `MemFs::trace_durability` starts on an untouched filesystem and returns a sink shared by its
 process views and crash successor; a fork copies the history into a separate sink. Mutations are
 recorded under the tree mutex at their transition, with model path identities and lowercase-hex
@@ -2826,6 +2836,9 @@ recordings. Rationale is in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#memfs-dura
 
 ## <a id="memfsdurability-covers-recorded-gaps"></a>MemFsDurability covers the recorded gaps, 2026-12-22
 
+> **SUPERSEDED in part, 2026-12-22, by "Durability traces omit ordinary reads" below.** Metadata
+> remains an explicit trace observation, not an exhaustive action or an automatic read event.
+
 [MemFsDurability.tla](spec/MemFsDurability.tla) now describes append (including creation), truncate
 with zero growth, copy to a distinct inode, publication with durable bytes but a live-only name,
 metadata as an observation, and syncing a file directly under the implicit root. The extended
@@ -2834,6 +2847,62 @@ Rust recordings use lowercase hex; append concatenates it, and truncate operates
 A copy to a second name of the same inode is refused without mutation. The trace consumer dispatches
 these actions and keeps an unknown `Gap` event as a rejection, not as filtered input. Rationale is in
 [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#memfsdurability-gap-growth).
+
+## <a id="durability-traces-omit-ordinary-reads"></a>Durability traces omit ordinary reads, 2026-12-22
+
+`MemFs::metadata` and `Vfs::exists` do not emit durability events or register read-only paths.
+They observe live state but change no durability state; recording every call would let read traffic
+grow the trace and its topology without adding mutation evidence. The trace format retains an
+explicit `Metadata` event for a deliberately supplied observation: the checker requires its
+`kind` to equal the model's live node kind (`file`, `dir`, or `absent`). It is not part of the
+exhaustive action relation. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#explicit-durability-observations-only).
+
+## <a id="memfsdurability-has-finite-domains-not-counters"></a>MemFsDurability has finite domains, not counters, 2026-12-22
+
+> **SUPERSEDED in part, 2026-12-22, by "Extended durability scenarios compose" below.** The
+> extended three-path configuration is now the milestone check; the two-path configuration is
+> retained as the item-tier check.
+
+[MemFsDurability.tla](spec/MemFsDurability.tla) has no state counter for steps or inode allocation.
+The exhaustive relation takes the smallest inode not referenced by the live tree, durable tree or
+carried snapshots; data is reclaimed when its last such reference goes away, so an ID can be reused.
+`MaxInodes` sizes that finite domain separately from values and paths. Only
+[MemFsScenarios.tla](spec/MemFsScenarios.tla) owns a step counter for sequencing fixed scenarios;
+[MemFsDurabilityTrace.tla](spec/MemFsDurabilityTrace.tla) owns its event index. A trace may name
+the raw Rust inode for a creation, which need not be the smallest free ID; the model checks that
+it is free, while an unobserved creation takes the smallest one. The trace inode domain includes
+every observed ID as well as the event-count fallback for unobserved allocations.
+
+The larger five-path configuration keeps a checker-only depth bound matching its old step bound;
+the three-path configuration closes without one. The extended two-path configuration closes
+without one as well. Removing the model counter exposed a flat-state bug: syncing a root file over
+a durable directory must also clear all durable descendants. The recorder reports those absent
+descendants at the sync transition.
+
+## <a id="extended-durability-scenarios-compose"></a>Extended durability scenarios compose, 2026-12-22
+
+The extended exhaustive [configuration](spec/MemFsDurability-Extended.cfg) uses a root and two
+sibling paths, with moves in both directions, and closes at milestone tier. The two-path
+[item-tier configuration](spec/MemFsDurability-Item.cfg) retains a quick full closure.
+[MemFsScenarios.tla](spec/MemFsScenarios.tla) fixes five compositions: append and
+crash, truncate shrink/zero-growth and crash, copy then rename over the copy, publication then
+removal and crash, and root-file sync after recursive removal. The copy scenario distinguishes
+the copied inode from its source and checks the durable name without durable data. The publication
+scenario distinguishes bytes that are durable immediately from a name that is not. Each scenario
+has a control that breaks only its rule and a probe that must catch it.
+
+Trace value domains include values observed in `liveData` and `durableData`, not just action
+arguments. An empty file named durably without synced data is observable after a crash even when
+no action in the recording ever wrote an empty value.
+
+## <a id="memfs-copy-is-one-tree-transition"></a>MemFs copy is one tree transition, 2026-12-22
+
+`MemFs::copy_file` copies the source bytes and replaces the destination under one tree-mutex
+acquisition, then records the single `CopyFile` event before releasing it. It retains an existing
+destination inode and allocates one only for a new name. Source and destination lock checks are
+held together through the transition, so another mutation cannot reorder the destination write
+and its event. The copy never records nested `write` or `append` actions.
 
 ## <a id="acadia-states-a-durability-contract"></a>Acadia states a durability contract, 2026-12-22
 
@@ -3018,3 +3087,78 @@ reproduced exactly, and the size of the subset is a setting. The crash suite tak
 if measuring its cost shows a full run is too slow for development; if it is cheap enough, it runs
 in full every time. Rationale is in
 [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#sampled-validation-with-a-full-run-at-the-milestone).
+
+## <a id="the-vfs-durability-contract-model"></a>The Vfs durability contract model, 2026-12-22
+
+[VfsDurability.tla](spec/VfsDurability.tla) owns the public durability contract, independently of
+[MemFsDurability.tla](spec/MemFsDurability.tla). State is indexed by path: a live tree, a durable
+tree, each file's synced data, whether live and durable names refer to the same object, pending
+changes, and possible publication staging data. The last two are finite per-path tags or data, not
+operation counters or allocated identities. A crash selects per-path candidates from live or
+durable state and filters the result to a well-formed tree. Unknown whole-file data is an abstract
+value for indeterminate contents; it never supplies concrete bytes not written to that file.
+Append candidates preserve the synced prefix and admit a bounded, indeterminate tail.
+
+A synced file's bytes and names are distinct: syncing a file makes its data durable, syncing its
+parent names it, and syncing a root file also names it and discards durable descendants. A rename
+carries the source's synced data without allocating an identity. Its target can recover its old
+whole value or the source's whole value; when the source has unsynced changes, it can also recover
+its last synced data or whole-file indeterminacy, not a mixture of destination and source bytes.
+The rename carries an unsynced in-place write's whole-file status across the move; a later append
+cannot turn it back into an append-only change. Publication records its data immediately but leaves its name live-only. An old durable name at a
+recreated path may reappear after a crash; that is distinct from retaining the new publication's
+name, which must carry the publication's exact bytes. The staging candidates are names in the
+configured set that share the publication's parent; a crash can materialize one with its bytes.
+
+The [two-path configuration](spec/VfsDurability.cfg) checks the richer data domain, and the
+[three-path configuration](spec/VfsDurability-Three.cfg) checks empty and zero data with file
+renames in both directions; both are milestone-tier. The [item configuration](spec/VfsDurability-Item.cfg)
+checks the smaller two-path domain during ordinary development. [VfsDurabilityWitness.tla](spec/VfsDurabilityWitness.tla) gives
+separate witnesses for losing and keeping an unsynced change, a retained append prefix plus a
+partial suffix, both rename destinations, a publication name with exact bytes, and a staging
+leftover. The composed rename, unsynced overwrite and append scenario separately checks both
+reachability and append safety. The four negative controls break file data sync, rename atomicity,
+append prefix preservation and publication data sync independently.
+
+## <a id="memfs-durability-refinement-mapping"></a>MemFs durability refinement mapping, 2026-12-22
+
+[MemFsDurability.tla](spec/MemFsDurability.tla) refines [VfsDurability.tla](spec/VfsDurability.tla)
+through explicit public actions and a finite abstract history per path. The history is initialized
+by the contract and advanced only by the corresponding contract action; inode identities are not
+part of it. Live names map directly. Durable names include the effective carried snapshots of
+unnamed directories, excluding each snapshot's root marker. Known abstract file data must equal
+MemFs's data for that object; unknown whole-file data can resolve to the concrete data, including
+MemFs's empty default when no durable bytes exist. Raw model values are hex byte strings (or
+single-token test values); each byte is a contract token, with `00` mapped to `0`.
+
+The combined refinement remains a conjunction; its live and durable name/data checks, synced-data
+check, same-file identity check and staging check are also named state invariants in each
+configuration, so TLC can identify the failing clause. A publication control expects the named
+synced-data invariant to fail.
+
+The exhaustive configurations use `QuotientView`: inode labels are ordered by their first live,
+durable or carried occurrence at a path, not by their numeric value. Renaming an inode therefore
+leaves the view unchanged; distinct inodes still have distinct labels and every alias relation is
+preserved. In the three-path topology, swapping its two root children is also an identity when
+both are children of the root and every available move has its swapped counterpart. The view is the
+set of both orientations, so it needs no arbitrary path ordering. It retains data and abstract
+history that can affect future actions. An empty subtree has no live or effective durable name
+and no carried snapshot at or below it. There, pending `remove` maps to `none`, and synced history
+maps to no data. The same-file flag maps to false unless pending history is `rename` or `publish`,
+because `NewName` uses that flag to preserve those tags. A replacement mark is omitted when neither
+the durable nor effective durable node is a directory; a carried snapshot takes precedence over the
+mark. Rename and publication history stay distinct. Trace configurations omit the view because recorded Rust
+path and inode IDs are observations. The `QuotientPreservesIdentity` invariant checks both
+orientations: neither merges distinct inodes nor splits one inode.
+
+A directory move carries durable descendants into the destination's unreachable state without
+naming the destination itself; syncing its parent can then make them reachable. File renames leave
+the replacement bookkeeping unchanged: only directory removals and directory moves mark paths
+replaced. The trace records move kind and live observations, not the internal marks, so the model
+checks this alignment as an action property and has a control that deliberately marks file moves.
+Removing an
+unnamed directory drops its carried descendants, including those below an absent ancestor when a
+higher named directory is removed. Syncing a root directory names that root. These are public
+contract transitions; no MemFs inode, carried snapshot, or replacement set is exposed to a
+consumer. Publication maps to one contract publication action, and a negative control that skips
+MemFs's durable publication data must violate the refinement.

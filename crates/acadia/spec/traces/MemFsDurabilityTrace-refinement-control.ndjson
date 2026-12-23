@@ -1,0 +1,4 @@
+{"event":"Metadata","paths":[1,2],"parents":[{"path":1,"parent":0},{"path":2,"parent":1}],"moves":[]}
+{"event":"CreateDir","path":1}
+{"event":"SyncDir","path":1}
+{"event":"PublishNew","path":2,"value":"41"}

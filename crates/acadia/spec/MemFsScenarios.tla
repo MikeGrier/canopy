@@ -8,227 +8,309 @@
 EXTENDS MemFsDurability
 
 CONSTANT Scenario
+CONSTANT MaxSteps
 ASSUME Scenario \in {"double-name", "replace-file", "carried-move", "unnamed-child",
                      "remove-tree-unsynced", "remove-tree-synced", "remove-tree-recreate",
                      "remove-tree-recreate-in-place",
                      "remove-empty-recreate", "moved-descendant-sync",
                      "moved-unnamed-child", "file-over-unnamed-dir",
                      "rename-over-stale-mark", "rename-keeps-old-dst", "rename-over-file",
-                     "rename-recreate-source"}
+                     "rename-recreate-source", "append-crash", "truncate-crash", "copy-rename",
+                     "publication-crash", "root-sync"}
+ASSUME MaxSteps \in Nat
+
+VARIABLE steps
+ScenarioVars == <<vars, steps>>
+Step(action) == steps < MaxSteps /\ action /\ steps' = steps + 1 /\ UNCHANGED contract
 
 MoveFromTo(from, to) == Move(CHOOSE move \in AvailableMoves :
     move.from = from /\ move.to = to)
 
 DoubleNameNext ==
-    CASE steps = 0 -> CreateDir(1)
-      [] steps = 1 -> SyncDir(1)
-      [] steps = 2 -> CreateDir(2)
-      [] steps = 3 -> CreateDir(3)
-      [] steps = 4 -> SyncDir(1)
-      [] steps = 5 -> CreateFile(4, "A")
-      [] steps = 6 -> SyncFile(4)
-      [] steps = 7 -> SyncDir(2)
-      [] steps = 8 -> MoveFromTo(4, 5)
-      [] steps = 9 -> SyncDir(3)
-      [] steps = 10 -> Crash
-      [] OTHER -> UNCHANGED vars
+    CASE steps = 0 -> Step(CreateDir(1))
+      [] steps = 1 -> Step(SyncDir(1))
+      [] steps = 2 -> Step(CreateDir(2))
+      [] steps = 3 -> Step(CreateDir(3))
+      [] steps = 4 -> Step(SyncDir(1))
+      [] steps = 5 -> Step(CreateFile(4, "A"))
+      [] steps = 6 -> Step(SyncFile(4))
+      [] steps = 7 -> Step(SyncDir(2))
+      [] steps = 8 -> Step(MoveFromTo(4, 5))
+      [] steps = 9 -> Step(SyncDir(3))
+      [] steps = 10 -> Step(Crash)
+      [] OTHER -> UNCHANGED ScenarioVars
 
 ReplaceFileNext ==
-    CASE steps = 0 -> CreateDir(1)
-      [] steps = 1 -> SyncDir(1)
-      [] steps = 2 -> CreateFile(6, "A")
-      [] steps = 3 -> SyncFile(6)
-      [] steps = 4 -> SyncDir(1)
-      [] steps = 5 -> RemoveFile(6)
-      [] steps = 6 -> CreateDir(6)
-      [] steps = 7 -> CreateFile(11, "B")
-      [] steps = 8 -> SyncFile(11)
-      [] steps = 9 -> SyncDir(6)
-      [] steps = 10 -> SyncDir(1)
-      [] steps = 11 -> Crash
-      [] OTHER -> UNCHANGED vars
+    CASE steps = 0 -> Step(CreateDir(1))
+      [] steps = 1 -> Step(SyncDir(1))
+      [] steps = 2 -> Step(CreateFile(6, "A"))
+      [] steps = 3 -> Step(SyncFile(6))
+      [] steps = 4 -> Step(SyncDir(1))
+      [] steps = 5 -> Step(RemoveFile(6))
+      [] steps = 6 -> Step(CreateDir(6))
+      [] steps = 7 -> Step(CreateFile(11, "B"))
+      [] steps = 8 -> Step(SyncFile(11))
+      [] steps = 9 -> Step(SyncDir(6))
+      [] steps = 10 -> Step(SyncDir(1))
+      [] steps = 11 -> Step(Crash)
+      [] OTHER -> UNCHANGED ScenarioVars
 
 RenameOverFileNext ==
     IF steps < 8 THEN DoubleNameNext
-    ELSE CASE steps = 8 -> CreateDir(5)
-           [] steps = 9 -> RemoveEmptyDir(5)
-           [] steps = 10 -> CreateFile(5, "B")
-           [] steps = 11 -> SyncFile(5)
-           [] steps = 12 -> SyncDir(3)
-           [] steps = 13 -> MoveFromTo(4, 5)
-           [] steps = 14 -> SyncDir(3)
-           [] steps = 15 -> SyncDir(2)
-           [] steps = 16 -> Crash
-           [] OTHER -> UNCHANGED vars
+    ELSE CASE steps = 8 -> Step(CreateDir(5))
+           [] steps = 9 -> Step(RemoveEmptyDir(5))
+           [] steps = 10 -> Step(CreateFile(5, "B"))
+           [] steps = 11 -> Step(SyncFile(5))
+           [] steps = 12 -> Step(SyncDir(3))
+           [] steps = 13 -> Step(MoveFromTo(4, 5))
+           [] steps = 14 -> Step(SyncDir(3))
+           [] steps = 15 -> Step(SyncDir(2))
+           [] steps = 16 -> Step(Crash)
+           [] OTHER -> UNCHANGED ScenarioVars
 
 CarriedMoveNext ==
-    CASE steps = 0 -> CreateDir(1)
-      [] steps = 1 -> SyncDir(1)
-      [] steps = 2 -> CreateDir(8)
-      [] steps = 3 -> CreateDir(9)
-      [] steps = 4 -> CreateFile(10, "A")
-      [] steps = 5 -> SyncFile(10)
-      [] steps = 6 -> SyncDir(9)
-      [] steps = 7 -> SyncDir(8)
-      [] steps = 8 -> SyncDir(1)
-      [] steps = 9 -> MoveFromTo(8, 6)
-      [] steps = 10 -> SyncDir(6)
-      [] steps = 11 -> SyncDir(1)
-      [] steps = 12 -> Crash
-      [] OTHER -> UNCHANGED vars
+    CASE steps = 0 -> Step(CreateDir(1))
+      [] steps = 1 -> Step(SyncDir(1))
+      [] steps = 2 -> Step(CreateDir(8))
+      [] steps = 3 -> Step(CreateDir(9))
+      [] steps = 4 -> Step(CreateFile(10, "A"))
+      [] steps = 5 -> Step(SyncFile(10))
+      [] steps = 6 -> Step(SyncDir(9))
+      [] steps = 7 -> Step(SyncDir(8))
+      [] steps = 8 -> Step(SyncDir(1))
+      [] steps = 9 -> Step(MoveFromTo(8, 6))
+      [] steps = 10 -> Step(SyncDir(6))
+      [] steps = 11 -> Step(SyncDir(1))
+      [] steps = 12 -> Step(Crash)
+      [] OTHER -> UNCHANGED ScenarioVars
 
 UnnamedChildNext ==
-    CASE steps = 0 -> CreateDir(1)
-      [] steps = 1 -> SyncDir(1)
-      [] steps = 2 -> CreateDir(6)
-      [] steps = 3 -> CreateDir(13)
-      [] steps = 4 -> CreateFile(14, "A")
-      [] steps = 5 -> SyncFile(14)
-      [] steps = 6 -> SyncDir(13)
-      [] steps = 7 -> SyncDir(1)
-      [] steps = 8 -> Crash
-      [] OTHER -> UNCHANGED vars
+    CASE steps = 0 -> Step(CreateDir(1))
+      [] steps = 1 -> Step(SyncDir(1))
+      [] steps = 2 -> Step(CreateDir(6))
+      [] steps = 3 -> Step(CreateDir(13))
+      [] steps = 4 -> Step(CreateFile(14, "A"))
+      [] steps = 5 -> Step(SyncFile(14))
+      [] steps = 6 -> Step(SyncDir(13))
+      [] steps = 7 -> Step(SyncDir(1))
+      [] steps = 8 -> Step(Crash)
+      [] OTHER -> UNCHANGED ScenarioVars
 
 DurableTreeSteps ==
-    CASE steps = 0 -> CreateDir(1)
-      [] steps = 1 -> SyncDir(1)
-      [] steps = 2 -> CreateDir(6)
-      [] steps = 3 -> CreateDir(11)
-      [] steps = 4 -> CreateFile(12, "A")
-      [] steps = 5 -> SyncFile(12)
-      [] steps = 6 -> SyncDir(11)
-      [] steps = 7 -> SyncDir(6)
-      [] steps = 8 -> SyncDir(1)
-      [] steps = 9 -> RemoveTree(6)
-      [] OTHER -> UNCHANGED vars
+    CASE steps = 0 -> Step(CreateDir(1))
+      [] steps = 1 -> Step(SyncDir(1))
+      [] steps = 2 -> Step(CreateDir(6))
+      [] steps = 3 -> Step(CreateDir(11))
+      [] steps = 4 -> Step(CreateFile(12, "A"))
+      [] steps = 5 -> Step(SyncFile(12))
+      [] steps = 6 -> Step(SyncDir(11))
+      [] steps = 7 -> Step(SyncDir(6))
+      [] steps = 8 -> Step(SyncDir(1))
+      [] steps = 9 -> Step(RemoveTree(6))
+      [] OTHER -> UNCHANGED ScenarioVars
 
 RemoveTreeUnsyncedNext ==
     IF steps < 10 THEN DurableTreeSteps
-    ELSE CASE steps = 10 -> Crash
-           [] OTHER -> UNCHANGED vars
+    ELSE CASE steps = 10 -> Step(Crash)
+           [] OTHER -> UNCHANGED ScenarioVars
 
 RemoveTreeSyncedNext ==
     IF steps < 10 THEN DurableTreeSteps
-    ELSE CASE steps = 10 -> SyncDir(1)
-           [] steps = 11 -> Crash
-           [] OTHER -> UNCHANGED vars
+    ELSE CASE steps = 10 -> Step(SyncDir(1))
+           [] steps = 11 -> Step(Crash)
+           [] OTHER -> UNCHANGED ScenarioVars
 
 MovedTreeSteps ==
-    CASE steps = 0 -> CreateDir(1)
-      [] steps = 1 -> SyncDir(1)
-      [] steps = 2 -> CreateDir(8)
-      [] steps = 3 -> CreateDir(9)
-      [] steps = 4 -> CreateFile(10, "A")
-      [] steps = 5 -> SyncFile(10)
-      [] steps = 6 -> SyncDir(9)
-      [] steps = 7 -> SyncDir(8)
-      [] steps = 8 -> SyncDir(1)
-      [] steps = 9 -> MoveFromTo(8, 6)
-      [] OTHER -> UNCHANGED vars
+    CASE steps = 0 -> Step(CreateDir(1))
+      [] steps = 1 -> Step(SyncDir(1))
+      [] steps = 2 -> Step(CreateDir(8))
+      [] steps = 3 -> Step(CreateDir(9))
+      [] steps = 4 -> Step(CreateFile(10, "A"))
+      [] steps = 5 -> Step(SyncFile(10))
+      [] steps = 6 -> Step(SyncDir(9))
+      [] steps = 7 -> Step(SyncDir(8))
+      [] steps = 8 -> Step(SyncDir(1))
+      [] steps = 9 -> Step(MoveFromTo(8, 6))
+      [] OTHER -> UNCHANGED ScenarioVars
 
 RemoveTreeRecreateNext ==
     IF steps < 10 THEN MovedTreeSteps
-    ELSE CASE steps = 10 -> RemoveTree(6)
-           [] steps = 11 -> CreateDir(6)
-           [] steps = 12 -> SyncDir(1)
-           [] steps = 13 -> Crash
-           [] OTHER -> UNCHANGED vars
+    ELSE CASE steps = 10 -> Step(RemoveTree(6))
+           [] steps = 11 -> Step(CreateDir(6))
+           [] steps = 12 -> Step(SyncDir(1))
+           [] steps = 13 -> Step(Crash)
+           [] OTHER -> UNCHANGED ScenarioVars
 
 RemoveTreeRecreateInPlaceNext ==
     IF steps < 10 THEN DurableTreeSteps
-    ELSE CASE steps = 10 -> CreateDir(6)
-           [] steps = 11 -> SyncDir(1)
-           [] steps = 12 -> Crash
-           [] OTHER -> UNCHANGED vars
+    ELSE CASE steps = 10 -> Step(CreateDir(6))
+           [] steps = 11 -> Step(SyncDir(1))
+           [] steps = 12 -> Step(Crash)
+           [] OTHER -> UNCHANGED ScenarioVars
 
 RenameRecreateSourceNext ==
-    CASE steps = 0 -> CreateDir(1)
-      [] steps = 1 -> SyncDir(1)
-      [] steps = 2 -> CreateDir(8)
-      [] steps = 3 -> CreateDir(9)
-      [] steps = 4 -> CreateFile(10, "A")
-      [] steps = 5 -> SyncFile(10)
-      [] steps = 6 -> SyncDir(9)
-      [] steps = 7 -> SyncDir(8)
-      [] steps = 8 -> MoveFromTo(8, 6)
-      [] steps = 9 -> CreateDir(8)
-      [] steps = 10 -> SyncDir(6)
-      [] steps = 11 -> SyncDir(1)
-      [] steps = 12 -> Crash
-      [] OTHER -> UNCHANGED vars
+    CASE steps = 0 -> Step(CreateDir(1))
+      [] steps = 1 -> Step(SyncDir(1))
+      [] steps = 2 -> Step(CreateDir(8))
+      [] steps = 3 -> Step(CreateDir(9))
+      [] steps = 4 -> Step(CreateFile(10, "A"))
+      [] steps = 5 -> Step(SyncFile(10))
+      [] steps = 6 -> Step(SyncDir(9))
+      [] steps = 7 -> Step(SyncDir(8))
+      [] steps = 8 -> Step(MoveFromTo(8, 6))
+      [] steps = 9 -> Step(CreateDir(8))
+      [] steps = 10 -> Step(SyncDir(6))
+      [] steps = 11 -> Step(SyncDir(1))
+      [] steps = 12 -> Step(Crash)
+      [] OTHER -> UNCHANGED ScenarioVars
 
 MovedDescendantSyncNext ==
     IF steps < 10 THEN MovedTreeSteps
-    ELSE CASE steps = 10 -> SyncDir(11)
-           [] steps = 11 -> SyncDir(1)
-           [] steps = 12 -> Crash
-           [] OTHER -> UNCHANGED vars
+    ELSE CASE steps = 10 -> Step(SyncDir(11))
+           [] steps = 11 -> Step(SyncDir(1))
+           [] steps = 12 -> Step(Crash)
+           [] OTHER -> UNCHANGED ScenarioVars
 
 MovedUnnamedChildNext ==
-    CASE steps = 0 -> CreateDir(1)
-      [] steps = 1 -> SyncDir(1)
-      [] steps = 2 -> CreateDir(8)
-      [] steps = 3 -> SyncDir(8)
-      [] steps = 4 -> SyncDir(1)
-      [] steps = 5 -> CreateDir(9)
-      [] steps = 6 -> CreateFile(10, "A")
-      [] steps = 7 -> SyncFile(10)
-      [] steps = 8 -> SyncDir(9)
-      [] steps = 9 -> MoveFromTo(8, 6)
-      [] steps = 10 -> SyncDir(1)
-      [] steps = 11 -> Crash
-      [] OTHER -> UNCHANGED vars
+    CASE steps = 0 -> Step(CreateDir(1))
+      [] steps = 1 -> Step(SyncDir(1))
+      [] steps = 2 -> Step(CreateDir(8))
+      [] steps = 3 -> Step(SyncDir(8))
+      [] steps = 4 -> Step(SyncDir(1))
+      [] steps = 5 -> Step(CreateDir(9))
+      [] steps = 6 -> Step(CreateFile(10, "A"))
+      [] steps = 7 -> Step(SyncFile(10))
+      [] steps = 8 -> Step(SyncDir(9))
+      [] steps = 9 -> Step(MoveFromTo(8, 6))
+      [] steps = 10 -> Step(SyncDir(1))
+      [] steps = 11 -> Step(Crash)
+      [] OTHER -> UNCHANGED ScenarioVars
 
 FileOverUnnamedDirNext ==
-    CASE steps = 0 -> CreateDir(1)
-      [] steps = 1 -> SyncDir(1)
-      [] steps = 2 -> CreateDir(6)
-      [] steps = 3 -> SyncDir(6)
-      [] steps = 4 -> RemoveEmptyDir(6)
-      [] steps = 5 -> CreateFile(6, "A")
-      [] steps = 6 -> SyncFile(6)
-      [] steps = 7 -> SyncDir(1)
-      [] steps = 8 -> Crash
-      [] OTHER -> UNCHANGED vars
+    CASE steps = 0 -> Step(CreateDir(1))
+      [] steps = 1 -> Step(SyncDir(1))
+      [] steps = 2 -> Step(CreateDir(6))
+      [] steps = 3 -> Step(SyncDir(6))
+      [] steps = 4 -> Step(RemoveEmptyDir(6))
+      [] steps = 5 -> Step(CreateFile(6, "A"))
+      [] steps = 6 -> Step(SyncFile(6))
+      [] steps = 7 -> Step(SyncDir(1))
+      [] steps = 8 -> Step(Crash)
+      [] OTHER -> UNCHANGED ScenarioVars
 
 RenameOverStaleMarkNext ==
     IF steps < 9 THEN MovedTreeSteps
-    ELSE CASE steps = 9 -> CreateDir(6)
-           [] steps = 10 -> CreateDir(11)
-           [] steps = 11 -> SyncDir(11)
-           [] steps = 12 -> RemoveEmptyDir(11)
-           [] steps = 13 -> MoveFromTo(8, 6)
-           [] steps = 14 -> SyncDir(1)
-           [] steps = 15 -> Crash
-           [] OTHER -> UNCHANGED vars
+    ELSE CASE steps = 9 -> Step(CreateDir(6))
+           [] steps = 10 -> Step(CreateDir(11))
+           [] steps = 11 -> Step(SyncDir(11))
+           [] steps = 12 -> Step(RemoveEmptyDir(11))
+           [] steps = 13 -> Step(MoveFromTo(8, 6))
+           [] steps = 14 -> Step(SyncDir(1))
+           [] steps = 15 -> Step(Crash)
+           [] OTHER -> UNCHANGED ScenarioVars
 
 RenameKeepsOldDstNext ==
-    CASE steps = 0 -> CreateDir(1)
-      [] steps = 1 -> SyncDir(1)
-      [] steps = 2 -> CreateDir(6)
-      [] steps = 3 -> CreateDir(11)
-      [] steps = 4 -> SyncDir(6)
-      [] steps = 5 -> SyncDir(1)
-      [] steps = 6 -> RemoveEmptyDir(11)
-      [] steps = 7 -> CreateDir(8)
-      [] steps = 8 -> SyncDir(1)
-      [] steps = 9 -> CreateDir(9)
-      [] steps = 10 -> CreateFile(10, "A")
-      [] steps = 11 -> SyncFile(10)
-      [] steps = 12 -> SyncDir(9)
-      [] steps = 13 -> MoveFromTo(8, 6)
-      [] steps = 14 -> Crash
-      [] OTHER -> UNCHANGED vars
+    CASE steps = 0 -> Step(CreateDir(1))
+      [] steps = 1 -> Step(SyncDir(1))
+      [] steps = 2 -> Step(CreateDir(6))
+      [] steps = 3 -> Step(CreateDir(11))
+      [] steps = 4 -> Step(SyncDir(6))
+      [] steps = 5 -> Step(SyncDir(1))
+      [] steps = 6 -> Step(RemoveEmptyDir(11))
+      [] steps = 7 -> Step(CreateDir(8))
+      [] steps = 8 -> Step(SyncDir(1))
+      [] steps = 9 -> Step(CreateDir(9))
+      [] steps = 10 -> Step(CreateFile(10, "A"))
+      [] steps = 11 -> Step(SyncFile(10))
+      [] steps = 12 -> Step(SyncDir(9))
+      [] steps = 13 -> Step(MoveFromTo(8, 6))
+      [] steps = 14 -> Step(Crash)
+      [] OTHER -> UNCHANGED ScenarioVars
 
 RemoveEmptyRecreateNext ==
     IF steps < 10 THEN MovedTreeSteps
-    ELSE CASE steps = 10 -> RemoveFile(12)
-           [] steps = 11 -> RemoveEmptyDir(11)
-           [] steps = 12 -> RemoveEmptyDir(6)
-           [] steps = 13 -> CreateDir(6)
-           [] steps = 14 -> SyncDir(1)
-           [] steps = 15 -> Crash
-           [] OTHER -> UNCHANGED vars
+    ELSE CASE steps = 10 -> Step(RemoveFile(12))
+           [] steps = 11 -> Step(RemoveEmptyDir(11))
+           [] steps = 12 -> Step(RemoveEmptyDir(6))
+           [] steps = 13 -> Step(CreateDir(6))
+           [] steps = 14 -> Step(SyncDir(1))
+           [] steps = 15 -> Step(Crash)
+           [] OTHER -> UNCHANGED ScenarioVars
+
+AppendCrashNext ==
+    CASE steps = 0 -> Step(CreateDir(1))
+      [] steps = 1 -> Step(SyncDir(1))
+      [] steps = 2 -> Step(AppendFile(2, "41", "41"))
+      [] steps = 3 -> Step(SyncDir(1))
+      [] steps = 4 -> Step(SyncFile(2))
+      [] steps = 5 -> Step(AppendFile(2, "42", "4142"))
+      [] steps = 6 -> Step(Crash)
+      [] steps = 7 -> Step(AppendFile(2, "42", "4142"))
+      [] steps = 8 -> Step(SyncFile(2))
+      [] steps = 9 -> Step(Crash)
+      [] OTHER -> UNCHANGED ScenarioVars
+
+TruncateCrashNext ==
+    CASE steps = 0 -> Step(CreateDir(1))
+      [] steps = 1 -> Step(SyncDir(1))
+      [] steps = 2 -> Step(CreateFile(2, "4142"))
+      [] steps = 3 -> Step(SyncFile(2))
+      [] steps = 4 -> Step(SyncDir(1))
+      [] steps = 5 -> Step(TruncateFile(2, 1, "41"))
+      [] steps = 6 -> Step(Crash)
+      [] steps = 7 -> Step(TruncateFile(2, 1, "41"))
+      [] steps = 8 -> Step(SyncFile(2))
+      [] steps = 9 -> Step(TruncateFile(2, 2, "4100"))
+      [] steps = 10 -> Step(Crash)
+      [] steps = 11 -> Step(TruncateFile(2, 0, ""))
+      [] steps = 12 -> Step(SyncFile(2))
+      [] steps = 13 -> Step(Crash)
+      [] OTHER -> UNCHANGED ScenarioVars
+
+CopyRenameNext ==
+    CASE steps = 0 -> Step(CreateDir(1))
+      [] steps = 1 -> Step(SyncDir(1))
+      [] steps = 2 -> Step(CreateDir(2))
+      [] steps = 3 -> Step(CreateDir(3))
+      [] steps = 4 -> Step(SyncDir(1))
+      [] steps = 5 -> Step(CreateFile(4, "41"))
+      [] steps = 6 -> Step(SyncFile(4))
+      [] steps = 7 -> Step(SyncDir(2))
+      [] steps = 8 -> Step(CopyFile(4, 5, "41"))
+      [] steps = 9 -> Step(SyncDir(3))
+      [] steps = 10 -> Step(Crash)
+      [] steps = 11 -> Step(CopyFile(4, 5, "41"))
+      [] steps = 12 -> Step(SyncFile(5))
+      [] steps = 13 -> Step(MoveFromTo(4, 5))
+      [] steps = 14 -> Step(SyncDir(2))
+      [] steps = 15 -> Step(SyncDir(3))
+      [] steps = 16 -> Step(Crash)
+      [] OTHER -> UNCHANGED ScenarioVars
+
+PublicationCrashNext ==
+    CASE steps = 0 -> Step(CreateDir(1))
+      [] steps = 1 -> Step(SyncDir(1))
+      [] steps = 2 -> Step(PublishNew(2, "41"))
+      [] steps = 3 -> Step(Crash)
+      [] steps = 4 -> Step(PublishNew(2, "42"))
+      [] steps = 5 -> Step(SyncDir(1))
+      [] steps = 6 -> Step(Crash)
+      [] steps = 7 -> Step(RemoveFile(2))
+      [] steps = 8 -> Step(SyncDir(1))
+      [] steps = 9 -> Step(Crash)
+      [] OTHER -> UNCHANGED ScenarioVars
+
+RootSyncNext ==
+    CASE steps = 0 -> Step(CreateDir(1))
+      [] steps = 1 -> Step(CreateDir(2))
+      [] steps = 2 -> Step(SyncDir(1))
+      [] steps = 3 -> Step(RemoveTree(1))
+      [] steps = 4 -> Step(CreateFile(1, "41"))
+      [] steps = 5 -> Step(SyncRootFile(1))
+      [] steps = 6 -> Step(Crash)
+      [] steps = 7 -> Step(WriteFile(1, "42"))
+      [] steps = 8 -> Step(Crash)
+      [] OTHER -> UNCHANGED ScenarioVars
 
 ScenarioNext ==
     CASE Scenario = "double-name" -> DoubleNameNext
@@ -247,11 +329,36 @@ ScenarioNext ==
       [] Scenario = "file-over-unnamed-dir" -> FileOverUnnamedDirNext
       [] Scenario = "rename-over-stale-mark" -> RenameOverStaleMarkNext
       [] Scenario = "rename-keeps-old-dst" -> RenameKeepsOldDstNext
-      [] OTHER -> UNCHANGED vars
+      [] Scenario = "append-crash" -> AppendCrashNext
+      [] Scenario = "truncate-crash" -> TruncateCrashNext
+      [] Scenario = "copy-rename" -> CopyRenameNext
+      [] Scenario = "publication-crash" -> PublicationCrashNext
+      [] Scenario = "root-sync" -> RootSyncNext
+      [] OTHER -> UNCHANGED ScenarioVars
 
-ScenarioSpec == Init /\ [][ScenarioNext]_vars
+ScenarioInit == Init /\ steps = 0
+ScenarioSpec == ScenarioInit /\ [][ScenarioNext]_ScenarioVars
 
 SourceInodeSurvives == live[4] = Absent /\ live[5] = File(1) /\ liveData[1] = "A"
+At(p, value) == live[p].kind = "file" /\ ReadData(liveData, live[p].inode) = value
+
+\* Audience: internal.
+ScenarioWitness_AppendCrash == ~(Scenario = "append-crash" /\ steps = 10 /\ At(2, "4142"))
+
+\* Audience: internal.
+ScenarioWitness_TruncateCrash == ~(Scenario = "truncate-crash" /\ steps = 14 /\ At(2, ""))
+
+\* Audience: internal.
+ScenarioWitness_CopyRename == ~(
+    Scenario = "copy-rename" /\ steps = 17 /\ live[4] = Absent /\ At(5, "41"))
+
+\* Audience: internal.
+ScenarioWitness_PublicationCrash == ~(
+    Scenario = "publication-crash" /\ steps = 10 /\ live[2] = Absent)
+
+\* Audience: internal.
+ScenarioWitness_RootSync == ~(
+    Scenario = "root-sync" /\ steps = 9 /\ At(1, "41") /\ live[2] = Absent)
 
 \* Audience: internal.
 ScenarioWitness_RenameOverFile == ~(Scenario = "rename-over-file" /\ steps = 17 /\ SourceInodeSurvives)
@@ -404,6 +511,29 @@ ScenarioWitness_RenameKeepsOldDstChild == ~(
 
 \* Audience: internal.
 ScenarioExpected ==
+    /\ CASE Scenario = "append-crash" ->
+            /\ (steps = 6) => At(2, "4142")
+            /\ (steps = 7) => At(2, "41")
+            /\ (steps = 10) => At(2, "4142")
+         [] Scenario = "truncate-crash" ->
+            /\ (steps = 6) => At(2, "41")
+            /\ (steps = 7) => At(2, "4142")
+            /\ (steps = 10) => At(2, "4100")
+            /\ (steps = 11) => At(2, "41")
+            /\ (steps = 14) => At(2, "")
+         [] Scenario = "copy-rename" ->
+            /\ (steps = 9) => At(4, "41") /\ At(5, "41") /\ live[4].inode # live[5].inode
+            /\ (steps = 11) => At(4, "41") /\ At(5, "")
+            /\ (steps = 13) => At(5, "41")
+            /\ (steps = 17) => live[4] = Absent /\ At(5, "41") /\ live[5] = File(1)
+         [] Scenario = "publication-crash" ->
+            /\ (steps = 4) => live[2] = Absent
+            /\ (steps = 7) => At(2, "42")
+            /\ (steps = 10) => live[2] = Absent
+         [] Scenario = "root-sync" ->
+            /\ (steps = 6) => At(1, "41") /\ live[2] = Absent
+            /\ (steps = 9) => At(1, "41") /\ live[2] = Absent
+         [] OTHER -> TRUE
     /\ (Scenario = "rename-over-file" /\ steps = 9) => ~ENABLED MoveFromTo(4, 5)
     /\ (Scenario = "rename-over-file" /\ steps = 17) => SourceInodeSurvives
     /\ (Scenario = "double-name" /\ steps = 11) =>

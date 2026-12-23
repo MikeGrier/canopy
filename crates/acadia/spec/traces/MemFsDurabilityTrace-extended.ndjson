@@ -1,5 +1,7 @@
 {"event":"Metadata","paths":[1,2,3,4],"parents":[{"path":1,"parent":0},{"path":2,"parent":1},{"path":3,"parent":1},{"path":4,"parent":1}],"moves":[]}
+{"event":"Metadata","path":1,"kind":"absent"}
 {"event":"CreateDir","path":1}
+{"event":"Metadata","path":1,"kind":"dir"}
 {"event":"SyncDir","path":1}
 {"event":"Append","path":2,"suffix":"41","value":"41"}
 {"event":"Append","path":2,"suffix":"42","value":"4142"}

@@ -14,59 +14,19 @@ model refines and `OsFs` is verified against, with the theorems canopy relies on
 Defects found reviewing M3, fixed before the contract's refinement leans on the model. Settling
 each remedy is part of its item.
 
-- [ ] **MR-1** -- `copy_file`'s durability event is not recorded where its transition takes
-  effect. The copy runs as several chunked tree operations, each under its own acquisition of the
-  tree mutex, and the `CopyFile` event is recorded afterwards under a fresh acquisition, so a
-  concurrent mutation of the destination can be ordered wrongly in the log and no check of the log
-  can detect it. This breaks the recording rule in
-  [DESIGN-NOTES.md](DESIGN-NOTES.md#executions-are-checked-against-the-models), and the claim in
-  [DESIGN-NOTES.md](DESIGN-NOTES.md#memfs-durability-events-and-coverage-gaps) that mutations are
-  recorded under the tree mutex at their transition is false for copy; the remedy includes
-  superseding that claim.
+- [x] **MR-1** -- MemFs records the copy event at its single tree transition. -> [completed 2026-12-22](COMPLETED-CHECKLIST.md#mr-1-memfs-copy)
 
-- [ ] **MR-8** -- [MemFsDurability.tla](spec/MemFsDurability.tla) carries a step counter
-  (`steps`) and monotonically allocated inode numbers (`nextInode`), so states that differ only in
-  path length or allocation order never merge: the pattern that made canopy's models explode.
-  Allocate the smallest free inode (or use model-value inodes under a `SYMMETRY`) and bound the
-  exhaustive relation by its finite domains instead of a step count, keeping step counters only in
-  the scenario modules. Compare distinct state counts before and after.
+- [x] **MR-8** -- MemFsDurability uses finite domains and reuses the smallest free inode. -> [completed 2026-12-22](COMPLETED-CHECKLIST.md#mr-8)
 
-- [ ] **MR-5** -- The extended exhaustive configuration
-  ([MemFsDurability-Extended.cfg](spec/MemFsDurability-Extended.cfg)) has two paths and three
-  steps. It shows the new actions are well-formed; it is weak evidence that append, truncate, copy,
-  publication and root-file sync compose correctly with renames, removals and crashes. Grow it as
-  far as `MR-8` allows, and add scenarios, controls and probes for the new actions to
-  [MemFsScenarios.tla](spec/MemFsScenarios.tla).
+- [x] **MR-5** -- Extended durability scenarios, controls and probes compose with renames and crashes. -> [completed 2026-12-22](COMPLETED-CHECKLIST.md#mr-5)
 
-- [ ] **MR-3** -- `Metadata` events record reads, which change no durability state. `exists`
-  reaches them through `metadata`, so traces grow with read traffic while the model gains almost
-  nothing to check. The action was modeled because metadata had been listed as a coverage gap,
-  not because it carries evidence; decide whether reads belong in the durability trace at all,
-  keeping them only if they record an observed result the trace consumer checks.
+- [x] **MR-3** -- Durability traces omit ordinary metadata and exists reads. -> [completed 2026-12-22](COMPLETED-CHECKLIST.md#mr-3-durability-reads)
 
-- [ ] **MR-6** -- [vfs.rs](src/mem/vfs.rs) crossed the 32 KiB "large" threshold with the
-  durability recording, and `MF-2` adds to it. Look for a fracture point; split only if a clean one
-  exists.
+- [x] **MR-6** -- Extracted MemFs rename bookkeeping from vfs.rs. -> [completed 2026-12-22](COMPLETED-CHECKLIST.md#mr-6)
 
 ## M3C -- The durability contract
 
-- [ ] **DC-1** -- Write the `Vfs` durability contract as `spec/VfsDurability.tla`, a module with no
-  mechanism, per [DESIGN-NOTES.md](DESIGN-NOTES.md#acadia-states-a-durability-contract),
-  [DESIGN-NOTES.md](DESIGN-NOTES.md#the-durability-contract-is-whole-file-except-record-logs),
-  [DESIGN-NOTES.md](DESIGN-NOTES.md#an-unsynced-append-keeps-the-synced-bytes) and
-  [DESIGN-NOTES.md](DESIGN-NOTES.md#publication-is-one-contract-action): a live tree, its durable
-  state, and a nondeterministic crash. Cover every durability-relevant `Vfs` operation (write,
-  append, truncate, rename, file and directory creation and removal, copy, publication, file and
-  directory sync). State as named properties what a consumer relies on (a synced file under synced
-  names survives with its synced bytes; a rename leaves the old or the new destination, never a
-  mixture; an unsynced append keeps the synced bytes), give each permission a witness (an unsynced
-  change lost, an unsynced change kept, an append's tail, a leftover staging name), write the
-  no-stale-data assumption as an assumption, and check it exhaustively at two or three paths with
-  negative controls. No step counters and no allocated identities: state is per path, over finite
-  sets of paths and values, so equivalent trees are equal states and the reachable graph is finite
-  without a bound. Take the path topology as `MemFsDurability` does (`ParentTable`), so `DC-2`'s
-  mapping also works for topologies taken from traces, and write Apalache type annotations from the
-  start.
+- [x] **DC-1** -- Wrote the abstract Vfs durability contract with witnesses and negative controls. -> [completed 2026-12-22](COMPLETED-CHECKLIST.md#dc-1)
 
 - [ ] **DC-2** -- Write the refinement mapping from [MemFsDurability.tla](spec/MemFsDurability.tla)
   to `DC-1`'s contract, per
@@ -74,7 +34,31 @@ each remedy is part of its item.
   as a property both in the exhaustive configurations (the original and the extended relation) and
   in every `MemFsDurabilityTrace` configuration, with a negative control showing a broken mapping or
   a contract-violating action is caught. The mapping drops inode numbers; `MemFs`'s single-step
-  publication maps to the contract's one publication action.
+  publication maps to the contract's one publication action. Keep the conjunction and also name
+  its clauses as separate TLC invariants, so failures identify the mapping part that broke. The
+  exhaustive quotient also identifies symmetric sibling paths only where the topology and available
+  moves admit that swap. At empty subtrees it maps pending removal to no pending action and stale
+  synced data to no data; it clears same-file history unless pending history is rename or
+  publication. It drops replacement marks when no durable directory can consult them. Trace replay
+  retains recorded IDs. The paired transition
+  check in [MemFsDurabilityQuotient.tla](spec/MemFsDurabilityQuotient.tla) checks these facts across paired transitions.
+  File renames leave directory replacement bookkeeping unchanged, matching `MemFs`; a negative
+  control proves the action property rejects a file rename that marks either path replaced.
+
+  **Remaining gate:** Run a fresh, unbounded closure of [MemFsDurability-Extended.cfg](spec/MemFsDurability-Extended.cfg)
+  on the latest model. Use [run-tlc-resumable.ps1](../../tools/run-tlc-resumable.ps1) so the faster
+  host can checkpoint and resume it: `pwsh tools/run-tlc-resumable.ps1 -Spec crates/acadia/spec/MemFsDurability.tla -Config crates/acadia/spec/MemFsDurability-Extended.cfg -CheckpointMinutes 30`.
+  Choose workers and heap for that host; keep workers and fingerprint settings fixed when adding
+  `-Resume`. Do not resume the earlier checkpoint: it predates the current quotient and file-move
+  alignment changes. The bounded depth-8 probe is not a closure and cannot close this item.
+
+  **Handoff:** Transfer the working tree before switching hosts; do not assume origin contains these
+  uncommitted changes. The [original bounded config](spec/MemFsDurability.cfg), [item](spec/MemFsDurability-Item.cfg)
+  and [finite](spec/MemFsDurability-Finite.cfg) closures, paired [two-path](spec/MemFsDurabilityQuotient.cfg)
+  and [three-path](spec/MemFsDurabilityQuotient-Three.cfg) checks, all [trace configurations](spec/MemFsDurabilityTrace.tla),
+  and the [publication](spec/MemFsDurability-ContractControl.cfg) and [file-move](spec/MemFsDurability-FileMoveControl.cfg)
+  controls are already exercised; rerun them if their inputs change. After the extended closure passes,
+  check off and archive DC-2. The pinned toolchain is in [tla.instructions.md](../../.github/instructions/tla.instructions.md).
 
 - [ ] **DC-3** -- Write the record log's contract as `spec/RecordLog.tla`, per
   [DESIGN-NOTES.md](DESIGN-NOTES.md#the-record-log-is-a-layer-over-the-vfs-contract): it

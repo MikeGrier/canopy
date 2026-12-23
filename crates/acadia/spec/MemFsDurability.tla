@@ -9,57 +9,78 @@
 (* file. Removing a directory, empty or not, drops the carried snapshots at  *)
 (* or beneath it, marks its path replaced so a directory made there later    *)
 (* starts empty, and leaves the durable tree to its parent's next sync. A    *)
-(* crash replaces live names and bytes with their durable state.             *)
+(* crash replaces live names and bytes with their durable state. Exhaustive *)
+(* allocation takes the smallest free inode; a trace can supply a recorded  *)
+(* identity. The relation itself has no step counter.                       *)
 (***************************************************************************)
-EXTENDS Naturals, FiniteSets, Sequences
+EXTENDS Naturals, FiniteSets, Sequences, TLC
 
 CONSTANTS
+    \* @type: Set(Int);
     Paths,
+    \* @type: Set(Str);
     Values,
-    MaxSteps,
+    \* @type: Int;
+    MaxInodes,
+    \* @type: Int -> Int;
     ParentTable,
+    \* @type: Set({from: Int, to: Int, pairs: Set({old: Int, new: Int})});
     Moves,
+    \* @type: Str;
     Control
 
 ASSUME Paths \subseteq Nat \ {0}
 ASSUME Values # {}
-ASSUME MaxSteps \in Nat
+ASSUME MaxInodes \in Nat
 ASSUME DOMAIN ParentTable = Paths
 ASSUME \A p \in Paths : ParentTable[p] = 0 \/ ParentTable[p] \in Paths
 ASSUME Control \in {"none", "file-fsync-skips-data", "dir-fsync-fails-to-name",
                     "rename-loses-carried", "crash-keeps-live",
                     "removal-keeps-carried", "remove-tree-leaves-descendants",
-                    "remove-tree-is-durable", "removal-keeps-the-path", "rename-ignores-kind"}
+                    "remove-tree-is-durable", "removal-keeps-the-path", "rename-ignores-kind",
+                    "append-skips-data", "truncate-skips-zero-growth", "copy-aliases-source",
+                    "publish-skips-durable-data", "root-fsync-keeps-descendants",
+                    "file-rename-marks-replaced"}
 
 Absent == [kind |-> "absent", inode |-> 0]
 Directory == [kind |-> "dir", inode |-> 0]
 File(inode) == [kind |-> "file", inode |-> inode]
+Inodes == 1..MaxInodes
+MaxValueBytes == CHOOSE n \in {Len(value) \div 2 : value \in Values} :
+    \A m \in {Len(value) \div 2 : value \in Values} : m <= n
 Node == {Absent, Directory} \cup
-       {[kind |-> "file", inode |-> inode] : inode \in 1..MaxSteps}
+       {[kind |-> "file", inode |-> inode] : inode \in Inodes}
 None == "none"
 NoSnapshot == [p \in Paths |-> Absent]
 
 VARIABLES
+    \* @type: Int -> {kind: Str, inode: Int};
     live,
+    \* @type: Int -> {kind: Str, inode: Int};
     durable,
+    \* @type: Int -> Str;
     liveData,
+    \* @type: Int -> Str;
     durableData,
+    \* @type: Int -> (Int -> {kind: Str, inode: Int});
     carried,
+    \* @type: Set(Int);
     replaced,
-    nextInode,
-    steps
+    \* @type: Int -> {kind: Str, value: Seq(Str), tail: Bool, limit: Int};
+    abstractLive,
+    \* @type: Int -> {kind: Str, value: Seq(Str), tail: Bool, limit: Int};
+    abstractDurable,
+    \* @type: Int -> {kind: Str, value: Seq(Str), tail: Bool, limit: Int};
+    abstractSynced,
+    \* @type: Int -> Str;
+    abstractPending,
+    \* @type: Int -> Bool;
+    abstractSame,
+    \* @type: Int -> {kind: Str, value: Seq(Str), tail: Bool, limit: Int};
+    abstractStaging
 
-vars == <<live, durable, liveData, durableData, carried, replaced, nextInode, steps>>
-
-Init ==
-    /\ live = [p \in Paths |-> Absent]
-    /\ durable = [p \in Paths |-> Absent]
-    /\ liveData = [i \in 1..MaxSteps |-> None]
-    /\ durableData = [i \in 1..MaxSteps |-> None]
-    /\ carried = [p \in Paths |-> NoSnapshot]
-    /\ replaced = {}
-    /\ nextInode = 1
-    /\ steps = 0
+contract == <<abstractLive, abstractDurable, abstractSynced, abstractPending, abstractSame, abstractStaging>>
+vars == <<live, durable, liveData, durableData, carried, replaced, contract>>
 
 DefaultParent(p) ==
     CASE p = 1 -> 0
@@ -98,6 +119,11 @@ DefaultMoves == {
      pairs |-> {[old |-> 9, new |-> 13], [old |-> 10, new |-> 14]}]
 }
 
+ExtendedMoves == DefaultMoves \cup {
+    [from |-> 2, to |-> 3, pairs |-> {[old |-> 2, new |-> 3]}],
+    [from |-> 3, to |-> 2, pairs |-> {[old |-> 3, new |-> 2]}]
+}
+
 PresentSubtree(root, state) == [p \in Paths |->
     IF p \in Below(root) THEN state[p] ELSE Absent]
 
@@ -110,7 +136,8 @@ Rebase(snapshot, move) == [p \in Paths |->
 MoveSnapshot(from, move) ==
     LET old == IF \E p \in Paths : carried[from][p] # Absent
                THEN carried[from]
-               ELSE PresentSubtree(from, durable)
+               ELSE IF durable[from] = Directory /\ \A a \in Ancestors(from) \cup {from} : a \notin replaced
+                    THEN PresentSubtree(from, durable) ELSE NoSnapshot
     IN [p \in Paths |->
         IF \E pair \in move.pairs : pair.new = p
         THEN LET pair == CHOOSE pair \in move.pairs : pair.new = p
@@ -118,6 +145,179 @@ MoveSnapshot(from, move) ==
         ELSE Absent]
 
 SnapshotEmpty(snapshot) == \A p \in Paths : snapshot[p] = Absent
+
+Nodes(state) == UNION {IF state[p].kind = "file" THEN {state[p].inode} ELSE {} : p \in Paths}
+SnapshotInodes(snapshots) == UNION {Nodes(snapshots[p]) : p \in Paths}
+Keep(data, used) == [i \in Inodes |-> IF i \in used THEN data[i] ELSE None]
+ReadData(data, inode) == IF data[inode] = None THEN "" ELSE data[inode]
+
+RECURSIVE Bytes(_)
+\* @type: (Str) => Seq(Str);
+Bytes(value) ==
+    IF value = "" THEN <<>>
+    ELSE LET size == IF Len(value) = 1 THEN 1 ELSE 2
+             token == SubSeq(value, 1, size)
+         IN <<IF token = "00" THEN "0" ELSE token>> \o
+            IF size = Len(value) THEN <<>> ELSE Bytes(SubSeq(value, size + 1, Len(value)))
+ContractValues == {<<>>, <<"0">>} \cup {Bytes(value) : value \in Values}
+
+ProjectedLive == abstractLive
+ProjectedDurable == abstractDurable
+ProjectedSynced == abstractSynced
+ProjectedPending == abstractPending
+ProjectedSame == abstractSame
+ProjectedStaging == abstractStaging
+
+Vfs == INSTANCE VfsDurability WITH
+    Paths <- Paths,
+    Values <- ContractValues,
+    ParentTable <- ParentTable,
+    Moves <- Moves,
+    Staging <- {},
+    NoStaleData <- TRUE,
+    Control <- "none",
+    live <- ProjectedLive,
+    durable <- ProjectedDurable,
+    synced <- ProjectedSynced,
+    pending <- ProjectedPending,
+    same <- ProjectedSame,
+    staging <- ProjectedStaging
+
+CarriedCandidates(p) == {a \in Ancestors(p) : carried[a][p] # Absent}
+EffectiveDurable(p) ==
+    IF durable[p] # Absent \/ CarriedCandidates(p) = {} THEN durable[p]
+    ELSE LET a == CHOOSE a \in CarriedCandidates(p) :
+                    \A b \in CarriedCandidates(p) : Cardinality(Ancestors(b)) <= Cardinality(Ancestors(a))
+         IN carried[a][p]
+
+NodeKindsMatch(abstract, concrete) == abstract.kind = concrete.kind
+NodeDataMatches(abstract, concrete, data) ==
+    abstract.kind = "file" /\ concrete.kind = "file" =>
+        IF data[concrete.inode] = None THEN abstract.tail
+        ELSE abstract.tail \/ abstract.value = Bytes(data[concrete.inode])
+NodeMatches(abstract, concrete, data) ==
+    NodeKindsMatch(abstract, concrete) /\ NodeDataMatches(abstract, concrete, data)
+
+SyncedMatches(p) ==
+    LET data == ProjectedSynced[p]
+        node == IF live[p].kind = "file" THEN live[p] ELSE EffectiveDurable(p)
+    IN data.kind # "data" \/ data.tail \/ node.kind # "file" \/
+       (live[p].kind # "file" /\ ~ProjectedSame[p]) \/
+       (durableData[node.inode] # None /\ data.value = Bytes(durableData[node.inode]))
+
+\* Audience: internal. The abstract and concrete live names have the same kind at each path.
+LiveNamesMatch == \A p \in Paths : NodeKindsMatch(ProjectedLive[p], live[p])
+
+\* Audience: internal. Known abstract live file data equals the concrete live file's bytes.
+LiveDataMatches == \A p \in Paths : NodeDataMatches(ProjectedLive[p], live[p], liveData)
+
+\* Audience: internal. The abstract durable names match concrete names and carried snapshots.
+DurableNamesMatch == \A p \in Paths : NodeKindsMatch(ProjectedDurable[p], EffectiveDurable(p))
+
+\* Audience: internal. Known abstract durable data equals the effective concrete file's bytes.
+DurableDataMatches == \A p \in Paths : NodeDataMatches(ProjectedDurable[p], EffectiveDurable(p), durableData)
+
+\* Audience: internal. A known synced value agrees with the concrete file's durable bytes.
+SyncedDataMatches == \A p \in Paths : SyncedMatches(p)
+
+\* Audience: internal. Paths marked as the same live and durable file share the concrete inode.
+SameFileIdentityMatches == \A p \in Paths :
+    ProjectedSame[p] /\ live[p].kind = "file" /\ EffectiveDurable(p).kind = "file"
+    => live[p].inode = EffectiveDurable(p).inode
+
+\* Audience: internal. MemFs has no publication staging names to project.
+StagingMatches == \A p \in Paths : ProjectedStaging[p] = Vfs!NoData
+
+CrashDataMatches == \A p \in Paths : durable[p].kind = "file" =>
+    IF durableData[durable[p].inode] = None THEN ProjectedDurable'[p] = Vfs!File(Vfs!Unknown)
+    ELSE ProjectedDurable'[p] = Vfs!File(Vfs!Known(Bytes(durableData[durable[p].inode])))
+
+\* Audience: internal. The abstract state names exactly the mechanism's effective tree and
+\* preserves known data; unknown whole-file data can resolve to concrete bytes.
+ContractMatches ==
+    /\ LiveNamesMatch
+    /\ LiveDataMatches
+    /\ DurableNamesMatch
+    /\ DurableDataMatches
+    /\ SyncedDataMatches
+    /\ SameFileIdentityMatches
+    /\ StagingMatches
+
+Init ==
+    /\ live = [p \in Paths |-> Absent]
+    /\ durable = [p \in Paths |-> Absent]
+    /\ liveData = [i \in Inodes |-> None]
+    /\ durableData = [i \in Inodes |-> None]
+    /\ carried = [p \in Paths |-> NoSnapshot]
+    /\ replaced = {}
+    /\ Vfs!Init
+
+DurableInodes(state, snapshots) == Nodes(state) \cup SnapshotInodes(snapshots)
+FreeInodes == Inodes \ (Nodes(live) \cup DurableInodes(durable, carried))
+Fresh == CHOOSE i \in FreeInodes : \A j \in FreeInodes : i <= j
+
+ReferencedInodes == Nodes(live) \cup DurableInodes(durable, carried)
+ViewPath(p, swapped) == IF ~swapped THEN p ELSE CASE p = 2 -> 3 [] p = 3 -> 2 [] OTHER -> p
+SwapMove(move) == [from |-> ViewPath(move.from, TRUE), to |-> ViewPath(move.to, TRUE),
+    pairs |-> {[old |-> ViewPath(pair.old, TRUE), new |-> ViewPath(pair.new, TRUE)] : pair \in move.pairs}]
+AvailableMoves == {move \in Moves :
+    /\ move.from \in Paths
+    /\ move.to \in Paths
+    /\ \A pair \in move.pairs : pair.old \in Paths /\ pair.new \in Paths}
+\* The three-path topology admits swapping its root children and available moves.
+SiblingSwap == Paths = {1, 2, 3} /\ Parent(1) = 0 /\ Parent(2) = 1 /\ Parent(3) = 1 /\
+    \A move \in AvailableMoves : SwapMove(move) \in AvailableMoves
+OccurrenceKeys(i, swapped) ==
+    {<<ViewPath(p, swapped), "live", 0>> : p \in {q \in Paths : live[q].kind = "file" /\ live[q].inode = i}}
+    \cup {<<ViewPath(p, swapped), "durable", 0>> : p \in {q \in Paths : durable[q].kind = "file" /\ durable[q].inode = i}}
+    \cup {<<ViewPath(pair[2], swapped), "carried", ViewPath(pair[1], swapped)>> : pair \in {x \in Paths \X Paths :
+        carried[x[1]][x[2]].kind = "file" /\ carried[x[1]][x[2]].inode = i}}
+RoleRank(role) == CASE role = "live" -> 0 [] role = "durable" -> 1 [] OTHER -> 2
+KeyBefore(a, b) ==
+    a[1] < b[1] \/ (a[1] = b[1] /\ (RoleRank(a[2]) < RoleRank(b[2]) \/
+        (RoleRank(a[2]) = RoleRank(b[2]) /\ a[3] < b[3])))
+FirstOccurrence(i, swapped) == CHOOSE key \in OccurrenceKeys(i, swapped) :
+    \A other \in OccurrenceKeys(i, swapped) : key = other \/ KeyBefore(key, other)
+CanonicalInodeIn(i, swapped) == 1 + Cardinality({j \in ReferencedInodes :
+    KeyBefore(FirstOccurrence(j, swapped), FirstOccurrence(i, swapped))})
+CanonicalInode(i) == CanonicalInodeIn(i, FALSE)
+CanonicalNode(node, swapped) == IF node.kind = "file" THEN File(CanonicalInodeIn(node.inode, swapped)) ELSE node
+CanonicalTree(tree, swapped) == [p \in Paths |-> CanonicalNode(tree[ViewPath(p, swapped)], swapped)]
+CanonicalCarried(swapped) == [a \in Paths |-> [p \in Paths |-> CanonicalNode(carried[ViewPath(a, swapped)][ViewPath(p, swapped)], swapped)]]
+CanonicalData(data, swapped) == {<<CanonicalInodeIn(i, swapped), data[i]>> : i \in ReferencedInodes}
+ViewMap(state, swapped) == [p \in Paths |-> state[ViewPath(p, swapped)]]
+\* No live or effective durable name or carried snapshot remains at or below the path.
+QuotientPathEmpty(p) ==
+    \A q \in Below(p) : live[q] = Absent /\ EffectiveDurable(q) = Absent /\ SnapshotEmpty(carried[q])
+PendingKey(pending) == [p \in Paths |->
+    IF pending[p] = "remove" /\ QuotientPathEmpty(p) THEN "none" ELSE pending[p]]
+SyncedKey(synced) == [p \in Paths |-> IF QuotientPathEmpty(p) THEN Vfs!NoData ELSE synced[p]]
+SameKey(same, pending) == [p \in Paths |->
+    IF QuotientPathEmpty(p) /\ pending[p] \notin {"rename", "publish"} THEN FALSE ELSE same[p]]
+\* A replacement mark is consulted only for a durable directory fallback; carried snapshots win.
+ReplacementPathInert(p) ==
+    /\ durable[p] # Directory
+    /\ EffectiveDurable(p) # Directory
+ReplacedKey(markers) == {p \in markers : ~ReplacementPathInert(p)}
+QuotientPending == PendingKey(abstractPending)
+QuotientSynced == SyncedKey(abstractSynced)
+QuotientSame == SameKey(abstractSame, abstractPending)
+QuotientReplaced == ReplacedKey(replaced)
+CanonicalContract(swapped) == <<ViewMap(abstractLive, swapped), ViewMap(abstractDurable, swapped),
+    ViewMap(QuotientSynced, swapped), ViewMap(QuotientPending, swapped), ViewMap(QuotientSame, swapped), ViewMap(abstractStaging, swapped)>>
+QuotientViewIn(swapped) == <<CanonicalTree(live, swapped), CanonicalTree(durable, swapped), CanonicalData(liveData, swapped),
+    CanonicalData(durableData, swapped), CanonicalCarried(swapped), {ViewPath(p, swapped) : p \in QuotientReplaced}, CanonicalContract(swapped)>>
+
+\* Audience: internal. Exhaustive states quotient inode renamings and symmetric sibling paths.
+QuotientView == IF SiblingSwap THEN {QuotientViewIn(FALSE), QuotientViewIn(TRUE)} ELSE QuotientViewIn(FALSE)
+
+\* Audience: internal. The quotient never merges distinct inode identities or splits one identity.
+QuotientPreservesIdentity == \A i, j \in ReferencedInodes :
+    /\ ((i = j) <=> (CanonicalInode(i) = CanonicalInode(j)))
+    /\ (SiblingSwap => ((i = j) <=> (CanonicalInodeIn(i, TRUE) = CanonicalInodeIn(j, TRUE))))
+
+\* Audience: internal. The three-path exhaustive quotient exercises the symmetric sibling orientation.
+QuotientUsesSiblingSwap == SiblingSwap /\ QuotientPreservesIdentity
 
 Materialize(root, snapshot, state) == [p \in Paths |->
     IF p \in Below(root) THEN snapshot[p]
@@ -133,106 +333,116 @@ DropCarriedUnder(p) ==
 ParentLive(parent) == IF parent = 0 THEN TRUE ELSE live[parent] = Directory
 
 CreateDir(p) ==
-    /\ steps < MaxSteps
     /\ live[p] = Absent
     /\ ParentLive(Parent(p))
     /\ live' = [live EXCEPT ![p] = Directory]
-    /\ steps' = steps + 1
-    /\ UNCHANGED <<durable, liveData, durableData, carried, replaced, nextInode>>
+    /\ UNCHANGED <<durable, liveData, durableData, carried, replaced>>
 
-CreateFile(p, value) ==
-    /\ steps < MaxSteps
+CreateFileAt(p, value, inode) ==
     /\ value \in Values
     /\ live[p] = Absent
     /\ ParentLive(Parent(p))
-    /\ nextInode <= MaxSteps
-    /\ live' = [live EXCEPT ![p] = File(nextInode)]
-    /\ liveData' = [liveData EXCEPT ![nextInode] = value]
-    /\ nextInode' = nextInode + 1
-    /\ steps' = steps + 1
-    /\ UNCHANGED <<durable, durableData, carried, replaced>>
+    /\ inode \in FreeInodes
+    /\ live' = [live EXCEPT ![p] = File(inode)]
+    /\ liveData' = [liveData EXCEPT ![inode] = value]
+    /\ durableData' = [durableData EXCEPT ![inode] = None]
+    /\ UNCHANGED <<durable, carried, replaced>>
+
+CreateFile(p, value) ==
+    /\ FreeInodes # {}
+    /\ CreateFileAt(p, value, Fresh)
 
 WriteFile(p, value) ==
-    /\ steps < MaxSteps
     /\ value \in Values
     /\ live[p].kind = "file"
     /\ liveData' = [liveData EXCEPT ![live[p].inode] = value]
-    /\ steps' = steps + 1
-    /\ UNCHANGED <<live, durable, durableData, carried, replaced, nextInode>>
+    /\ UNCHANGED <<live, durable, durableData, carried, replaced>>
+
+AppendFileAt(p, suffix, value, inode) ==
+    IF live[p] = Absent THEN CreateFileAt(p, value, inode) /\ value = suffix
+    ELSE /\ live[p].kind = "file"
+         /\ value \in Values
+         /\ value = ReadData(liveData, live[p].inode) \o suffix
+         /\ liveData' = IF Control = "append-skips-data" THEN liveData
+                        ELSE [liveData EXCEPT ![live[p].inode] = value]
+         /\ UNCHANGED <<live, durable, durableData, carried, replaced>>
 
 AppendFile(p, suffix, value) ==
-    IF live[p] = Absent THEN CreateFile(p, value) /\ value = suffix
-    ELSE /\ steps < MaxSteps
-         /\ live[p].kind = "file"
-         /\ value \in Values
-         /\ value = liveData[live[p].inode] \o suffix
-         /\ liveData' = [liveData EXCEPT ![live[p].inode] = value]
-         /\ steps' = steps + 1
-         /\ UNCHANGED <<live, durable, durableData, carried, replaced, nextInode>>
+    IF live[p] = Absent
+    THEN /\ FreeInodes # {}
+         /\ AppendFileAt(p, suffix, value, Fresh)
+    ELSE AppendFileAt(p, suffix, value, 0)
 
 RECURSIVE Zeros(_)
 Zeros(n) == IF n = 0 THEN "" ELSE "00" \o Zeros(n - 1)
 
 TruncateFile(p, len, value) ==
-    /\ steps < MaxSteps
     /\ live[p].kind = "file"
     /\ len \in Nat
     /\ value \in Values
-    /\ LET old == liveData[live[p].inode]
+    /\ LET old == ReadData(liveData, live[p].inode)
        IN value = IF len * 2 <= Len(old)
                   THEN IF len = 0 THEN "" ELSE SubSeq(old, 1, len * 2)
                   ELSE old \o Zeros(len - Len(old) \div 2)
-    /\ liveData' = [liveData EXCEPT ![live[p].inode] = value]
-    /\ steps' = steps + 1
-    /\ UNCHANGED <<live, durable, durableData, carried, replaced, nextInode>>
+    /\ liveData' = IF Control = "truncate-skips-zero-growth"
+                       /\ len * 2 > Len(ReadData(liveData, live[p].inode))
+                   THEN liveData ELSE [liveData EXCEPT ![live[p].inode] = value]
+    /\ UNCHANGED <<live, durable, durableData, carried, replaced>>
 
-CopyFile(from, to, value) ==
+CopyFileAt(from, to, value, inode) ==
     /\ from # to
     /\ live[from].kind = "file"
     /\ live[to].kind = "file" => live[to].inode # live[from].inode
-    /\ value = liveData[live[from].inode]
-    /\ IF live[to] = Absent THEN CreateFile(to, value)
+    /\ value = ReadData(liveData, live[from].inode)
+    /\ IF live[to] = Absent /\ Control = "copy-aliases-source"
+       THEN /\ live' = [live EXCEPT ![to] = live[from]]
+            /\ UNCHANGED <<durable, liveData, durableData, carried, replaced>>
+       ELSE IF live[to] = Absent THEN CreateFileAt(to, value, inode)
        ELSE IF live[to].kind = "file" THEN WriteFile(to, value)
        ELSE FALSE
 
-PublishNew(p, value) ==
-    /\ steps < MaxSteps
+CopyFile(from, to, value) ==
+    IF live[to] = Absent
+    THEN /\ FreeInodes # {}
+         /\ CopyFileAt(from, to, value, Fresh)
+    ELSE CopyFileAt(from, to, value, 0)
+
+PublishNewAt(p, value, inode) ==
     /\ value \in Values
     /\ live[p] = Absent
     /\ ParentLive(Parent(p))
-    /\ nextInode <= MaxSteps
-    /\ live' = [live EXCEPT ![p] = File(nextInode)]
-    /\ liveData' = [liveData EXCEPT ![nextInode] = value]
-    /\ durableData' = [durableData EXCEPT ![nextInode] = value]
-    /\ nextInode' = nextInode + 1
-    /\ steps' = steps + 1
+    /\ inode \in FreeInodes
+    /\ live' = [live EXCEPT ![p] = File(inode)]
+    /\ liveData' = [liveData EXCEPT ![inode] = value]
+    /\ durableData' = IF Control = "publish-skips-durable-data" THEN durableData
+                      ELSE [durableData EXCEPT ![inode] = value]
     /\ UNCHANGED <<durable, carried, replaced>>
 
+PublishNew(p, value) ==
+    /\ FreeInodes # {}
+    /\ PublishNewAt(p, value, Fresh)
+
 Metadata(p, kind) ==
-    /\ steps < MaxSteps
     /\ live[p].kind = kind
-    /\ steps' = steps + 1
-    /\ UNCHANGED <<live, durable, liveData, durableData, carried, replaced, nextInode>>
+    /\ UNCHANGED <<live, durable, liveData, durableData, carried, replaced>>
 
 RemoveFile(p) ==
-    /\ steps < MaxSteps
     /\ live[p].kind = "file"
     /\ live' = [live EXCEPT ![p] = Absent]
-    /\ steps' = steps + 1
-    /\ UNCHANGED <<durable, liveData, durableData, carried, replaced, nextInode>>
+    /\ liveData' = Keep(liveData, Nodes(live'))
+    /\ durableData' = Keep(durableData, Nodes(live') \cup DurableInodes(durable, carried))
+    /\ UNCHANGED <<durable, carried, replaced>>
 
 RemoveEmptyDir(p) ==
-    /\ steps < MaxSteps
     /\ live[p] = Directory
     /\ \A q \in DirectChildren(p) : live[q] = Absent
     /\ live' = [live EXCEPT ![p] = Absent]
     /\ carried' = DropCarriedUnder(p)
     /\ replaced' = MarkReplaced(p)
-    /\ steps' = steps + 1
-    /\ UNCHANGED <<durable, liveData, durableData, nextInode>>
+    /\ durableData' = Keep(durableData, Nodes(live') \cup DurableInodes(durable, carried'))
+    /\ UNCHANGED <<durable, liveData>>
 
 RemoveTree(p) ==
-    /\ steps < MaxSteps
     /\ live[p] = Directory
     /\ live' = IF Control = "remove-tree-leaves-descendants"
                THEN [live EXCEPT ![p] = Absent]
@@ -242,28 +452,31 @@ RemoveTree(p) ==
                   ELSE durable
     /\ carried' = DropCarriedUnder(p)
     /\ replaced' = MarkReplaced(p)
-    /\ steps' = steps + 1
-    /\ UNCHANGED <<liveData, durableData, nextInode>>
+    /\ liveData' = Keep(liveData, Nodes(live'))
+    /\ durableData' = Keep(durableData, Nodes(live') \cup DurableInodes(durable', carried'))
 
 SyncFile(p) ==
-    /\ steps < MaxSteps
     /\ live[p].kind = "file"
     /\ durableData' = IF Control = "file-fsync-skips-data"
                       THEN durableData
-                      ELSE [durableData EXCEPT ![live[p].inode] = liveData[live[p].inode]]
-    /\ steps' = steps + 1
-    /\ UNCHANGED <<live, durable, liveData, carried, replaced, nextInode>>
+                      ELSE LET value == ReadData(liveData, live[p].inode)
+                           IN [durableData EXCEPT ![live[p].inode] =
+                               IF value = "" /\ value \notin Values THEN None ELSE value]
+    /\ UNCHANGED <<live, durable, liveData, carried, replaced>>
 
 SyncRootFile(p) ==
     /\ Parent(p) = 0
-    /\ steps < MaxSteps
     /\ live[p].kind = "file"
-    /\ durableData' = IF Control = "file-fsync-skips-data"
-                      THEN durableData
-                      ELSE [durableData EXCEPT ![live[p].inode] = liveData[live[p].inode]]
-    /\ durable' = [durable EXCEPT ![p] = live[p]]
-    /\ steps' = steps + 1
-    /\ UNCHANGED <<live, liveData, carried, replaced, nextInode>>
+    /\ durable' = [q \in Paths |->
+        IF q = p THEN live[p]
+        ELSE IF q \in Below(p) /\ Control # "root-fsync-keeps-descendants" THEN Absent
+        ELSE durable[q]]
+    /\ LET synced == IF Control = "file-fsync-skips-data" THEN durableData
+                     ELSE LET value == ReadData(liveData, live[p].inode)
+                          IN [durableData EXCEPT ![live[p].inode] =
+                              IF value = "" /\ value \notin Values THEN None ELSE value]
+       IN durableData' = Keep(synced, Nodes(live) \cup DurableInodes(durable', carried))
+    /\ UNCHANGED <<live, liveData, carried, replaced>>
 
 RemoveSubtree(state, root) == [p \in Paths |->
     IF p \in Below(root) THEN Absent ELSE state[p]]
@@ -349,7 +562,8 @@ RefreshedSnapshot(p) == [q \in Paths |->
 SyncIntoCarried(p) ==
     /\ OwnNeedsCarried(p)
     /\ carried' = [carried EXCEPT ![p] = RefreshedSnapshot(p)]
-    /\ UNCHANGED <<live, durable, liveData, durableData, replaced, nextInode>>
+    /\ durableData' = Keep(durableData, Nodes(live) \cup DurableInodes(durable, carried'))
+    /\ UNCHANGED <<live, durable, liveData, replaced>>
 
 SyncIntoDurable(p) ==
     /\ ~OwnNeedsCarried(p)
@@ -357,18 +571,12 @@ SyncIntoDurable(p) ==
     /\ carried' = [q \in Paths |->
         IF q \in DirectChildren(p) THEN NoSnapshot ELSE carried[q]]
     /\ replaced' = replaced \ {q \in Paths : q = p \/ Parent(q) = p}
-    /\ UNCHANGED <<live, liveData, durableData, nextInode>>
+    /\ durableData' = Keep(durableData, Nodes(live) \cup DurableInodes(durable', carried'))
+    /\ UNCHANGED <<live, liveData>>
 
 SyncDir(p) ==
-    /\ steps < MaxSteps
     /\ live[p] = Directory
     /\ SyncIntoCarried(p) \/ SyncIntoDurable(p)
-    /\ steps' = steps + 1
-
-AvailableMoves == {move \in Moves :
-    /\ move.from \in Paths
-    /\ move.to \in Paths
-    /\ \A pair \in move.pairs : pair.old \in Paths /\ pair.new \in Paths}
 
 CompatibleDestination(source, destination) ==
     IF Control = "rename-ignores-kind" THEN destination \in {Absent, Directory}
@@ -384,7 +592,6 @@ MovedCarried(move, captured) == [q \in Paths |->
     ELSE carried[q]]
 
 Move(move) ==
-    /\ steps < MaxSteps
     /\ move \in Moves
     /\ live[move.from].kind \in {"file", "dir"}
     /\ \A pair \in move.pairs : live[pair.old] # Absent <=> pair.old \in Below(move.from)
@@ -403,41 +610,68 @@ Move(move) ==
           /\ carried' = IF live[move.from] = Directory
                        THEN MovedCarried(move, captured)
                        ELSE carried
-          /\ replaced' = replaced \cup {move.from, move.to}
-    /\ steps' = steps + 1
-    /\ UNCHANGED <<durable, liveData, durableData, nextInode>>
+          /\ replaced' = IF live[move.from] = Directory \/ Control = "file-rename-marks-replaced"
+                          THEN replaced \cup {move.from, move.to} ELSE replaced
+          /\ liveData' = Keep(liveData, Nodes(live'))
+          /\ durableData' = Keep(durableData, Nodes(live') \cup DurableInodes(durable, carried'))
+    /\ UNCHANGED durable
 
 Crash ==
-    /\ steps < MaxSteps
     /\ live' = IF Control = "crash-keeps-live" THEN live ELSE durable
-    /\ liveData' = IF Control = "crash-keeps-live" THEN liveData ELSE durableData
     /\ carried' = [p \in Paths |-> NoSnapshot]
     /\ replaced' = {}
-    /\ steps' = steps + 1
-    /\ UNCHANGED <<durable, durableData, nextInode>>
+    /\ liveData' = IF Control = "crash-keeps-live" THEN Keep(liveData, Nodes(live'))
+                   ELSE [i \in Inodes |->
+                       IF i \notin Nodes(durable) THEN None
+                       ELSE IF durableData[i] = None /\ "" \in Values THEN ""
+                       ELSE durableData[i]]
+    /\ durableData' = Keep(durableData, Nodes(live') \cup DurableInodes(durable, carried'))
+    /\ UNCHANGED durable
 
 Next ==
-    \/ \E p \in Paths : CreateDir(p) \/ RemoveEmptyDir(p) \/ RemoveTree(p)
-    \/ \E p \in Paths, value \in Values : CreateFile(p, value) \/ WriteFile(p, value)
-    \/ \E p \in Paths : RemoveFile(p) \/ SyncFile(p) \/ SyncDir(p)
-    \/ \E move \in AvailableMoves : Move(move)
-    \/ Crash
+    /\ \/ \E p \in Paths : (CreateDir(p) /\ Vfs!CreateDir(p))
+                         \/ (RemoveEmptyDir(p) /\ Vfs!RemoveDir(p))
+                         \/ (RemoveTree(p) /\ Vfs!RemoveTree(p))
+       \/ \E p \in Paths, value \in Values :
+            (CreateFile(p, value) /\ Vfs!Write(p, Bytes(value))) \/
+            (WriteFile(p, value) /\ Vfs!Write(p, Bytes(value)))
+       \/ \E p \in Paths : (RemoveFile(p) /\ Vfs!RemoveFile(p))
+                         \/ ((IF Parent(p) = 0 THEN SyncRootFile(p) ELSE SyncFile(p)) /\ Vfs!SyncFile(p))
+                         \/ (SyncDir(p) /\ Vfs!SyncDir(p))
+       \/ \E move \in AvailableMoves : Move(move) /\ Vfs!Move(move)
+       \/ Crash /\ Vfs!Crash /\ ContractMatches' /\ CrashDataMatches
 
 ExtendedNext ==
-    \/ \E p \in Paths : CreateDir(p) \/ RemoveEmptyDir(p) \/ RemoveTree(p)
-    \/ \E p \in Paths, value \in Values : CreateFile(p, value) \/ WriteFile(p, value)
-    \/ \E p \in Paths, suffix, value \in Values : AppendFile(p, suffix, value)
-    \/ \E p \in Paths, len \in 0..MaxSteps, value \in Values : TruncateFile(p, len, value)
-    \/ \E from, to \in Paths, value \in Values : CopyFile(from, to, value)
-    \/ \E p \in Paths, value \in Values : PublishNew(p, value)
-    \/ \E p \in Paths : Metadata(p, live[p].kind)
-    \/ \E p \in Paths : RemoveFile(p) \/ SyncDir(p)
-    \/ \E p \in Paths : IF Parent(p) = 0 THEN SyncRootFile(p) ELSE SyncFile(p)
-    \/ \E move \in AvailableMoves : Move(move)
-    \/ Crash
+    /\ \/ \E p \in Paths : (CreateDir(p) /\ Vfs!CreateDir(p))
+                         \/ (RemoveEmptyDir(p) /\ Vfs!RemoveDir(p))
+                         \/ (RemoveTree(p) /\ Vfs!RemoveTree(p))
+       \/ \E p \in Paths, value \in Values :
+            (CreateFile(p, value) /\ Vfs!Write(p, Bytes(value))) \/
+            (WriteFile(p, value) /\ Vfs!Write(p, Bytes(value)))
+       \/ \E p \in Paths, suffix, value \in Values :
+            AppendFile(p, suffix, value) /\ Vfs!AppendFile(p, Bytes(suffix))
+       \/ \E p \in Paths, len \in 0..MaxValueBytes, value \in Values :
+            TruncateFile(p, len, value) /\ Vfs!Truncate(p, len)
+       \/ \E from, to \in Paths, value \in Values : CopyFile(from, to, value) /\ Vfs!Copy(from, to)
+       \/ \E p \in Paths, value \in Values : PublishNew(p, value) /\ Vfs!PublishNew(p, Bytes(value))
+       \/ \E p \in Paths : (RemoveFile(p) /\ Vfs!RemoveFile(p))
+                         \/ (SyncDir(p) /\ Vfs!SyncDir(p))
+       \/ \E p \in Paths : ((IF Parent(p) = 0 THEN SyncRootFile(p) ELSE SyncFile(p)) /\ Vfs!SyncFile(p))
+       \/ \E move \in AvailableMoves : Move(move) /\ Vfs!Move(move)
+       \/ Crash /\ Vfs!Crash /\ ContractMatches' /\ CrashDataMatches
 
 Spec == Init /\ [][Next]_vars
 ExtendedSpec == Init /\ [][ExtendedNext]_vars
+
+FileMoveReplacementUnchanged == \A move \in AvailableMoves :
+    (Move(move) /\ live[move.from].kind = "file") => replaced' = replaced
+
+\* Audience: internal. A file rename leaves directory replacement bookkeeping unchanged.
+FileMovePreservesReplacement == [][FileMoveReplacementUnchanged]_vars
+
+\* Audience: internal. Every concrete action has its public contract action and its projected
+\* names and data agree with the mechanism's effective durable state.
+VfsDurabilityRefined == [][ContractMatches /\ ContractMatches' /\ FileMoveReplacementUnchanged]_vars
 
 \* Audience: internal.
 LiveAndDurableTyped ==
@@ -446,21 +680,27 @@ LiveAndDurableTyped ==
 
 \* Audience: internal.
 DataTyped ==
-    /\ liveData \in [1..MaxSteps -> Values \cup {None}]
-    /\ durableData \in [1..MaxSteps -> Values \cup {None}]
+    /\ liveData \in [Inodes -> Values \cup {None}]
+    /\ durableData \in [Inodes -> Values \cup {None}]
 
 \* Audience: internal.
-CountersTyped ==
-    /\ nextInode \in 1..MaxSteps + 1
-    /\ steps \in 0..MaxSteps
+InodesTyped ==
+    /\ \A p \in Paths : live[p].kind = "file" => live[p].inode \in Inodes
+    /\ \A p \in Paths : durable[p].kind = "file" => durable[p].inode \in Inodes
+    /\ \A p, q \in Paths : carried[p][q].kind = "file" => carried[p][q].inode \in Inodes
 
 \* Audience: internal.
 DurableDataOwned ==
-    \A i \in 1..MaxSteps :
-        durableData[i] = None \/ \E p \in Paths :
-            durable[p].kind = "file" /\ durable[p].inode = i
+    \A i \in Inodes :
+        durableData[i] = None \/ i \in Nodes(live) \cup DurableInodes(durable, carried)
 
-TypeOK == LiveAndDurableTyped /\ DataTyped /\ CountersTyped /\ DurableDataOwned
+\* Audience: internal. A removed last live name drops its live bytes.
+NoOrphanLiveData == \A i \in Inodes : liveData[i] # None => i \in Nodes(live)
+
+TypeOK == LiveAndDurableTyped /\ DataTyped /\ InodesTyped /\ DurableDataOwned
+
+\* Checker-only bound for the larger topology; the relation itself is finite without it.
+WithinSix == TLCGet("level") <= 6
 
 \* Audience: internal. Every surviving live file has bytes, and a durable file keeps durable bytes.
 FileDataOwned ==

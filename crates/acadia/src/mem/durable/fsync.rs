@@ -48,6 +48,17 @@ impl MemFs {
             Resolved::File(id) => {
                 let bytes = live_data.get(&id).cloned().unwrap_or_default();
                 refs.durable_data.insert(id, bytes);
+                #[cfg(feature = "model-trace")]
+                let mut durable_nodes = if parents.is_empty() {
+                    match durable.get(name) {
+                        Some(node @ Node::Dir(_)) => {
+                            super::super::durability_trace::subtree(&trace, &parts, node)
+                        }
+                        _ => Vec::new(),
+                    }
+                } else {
+                    Vec::new()
+                };
                 if parents.is_empty()
                     && !matches!(durable.get(name), Some(Node::File(existing)) if *existing == id)
                 {
@@ -57,26 +68,24 @@ impl MemFs {
                     }
                 }
                 #[cfg(feature = "model-trace")]
-                if let Some(path) = super::super::durability_trace::path(&trace, &parts)
-                    && let Some(trace) = &trace
-                {
-                    trace.record_with_gap(
+                if let Some(path) = super::super::durability_trace::path(&trace, &parts) {
+                    if parents.is_empty() {
+                        durable_nodes.retain(|entry| entry.path != path);
+                        durable_nodes.insert(
+                            0,
+                            super::super::durability_trace::node(path, Some(&Node::File(id))),
+                        );
+                    }
+                    super::super::durability_trace::record(
+                        &trace,
                         crate::model_trace::DurabilityAction::SyncFile { path },
                         Vec::new(),
-                        if parents.is_empty() {
-                            vec![super::super::durability_trace::node(
-                                path,
-                                Some(&Node::File(id)),
-                            )]
-                        } else {
-                            Vec::new()
-                        },
+                        durable_nodes,
                         Vec::new(),
                         vec![super::super::durability_trace::data(
                             id,
                             refs.durable_data.get(&id).expect("synced file data"),
                         )],
-                        None,
                     );
                 }
             }

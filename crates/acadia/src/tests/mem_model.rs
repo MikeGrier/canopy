@@ -12,6 +12,10 @@ use super::*;
 enum Action {
     CreateDir(&'static str),
     Write(&'static str, &'static [u8]),
+    Append(&'static str, &'static [u8]),
+    Truncate(&'static str, u64),
+    Copy(&'static str, &'static str),
+    Publish(&'static str, &'static [u8]),
     RemoveFile(&'static str),
     RemoveDir(&'static str),
     RemoveDirAll(&'static str),
@@ -25,6 +29,10 @@ impl fmt::Display for Action {
         match self {
             Action::CreateDir(path) => write!(formatter, "create-dir {path}"),
             Action::Write(path, _) => write!(formatter, "write {path}"),
+            Action::Append(path, _) => write!(formatter, "append {path}"),
+            Action::Truncate(path, len) => write!(formatter, "truncate {path} {len}"),
+            Action::Copy(from, to) => write!(formatter, "copy {from} -> {to}"),
+            Action::Publish(path, _) => write!(formatter, "publish {path}"),
             Action::RemoveFile(path) => write!(formatter, "remove-file {path}"),
             Action::RemoveDir(path) => write!(formatter, "remove-dir {path}"),
             Action::RemoveDirAll(path) => write!(formatter, "remove-dir-all {path}"),
@@ -40,14 +48,28 @@ enum Expected<'a> {
     Missing(&'a str),
     File(&'a str, &'a [u8]),
     Dir(&'a str),
+    Distinct(&'a str, &'a str),
 }
 
 fn replay(name: &str, actions: &[Action], expected: &[Expected<'_>]) {
+    replay_checked(name, actions, &[], expected);
+}
+
+fn replay_checked(
+    name: &str,
+    actions: &[Action],
+    checkpoints: &[(usize, Expected<'_>)],
+    expected: &[Expected<'_>],
+) {
     let mut fs = durability_fs();
     for (step, action) in actions.iter().enumerate() {
         let result = match action {
             Action::CreateDir(path) => fs.create_dir(Path::new(path)),
             Action::Write(path, contents) => fs.write(Path::new(path), contents),
+            Action::Append(path, contents) => fs.append(Path::new(path), contents),
+            Action::Truncate(path, len) => fs.truncate(Path::new(path), *len),
+            Action::Copy(from, to) => fs.copy_file(Path::new(from), Path::new(to)).map(|_| ()),
+            Action::Publish(path, contents) => fs.publish_new(Path::new(path), contents),
             Action::RemoveFile(path) => fs.remove_file(Path::new(path)),
             Action::RemoveDir(path) => fs.remove_dir(Path::new(path)),
             Action::RemoveDirAll(path) => fs.remove_dir_all(Path::new(path)),
@@ -63,25 +85,46 @@ fn replay(name: &str, actions: &[Action], expected: &[Expected<'_>]) {
             "{name} step {step} ({action}) failed: {result:?}"
         );
         fs.audit_refs();
+        for (at, projection) in checkpoints {
+            if *at == step + 1 {
+                assert_projection(&fs, name, projection);
+            }
+        }
     }
     validate_durability(&fs);
     for projection in expected {
-        match projection {
-            Expected::Missing(path) => assert!(
-                !fs.exists(Path::new(path)).unwrap(),
-                "{name}: {path} survived unexpectedly"
-            ),
-            Expected::File(path, contents) => assert_eq!(
-                fs.read(Path::new(path)).unwrap(),
-                *contents,
-                "{name}: wrong contents at {path}"
-            ),
-            Expected::Dir(path) => assert_eq!(
-                fs.metadata(Path::new(path)).unwrap().file_type,
-                FileType::Dir,
-                "{name}: {path} is not a directory"
-            ),
+        assert_projection(&fs, name, projection);
+    }
+}
+
+fn assert_projection(fs: &MemFs, name: &str, projection: &Expected<'_>) {
+    match projection {
+        Expected::Missing(path) => {
+            let path = Path::new(path);
+            match fs.read(path) {
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        VfsErrorKind::NotFound | VfsErrorKind::NotADirectory
+                    ) => {}
+                result => panic!("{name}: {path:?} survived unexpectedly: {result:?}"),
+            }
         }
+        Expected::File(path, contents) => assert_eq!(
+            fs.read(Path::new(path)).unwrap(),
+            *contents,
+            "{name}: wrong contents at {path}"
+        ),
+        Expected::Dir(path) => assert_eq!(
+            fs.metadata(Path::new(path)).unwrap().file_type,
+            FileType::Dir,
+            "{name}: {path} is not a directory"
+        ),
+        Expected::Distinct(left, right) => assert_ne!(
+            fs.file_inodes(Path::new(left)).unwrap().0,
+            fs.file_inodes(Path::new(right)).unwrap().0,
+            "{name}: {left} and {right} share an inode"
+        ),
     }
 }
 
@@ -108,7 +151,13 @@ fn mem_model_double_name_after_a_one_parent_sync() {
             Action::Rename(from, to) => fs.rename(Path::new(from), Path::new(to)).unwrap(),
             Action::Fsync(path) => fs.fsync(Path::new(path)).unwrap(),
             Action::Crash => fs = fs.simulate_restart(),
-            Action::RemoveFile(_) | Action::RemoveDir(_) | Action::RemoveDirAll(_) => {
+            Action::Append(_, _)
+            | Action::Truncate(_, _)
+            | Action::Copy(_, _)
+            | Action::Publish(_, _)
+            | Action::RemoveFile(_)
+            | Action::RemoveDir(_)
+            | Action::RemoveDirAll(_) => {
                 unreachable!()
             }
         }
@@ -408,6 +457,124 @@ fn mem_model_directory_removal_traces() {
         ]
         .concat(),
         &recreated_empty,
+    );
+}
+
+#[test]
+fn mem_model_extended_actions_compose_with_crashes_and_renames() {
+    replay_checked(
+        "append keeps only the synced bytes across a crash",
+        &[
+            Action::CreateDir("/d"),
+            Action::Fsync("/d"),
+            Action::Append("/d/l", b"A"),
+            Action::Fsync("/d"),
+            Action::Fsync("/d/l"),
+            Action::Append("/d/l", b"B"),
+            Action::Crash,
+            Action::Append("/d/l", b"B"),
+            Action::Fsync("/d/l"),
+            Action::Crash,
+        ],
+        &[(7, Expected::File("/d/l", b"A"))],
+        &[Expected::File("/d/l", b"AB")],
+    );
+
+    replay_checked(
+        "truncate shrink and zero growth are live until synced",
+        &[
+            Action::CreateDir("/d"),
+            Action::Fsync("/d"),
+            Action::Write("/d/l", b"AB"),
+            Action::Fsync("/d/l"),
+            Action::Fsync("/d"),
+            Action::Truncate("/d/l", 1),
+            Action::Crash,
+            Action::Truncate("/d/l", 1),
+            Action::Fsync("/d/l"),
+            Action::Truncate("/d/l", 2),
+            Action::Crash,
+            Action::Truncate("/d/l", 0),
+            Action::Fsync("/d/l"),
+            Action::Crash,
+        ],
+        &[
+            (6, Expected::File("/d/l", b"A")),
+            (7, Expected::File("/d/l", b"AB")),
+            (10, Expected::File("/d/l", b"A\0")),
+            (11, Expected::File("/d/l", b"A")),
+        ],
+        &[Expected::File("/d/l", b"")],
+    );
+
+    replay_checked(
+        "a copy names a distinct inode, then a rename replaces it with the source",
+        &[
+            Action::CreateDir("/d"),
+            Action::Fsync("/d"),
+            Action::CreateDir("/d/l"),
+            Action::CreateDir("/d/r"),
+            Action::Fsync("/d"),
+            Action::Write("/d/l/f", b"A"),
+            Action::Fsync("/d/l/f"),
+            Action::Fsync("/d/l"),
+            Action::Copy("/d/l/f", "/d/r/f"),
+            Action::Fsync("/d/r"),
+            Action::Crash,
+            Action::Copy("/d/l/f", "/d/r/f"),
+            Action::Fsync("/d/r/f"),
+            Action::Rename("/d/l/f", "/d/r/f"),
+            Action::Fsync("/d/l"),
+            Action::Fsync("/d/r"),
+            Action::Crash,
+        ],
+        &[
+            (9, Expected::Distinct("/d/l/f", "/d/r/f")),
+            (11, Expected::File("/d/r/f", b"")),
+            (13, Expected::File("/d/r/f", b"A")),
+        ],
+        &[Expected::Missing("/d/l/f"), Expected::File("/d/r/f", b"A")],
+    );
+
+    replay_checked(
+        "publication syncs bytes but not the name, and removal can make it durable",
+        &[
+            Action::CreateDir("/d"),
+            Action::Fsync("/d"),
+            Action::Publish("/d/l", b"A"),
+            Action::Crash,
+            Action::Publish("/d/l", b"B"),
+            Action::Fsync("/d"),
+            Action::Crash,
+            Action::RemoveFile("/d/l"),
+            Action::Fsync("/d"),
+            Action::Crash,
+        ],
+        &[
+            (4, Expected::Missing("/d/l")),
+            (7, Expected::File("/d/l", b"B")),
+        ],
+        &[Expected::Missing("/d/l")],
+    );
+
+    replay_checked(
+        "root-file sync replaces a durable directory without retaining descendants",
+        &[
+            Action::CreateDir("/d"),
+            Action::CreateDir("/d/l"),
+            Action::Fsync("/d"),
+            Action::RemoveDirAll("/d"),
+            Action::Write("/d", b"A"),
+            Action::Fsync("/d"),
+            Action::Crash,
+            Action::Write("/d", b"B"),
+            Action::Crash,
+        ],
+        &[
+            (6, Expected::Missing("/d/l")),
+            (7, Expected::File("/d", b"A")),
+        ],
+        &[Expected::File("/d", b"A"), Expected::Missing("/d/l")],
     );
 }
 

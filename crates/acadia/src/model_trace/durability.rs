@@ -46,7 +46,7 @@ pub struct DataValue {
     pub value: String,
 }
 
-/// A mutation of MemFs, or an explicit gap in the durability model.
+/// A mutation or explicit observation of MemFs, or a gap in the durability model.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "event", rename_all = "PascalCase")]
 pub enum DurabilityAction {
@@ -80,6 +80,7 @@ pub enum DurabilityAction {
         path: u32,
         value: String,
     },
+    /// An explicitly recorded observation; ordinary `Vfs::metadata` and `exists` do not emit it.
     Metadata {
         path: u32,
         kind: String,

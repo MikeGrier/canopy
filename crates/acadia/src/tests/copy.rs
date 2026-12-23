@@ -7,7 +7,7 @@
 use std::sync::atomic::AtomicUsize;
 
 use super::*;
-use crate::{COPY_CHUNK_BYTES, DirEntry, Metadata};
+use crate::{COPY_CHUNK_BYTES, DirEntry, LockMode, LockSpan, Metadata};
 
 /// `len` bytes that differ from one position to the next, so a copy that drops, repeats or
 /// reorders a chunk cannot match.
@@ -227,6 +227,69 @@ fn mem_copy_refuses_two_names_of_the_same_inode() {
     assert_kind(fs.copy_file(&source, &target), VfsErrorKind::InvalidInput);
     assert_eq!(fs.read(&source).unwrap(), b"one");
     assert_eq!(fs.read(&target).unwrap(), b"one");
+}
+
+#[test]
+fn mem_copy_is_one_checked_transition_before_a_waiting_destination_write() {
+    use std::sync::{Arc, Mutex, mpsc};
+
+    let fs = MemFs::new();
+    let other = fs.another_process();
+    let source = Path::new("/source");
+    let target = Path::new("/target");
+    let bytes = pattern(2 * COPY_CHUNK_BYTES + 7);
+    fs.write(source, &bytes).unwrap();
+    fs.write(target, b"old").unwrap();
+    let (checked, checking) = mpsc::channel();
+    let (release, paused) = mpsc::channel::<()>();
+    let paused = Mutex::new(paused);
+    let checks = Arc::new(AtomicUsize::new(0));
+    let hook_checks = Arc::clone(&checks);
+    fs.after_lock_check(move || {
+        if hook_checks.fetch_add(1, Ordering::Relaxed) == 0 {
+            checked.send(()).unwrap();
+            paused.lock().unwrap().recv().unwrap();
+        }
+    });
+    std::thread::scope(|scope| {
+        let copy = scope.spawn(|| fs.copy_file(source, target));
+        checking.recv().unwrap();
+        let (attempted, attempting) = mpsc::channel();
+        let write = scope.spawn(move || {
+            attempted.send(()).unwrap();
+            other.write(target, b"writer")
+        });
+        attempting.recv().unwrap();
+        release.send(()).unwrap();
+        assert_eq!(copy.join().unwrap().unwrap(), bytes.len() as u64);
+        write.join().unwrap().unwrap();
+    });
+    assert_eq!(checks.load(Ordering::Relaxed), 2);
+    assert_eq!(fs.read(target).unwrap(), b"writer");
+    assert_eq!(fs.read(source).unwrap(), bytes);
+}
+
+#[test]
+fn mem_copy_checks_source_and_destination_locks_without_mutation() {
+    let fs = MemFs::new();
+    let source = Path::new("/source");
+    let target = Path::new("/target");
+    fs.write(source, b"source").unwrap();
+    fs.write(target, b"old").unwrap();
+    let source_lock = fs
+        .try_lock(source, LockMode::Exclusive, LockSpan::File)
+        .unwrap();
+    assert_kind(fs.copy_file(source, target), VfsErrorKind::Locked);
+    assert_eq!(fs.read(target).unwrap(), b"old");
+    drop(source_lock);
+    let target_lock = fs
+        .try_lock(target, LockMode::Shared, LockSpan::File)
+        .unwrap();
+    assert_kind(fs.copy_file(source, target), VfsErrorKind::Locked);
+    assert_eq!(fs.read(target).unwrap(), b"old");
+    drop(target_lock);
+    assert_eq!(fs.copy_file(source, target).unwrap(), 6);
+    assert_eq!(fs.read(target).unwrap(), b"source");
 }
 
 /// Runs `body` against a [`FaultyFs`] over each backend, with `fault` on the copy's

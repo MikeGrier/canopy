@@ -557,8 +557,6 @@ impl Vfs for MemFs {
         let parts = split_path(path, "metadata")?;
         let guard = self.tree();
         let node = node_at(&guard.live, &parts, "metadata", path);
-        #[cfg(feature = "model-trace")]
-        dt::metadata(&guard.durability, &parts, &node);
         match node? {
             Node::File(id) => Ok(Metadata {
                 file_type: FileType::File,

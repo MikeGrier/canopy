@@ -1,0 +1,6 @@
+{"event":"Metadata","paths":[1,2],"parents":[{"path":1,"parent":0},{"path":2,"parent":0}],"moves":[]}
+{"event":"CreateFile","path":1,"value":"41"}
+{"event":"WriteFile","path":1,"value":"41"}
+{"event":"RemoveFile","path":1}
+{"event":"CreateFile","path":2,"value":"42"}
+{"event":"SyncFile","path":2,"durableData":[{"inode":1,"value":"42"}]}
