@@ -267,3 +267,9 @@ formal model, queued as `FM-2.1`/`FM-2.2` in [crates/canopy/CHECKLIST.md](crates
 - [x] <a id="swap-type-annotations"></a><a id="fix-2"></a>**FIX-2** -- Add staged-swap type information and pass Apalache typechecking.
 - [x] <a id="aborted-shards"></a><a id="fix-3"></a>**FIX-3** -- Remove the five aborted pair-gate shards from the model branch.
 - [x] <a id="audience-tags"></a><a id="fix-4"></a>**FIX-4** -- Tag the two checked properties and pass the audience-tag gate.
+
+## Moved 2026-12-23 -- Crash outcomes through Acadia and Canopy
+
+- [x] <a id="crash-1"></a>**CRASH-1** -- Modeled selectable Acadia crash outcomes and their contract refinement; see [acadia's archive](crates/acadia/COMPLETED-CHECKLIST.md#mf-1-outcomes).
+- [x] <a id="crash-2"></a>**CRASH-2** -- Implemented Acadia crash policies, path rules, outcome iteration and trace selection; see [acadia's archive](crates/acadia/COMPLETED-CHECKLIST.md#mf-2-outcomes).
+- [x] <a id="crash-3"></a>**CRASH-3** -- Ran Canopy's loss and retention sweeps and exhausted small log-recovery scenarios; see [canopy's archive](crates/canopy/COMPLETED-CHECKLIST.md#g-7).

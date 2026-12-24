@@ -1235,3 +1235,25 @@ Rust records replacement marks only for directory removals and directory moves. 
 live names and inode references but not directory replacement history. The trace captures the move's
 kind and live observations, not the mark itself, so the model's action property guards the alignment
 directly; a mutation that marks file moves must violate it.
+
+## <a id="zero-length-append-has-no-torn-tail"></a>Zero-length append has no torn tail
+
+The canonical decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#zero-length-append-has-no-torn-tail).
+The selectable crash model exposed a zero-length append that created an abstract torn tail with
+zero bound. That let a subsequent truncate treat known bytes as if they were indeterminate, and
+gave the concrete model an empty outcome that did not preserve a known synced prefix. A known
+empty append has no suffix to tear; a previous indeterminate tail is distinct and remains
+bounded by its existing limit. The data relation must enumerate each permitted concrete value
+rather than choosing an arbitrary member of the intersection for shared inode names.
+
+## <a id="memfs-crash-rules-select-at-restart"></a>MemFs crash rules select at restart
+
+The canonical decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#memfs-crash-rules-select-at-restart).
+Crash effects cannot be another `FaultOp`: the fault schedule would consume calls before a crash,
+and a failed operation cannot describe a surviving name or a partly persisted append. The policy
+therefore lives beside operation rules and is applied while the process table and tree are held.
+An explicit live descendant needs its ancestors to be reachable, so those live ancestors are
+retained without changing the default for their other children. A named alias cannot give an
+inode two different contents; explicit rules take precedence over defaults, and incompatible
+explicit selections are refused. The iterator resolves each combination against the same
+mechanism and deduplicates by resulting names and bytes.

@@ -370,6 +370,10 @@ imported here.
 > `MonitorError::Stopped` makes no claim that the log was truncated; while the store is
 > fenced every monitor operation reports `StoreError::RecoveryRequired` instead.
 
+> **SUPERSEDED in part, 2026-12-23, by "Crash recovery checks retained and lost state" below.**
+> The crash-sweep bullet's fsync-only scope is superseded; fsync sweeps also run with unsynced
+> changes retained.
+
 - **A transaction that may have passed its commit point fences the whole store.** Every
   handle to a store shares one "unresolved" flag with the writer gate. `apply_transaction`
   rolls back a failure it can prove happened before `prepare` (staging swept, ingested blobs
@@ -6555,3 +6559,13 @@ The composition is checked beside them and is not a claim that their determinist
 are Acadia's. The controls and witnesses for this boundary are in
 [CanopyDurability.cfg](spec/CanopyDurability.cfg) and its sibling configurations. Rationale is
 in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#g6-durability-composition).
+
+## <a id="crash-recovery-checks-retained-and-lost-state"></a>Crash recovery checks retained and lost state, 2026-12-23
+
+Canopy's phase-boundary sweeps run over live state, a crash that loses all unsynced changes, and
+a crash that retains all of them. Fsync faults are swept under both crash policies: loss detects
+missing durability, while retention checks recovery when the failed sync's bytes survive. Small
+record-log scenarios enumerate every distinct resolution of an unsynced tail, including prefixes
+and zeros, for commit, publication and directory debt. A prepare frame is the commit point: only
+its complete frame rolls forward; each torn or zero-filled alternative rolls back. Rationale is
+in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#crash-recovery-checks-retained-and-lost-state).

@@ -100,6 +100,7 @@ impl Vfs for MemFs {
             live_refs,
             next_inode,
             dirty,
+            pending,
             ..
         } = &mut *guard;
         let dir = dir_of_mut(live, parents, "write", path)?;
@@ -115,6 +116,7 @@ impl Vfs for MemFs {
                 let old_len = live_data.get(&id).map_or(0, Vec::len);
                 let touched = old_len.max(contents.len()) as u64;
                 holds.check(id, Access::Write, 0, touched, "write", path)?;
+                pending.insert(id, super::crash::Pending::Whole);
                 live_data.insert(id, contents.to_vec());
                 #[cfg(feature = "model-trace")]
                 dt::write(&trace, &parts, id, contents, false);
@@ -122,6 +124,7 @@ impl Vfs for MemFs {
             }
             None => {
                 let id = next_id(next_inode, "write", path)?;
+                pending.insert(id, super::crash::Pending::Whole);
                 live_data.insert(id, contents.to_vec());
                 dir.insert(name.clone(), Node::File(id));
                 *refs.entry(id).or_default() += 1;
@@ -152,10 +155,12 @@ impl Vfs for MemFs {
         let Inner {
             live,
             live_data,
+            durable_data,
             refs,
             live_refs,
             next_inode,
             dirty,
+            pending,
             ..
         } = &mut *guard;
         let dir = dir_of_mut(live, parents, "append", path)?;
@@ -172,6 +177,11 @@ impl Vfs for MemFs {
                 let old_len = bytes.len() as u64;
                 let new_len = old_len + contents.len() as u64;
                 holds.check(id, Access::Write, old_len, new_len, "append", path)?;
+                pending.entry(id).or_insert_with(|| {
+                    super::crash::Pending::Append(
+                        durable_data.get(&id).cloned().unwrap_or_default(),
+                    )
+                });
                 bytes.extend_from_slice(contents);
                 #[cfg(feature = "model-trace")]
                 dt::append(&trace, &parts, id, contents, bytes);
@@ -179,6 +189,7 @@ impl Vfs for MemFs {
             }
             None => {
                 let id = next_id(next_inode, "append", path)?;
+                pending.insert(id, super::crash::Pending::Append(Vec::new()));
                 live_data.insert(id, contents.to_vec());
                 dir.insert(name.clone(), Node::File(id));
                 *refs.entry(id).or_default() += 1;
@@ -215,7 +226,10 @@ impl Vfs for MemFs {
         #[cfg(feature = "model-trace")]
         let trace = guard.durability.clone();
         let Inner {
-            live, live_data, ..
+            live,
+            live_data,
+            pending,
+            ..
         } = &mut *guard;
         let dir = dir_of_mut(live, parents, "truncate", path)?;
         match dir.get(name) {
@@ -227,6 +241,7 @@ impl Vfs for MemFs {
             )),
             Some(Node::File(id)) => {
                 let id = *id;
+                pending.insert(id, super::crash::Pending::Whole);
                 let bytes = live_data.entry(id).or_default();
                 let (low, high) = (bytes.len().min(new_len), bytes.len().max(new_len));
                 holds.check(id, Access::Write, low as u64, high as u64, "truncate", path)?;
@@ -284,6 +299,7 @@ impl Vfs for MemFs {
             refs,
             live_refs,
             dirty,
+            pending,
             ..
         } = &mut *guard;
         let mut refs = Refs {
@@ -306,7 +322,7 @@ impl Vfs for MemFs {
             )),
             Some(Node::File(_)) => {
                 if let Some(Node::File(id)) = dir.remove(name) {
-                    unlink_live(live_refs, live_data, id);
+                    unlink_live(live_refs, live_data, pending, id);
                     refs.release(id);
                 }
                 mark(dirty, parents, name);
@@ -467,6 +483,7 @@ impl Vfs for MemFs {
             refs,
             live_refs,
             dirty,
+            pending,
             ..
         } = &mut *guard;
         let mut refs = Refs {
@@ -502,7 +519,7 @@ impl Vfs for MemFs {
             let mut ids = Vec::new();
             collect_ids(&sub, &mut ids);
             for id in ids {
-                unlink_live(live_refs, live_data, id);
+                unlink_live(live_refs, live_data, pending, id);
                 refs.release(id);
             }
             // Records for directories that no longer exist only cost memory.

@@ -69,6 +69,7 @@ pub(super) fn copy(fs: &MemFs, from: &Path, to: &Path) -> VfsResult<u64> {
         live_refs,
         next_inode,
         dirty,
+        pending,
         ..
     } = &mut *guard;
     let id = if let Some(id) = target {
@@ -82,6 +83,7 @@ pub(super) fn copy(fs: &MemFs, from: &Path, to: &Path) -> VfsResult<u64> {
         mark(dirty, parents, name);
         id
     };
+    pending.insert(id, super::crash::Pending::Whole);
     let bytes = live_data.entry(id).or_default();
     *bytes = data;
     #[cfg(feature = "model-trace")]

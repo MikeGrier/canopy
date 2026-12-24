@@ -83,7 +83,7 @@ mod tests;
 pub use fault::{
     Corruption, Fault, FaultGate, FaultOp, FaultPolicy, FaultyFs, PathMatcher, PathPredicate, When,
 };
-pub use mem::MemFs;
+pub use mem::{CrashOutcome, CrashPolicy, MemFs};
 pub use os::OsFs;
 pub use record_log::{RecordLog, RecordLogError};
 #[cfg(canopy_loom)]

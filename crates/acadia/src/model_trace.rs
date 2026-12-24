@@ -15,7 +15,8 @@ use crate::{LockMode, LockSpan};
 pub(crate) mod durability;
 pub(crate) mod record_log;
 pub use durability::{
-    DataValue, DurabilityAction, DurabilityEvent, DurabilityTrace, MovePair, NodeValue, ParentEntry,
+    CrashChoice, DataValue, DurabilityAction, DurabilityEvent, DurabilityTrace, MovePair,
+    NodeValue, ParentEntry,
 };
 pub use record_log::{RecordLogAction, RecordLogEvent, RecordLogRecord, RecordLogTrace};
 

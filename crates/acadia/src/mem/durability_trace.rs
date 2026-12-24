@@ -319,6 +319,9 @@ pub(super) fn crash_after(
     before: Snapshot,
     live: &BTreeMap<OsString, Node>,
     data: &HashMap<u64, Vec<u8>>,
+    durable: &BTreeMap<OsString, Node>,
+    durable_data: &HashMap<u64, Vec<u8>>,
+    choices: Option<Vec<crate::model_trace::CrashChoice>>,
 ) {
     let after = crash_before(trace, live, data);
     let mut live = Vec::new();
@@ -342,11 +345,29 @@ pub(super) fn crash_after(
             });
         }
     }
+    let (durable, durable_data) = if choices.is_some() {
+        let nodes = crash_before(trace, durable, durable_data)
+            .into_values()
+            .map(|(node, _)| node)
+            .collect();
+        let mut data: Vec<_> = durable_data
+            .iter()
+            .map(|(id, bytes)| self::data(*id, bytes))
+            .collect();
+        data.sort_by_key(|entry| entry.inode);
+        (nodes, data)
+    } else {
+        (Vec::new(), Vec::new())
+    };
     trace.record(
-        DurabilityAction::Crash,
+        if let Some(choices) = choices {
+            DurabilityAction::CrashOutcome { choices }
+        } else {
+            DurabilityAction::Crash
+        },
         live,
-        Vec::new(),
+        durable,
         live_data,
-        Vec::new(),
+        durable_data,
     );
 }

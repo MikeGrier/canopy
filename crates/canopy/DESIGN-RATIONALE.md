@@ -1547,3 +1547,13 @@ The old directory debt had no boundary between groups of paths written in one ap
 all surviving legacy paths into one record preserves every intent; new records retain the
 append's actual group. Rejected: automatic conversion without a version barrier, and in-place
 rewriting before the barrier, both of which leave an older reader able to misread the new format.
+
+## <a id="crash-recovery-checks-retained-and-lost-state"></a>Crash recovery checks retained and lost state
+
+The canonical decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#crash-recovery-checks-retained-and-lost-state).
+A process restart over live state checks recovery logic but does not prove an fsync. Loss checks
+that proof; retention checks the separate case where an operation's bytes survive without its
+acknowledgment. Enumerating a small log tail rather than sampling it catches the boundary between
+a final torn frame and a complete prepare. The three store logs are separate recovery inputs, so
+each gets its own fixture and exhaustive tail instead of a combined fixture that could hide which
+one recovery touched.

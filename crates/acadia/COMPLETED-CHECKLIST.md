@@ -1506,3 +1506,30 @@ Verify: `cargo test -p acadia`; `cargo test -p acadia --all-features -- record_l
 
 > **CROSS-COMPONENT HANDOFF:** next work is in component `crates/canopy` -> `Gated` -> `G-5`
 > (adopt acadia's record log for canopy's three logs). See [CHECKLIST.md](../canopy/CHECKLIST.md).
+
+## Moved 2026-12-23 -- Selectable MemFs crash outcomes
+
+### <a id="mf-1-outcomes"></a>MF-1 -- Modeled selectable crash outcomes and checked their contract refinement. *(completed 2026-12-23)*
+
+[MemFsDurabilityOutcomes.tla](spec/MemFsDurabilityOutcomes.tla) selects each path's loss or
+retention, and each inode's concrete resolution, independently of the fixed default crash.
+[MemFsCrashOutcomes.tla](spec/MemFsCrashOutcomes.tla) defines synced bytes, live bytes, append
+prefixes, zeros and empty data; an append never drops a known nonempty synced prefix. Every
+permitted concrete resolution is enumerated, including shared inode names. The separate
+configurations check both two-path choices and witnesses for each non-default outcome.
+[VfsDurability.tla](spec/VfsDurability.tla) distinguishes an empty known append from an existing
+unknown tail, so a zero-length append cannot invent indeterminate bytes.
+
+### <a id="mf-2-outcomes"></a>MF-2 -- Implemented crash policies, path rules, an exhaustive iterator and trace validation. *(completed 2026-12-23)*
+
+[crash.rs](src/mem/crash.rs) exposes `CrashPolicy` and `CrashOutcome`: default loss, live
+retention, append tears at a byte offset, zeros and empty contents. `FaultPolicy` configures
+crash-time rules without consuming operation fault schedules; explicit impossible outcomes are
+refused before ending process views. The iterator applies each combination to the same mechanism
+and deduplicates resulting names and bytes. [MemFsDurabilityTrace.tla](spec/MemFsDurabilityTrace.tla)
+replays selected choices and offsets, while old crash events retain their fixed default shape.
+Tests cover each policy, named paths, independent combinations, process endings and record-log
+recovery over torn and zero-filled tails.
+
+> **CROSS-COMPONENT HANDOFF:** next work is in component `crates/canopy` -> `Gated` -> `G-7`
+> (run canopy's crash tests under the new outcomes). See [CHECKLIST.md](../canopy/CHECKLIST.md).

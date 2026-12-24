@@ -38,15 +38,7 @@ Each item here names the event it waits on; it joins a milestone once that event
 
 - [x] **G-6.3** -- Added G-6 controls and witnesses and recorded the decision to keep the baselines separate. -> [completed 2026-12-23](COMPLETED-CHECKLIST.md#g-63)
 
-- [ ] **G-7** -- Run canopy's crash and recovery tests under the crash outcomes `MemFs` can now
-  produce ([DESIGN-NOTES.md](../acadia/DESIGN-NOTES.md#memfs-produces-every-permitted-crash-outcome)):
-  each test under the policy that keeps every unsynced change as well as the default, the record
-  logs under torn and zero-filled tails, and the small recovery scenarios under every permitted
-  outcome. Treat each new failure as a possible canopy defect, not a test to relax. Waits on
-  acadia's `MF-2`.
-
-  > **CROSS-COMPONENT PREREQUISITE:** `crates/acadia` -> `M3M` -> `MF-2` must land first. See
-  > [CHECKLIST.md](../acadia/CHECKLIST.md).
+- [x] **G-7** -- Ran crash sweeps under loss and retention and exhausted small record-log recovery outcomes. -> [completed 2026-12-23](COMPLETED-CHECKLIST.md#g-7)
 
 ## M9+ -- Concrete Canopy schema migrations
 

@@ -5,7 +5,7 @@ use std::sync::OnceLock;
 
 use super::lock_trace_validation::{Tlc, Verdict, artifact_dir};
 use crate::model_trace::{DurabilityAction, DurabilityTrace};
-use crate::{MemFs, Vfs, VfsErrorKind};
+use crate::{CrashOutcome, CrashPolicy, MemFs, PathMatcher, Vfs, VfsErrorKind};
 
 static TLC: OnceLock<Option<Tlc>> = OnceLock::new();
 
@@ -38,6 +38,44 @@ pub(super) fn assert_modeled(trace: &DurabilityTrace) {
     if let Some(verdict) = validate(trace) {
         assert_eq!(verdict, Verdict::Accepted);
     }
+}
+
+#[test]
+fn selected_outcomes_are_recorded_and_replay_with_their_exact_offset() {
+    for outcome in [
+        CrashOutcome::Lose,
+        CrashOutcome::Keep,
+        CrashOutcome::Prefix(1),
+        CrashOutcome::Zeros(1),
+    ] {
+        let path = Path::new("file");
+        let fs = MemFs::new();
+        let trace = fs.trace_durability().unwrap();
+        fs.write(path, b"A").unwrap();
+        fs.fsync(path).unwrap();
+        fs.append(path, b"BC").unwrap();
+        let policy = CrashPolicy::lose().rule(PathMatcher::exact(path), outcome);
+        let fs = fs.simulate_restart_with(&policy).unwrap();
+        let event = trace.events().pop().unwrap();
+        let DurabilityAction::CrashOutcome { choices } = event.action else {
+            panic!("missing crash choices");
+        };
+        assert_eq!(choices.len(), 1);
+        assert_eq!(choices[0].outcome, outcome.name());
+        assert_eq!(choices[0].at, outcome.at());
+        assert_eq!(fs.read(path).unwrap().first(), Some(&b'A'));
+        assert_modeled(&trace);
+    }
+    let path = Path::new("file");
+    let fs = MemFs::new();
+    let trace = fs.trace_durability().unwrap();
+    fs.write(path, b"A").unwrap();
+    fs.fsync(path).unwrap();
+    fs.write(path, b"BC").unwrap();
+    let policy = CrashPolicy::lose().rule(PathMatcher::exact(path), CrashOutcome::Nothing);
+    let fs = fs.simulate_restart_with(&policy).unwrap();
+    assert!(fs.read(path).unwrap().is_empty());
+    assert_modeled(&trace);
 }
 
 #[test]

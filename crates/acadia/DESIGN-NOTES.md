@@ -3162,3 +3162,25 @@ higher named directory is removed. Syncing a root directory names that root. The
 contract transitions; no MemFs inode, carried snapshot, or replacement set is exposed to a
 consumer. Publication maps to one contract publication action, and a negative control that skips
 MemFs's durable publication data must violate the refinement.
+
+## <a id="zero-length-append-has-no-torn-tail"></a>Zero-length append has no torn tail, 2026-12-23
+
+A crash after an unsynced append that added no bytes cannot create an indeterminate tail when the
+current file's data is known. The contract's known prefix is then the only resolution inside that
+append; an unknown tail inherited from an earlier crash can still be carried forward, but with its
+existing bound. The synced append prefix is never lost: a selected empty outcome is possible only
+when that prefix is empty. The selectable MemFs model makes the concrete inode data an existential
+choice, so distinct prefixes and zero-filled tails are checked, not just one representative.
+Rationale is in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#zero-length-append-has-no-torn-tail).
+
+## <a id="memfs-crash-rules-select-at-restart"></a>MemFs crash rules select at restart, 2026-12-23
+
+`CrashPolicy` is a separate effect in `FaultPolicy`: its default and first-matching path rules
+are evaluated when `MemFs` restarts, never on a `Vfs` call and never against an operation fault's
+schedule. `MemFs::simulate_restart_with` returns an error for an impossible explicit outcome
+before ending process views; `FaultyFs::try_simulate_restart` reports the same error for a
+configured policy. The ordinary restart remains loss of every unsynced change. The policy can
+keep live state, tear an append at an offset from its synced bytes, or select zeros or empty
+contents per path. Selected names and bytes become durable for the new boot. The iterator returns
+distinct states, not duplicate policies for the same resolution, and is intended for small
+fixtures. Rationale is in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#memfs-crash-rules-select-at-restart).

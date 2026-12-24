@@ -27,6 +27,7 @@
 //! implicit root cannot be fsync'd; its direct entries count as named.) [`MemFs::simulate_crash`] discards everything
 //! not yet durable, reverting live to durable, so tests can assert what a
 //! recovering store would find after a crash at any point.
+//! [`MemFs::simulate_restart_with`] can instead select which unsynced changes survive.
 //!
 //! Files carry a stable inode identity, so a [`rename`](Vfs::rename) moves the
 //! name while the durable bytes stay attached to the data: the store's
@@ -46,12 +47,14 @@ use crate::{
 };
 
 mod copy;
+mod crash;
 #[cfg(feature = "model-trace")]
 mod durability_trace;
 mod durable;
 mod locks;
 mod vfs;
 
+pub use crash::{CrashOutcome, CrashPolicy};
 use locks::{Access, LockShared};
 
 /// A node in the filesystem tree: a file (by inode id) or a directory.
@@ -75,6 +78,9 @@ struct Inner {
     live_data: HashMap<u64, Vec<u8>>,
     /// Durable (fsync'd) file contents by inode id.
     durable_data: HashMap<u64, Vec<u8>>,
+    /// The most recent unsynced mutation per inode; an append after a whole-file change
+    /// remains whole-file indeterminate, while consecutive appends share their synced base.
+    pending: HashMap<u64, crash::Pending>,
     /// Directories present in `durable` only because their own contents were
     /// fsync'd: their *name* in the parent has not been made durable yet, so a
     /// crash loses them. A parent's fsync clears the mark.
@@ -251,26 +257,76 @@ impl MemFs {
     /// caller needs the fresh process view. Reads through that view observe exactly what a store
     /// recovering from a crash would find -- fsync'd names, with each surviving file's last
     /// fsync'd bytes (or empty, if its data was never fsync'd).
+    /// Use [`simulate_restart_with`](Self::simulate_restart_with) for other crash outcomes.
     pub fn simulate_crash(&self) {
         drop(self.simulate_restart());
+    }
+
+    /// Ends every process view with the selected crash policy, without returning a successor.
+    /// An invalid explicit outcome leaves the filesystem and its process views untouched.
+    pub fn simulate_crash_with(&self, policy: &CrashPolicy) -> VfsResult<()> {
+        self.simulate_restart_with(policy).map(drop)
     }
 
     /// Simulates the same crash as [`simulate_crash`](Self::simulate_crash) and returns its fresh
     /// process view. The view on which this method was called remains ended.
     pub fn simulate_restart(&self) -> MemFs {
+        self.restart(None)
+            .expect("default crash has no invalid rules")
+    }
+
+    /// Restarts with a selected crash policy. Invalid explicit outcomes leave the filesystem
+    /// and its process views untouched. The caller's view ends on a successful restart.
+    pub fn simulate_restart_with(&self, policy: &CrashPolicy) -> VfsResult<MemFs> {
+        self.restart(Some(policy))
+    }
+
+    /// Enumerates each distinct crash state a small fixture permits, deterministically.
+    /// The iterator is finite; its work grows with the combinations of independent paths and
+    /// append lengths. The returned policies can be applied to forks of this filesystem.
+    pub fn crash_outcomes(&self) -> impl Iterator<Item = CrashPolicy> + use<> {
+        let guard = self.tree();
+        crash::outcomes(&guard).into_iter()
+    }
+
+    fn restart(&self, policy: Option<&CrashPolicy>) -> VfsResult<MemFs> {
         let mut table = self.table();
         let last_process = table.last_process;
         let next_process = last_process
             .checked_add(1)
             .expect("simulated process identity exhausted");
+        let mut guard = self.tree();
+        let inner = &mut *guard;
+        let selected = policy
+            .filter(|policy| !policy.is_loss())
+            .map(|policy| crash::resolve(inner, policy))
+            .transpose()?;
+        #[cfg(feature = "model-trace")]
+        let choices = policy.map(|policy| {
+            let mut choices = crash::choices(inner, policy);
+            if let Some(trace) = &inner.durability {
+                for (path, _) in trace.registered_paths() {
+                    if !choices.iter().any(|(known, _)| known == &path) {
+                        let outcome = if policy
+                            .outcome_for(path.iter().collect::<std::path::PathBuf>())
+                            == CrashOutcome::Keep
+                        {
+                            CrashOutcome::Keep
+                        } else {
+                            CrashOutcome::Lose
+                        };
+                        choices.push((path, outcome));
+                    }
+                }
+            }
+            choices
+        });
         table.ended_through = Some(last_process);
         table.ended.clear();
         #[cfg(feature = "model-trace")]
         table.trace_end_processes(None);
         table.holds.clear();
         table.last_process = next_process;
-        let mut guard = self.tree();
-        let inner = &mut *guard;
         #[cfg(feature = "model-trace")]
         let before = inner
             .durability
@@ -290,28 +346,58 @@ impl MemFs {
         inner.replaced.clear();
         inner.dirty.clear();
         inner.boots += 1;
-        inner.live = inner.durable.clone();
-        let mut ids = Vec::new();
-        collect_ids(&inner.live, &mut ids);
-        let mut rebuilt = HashMap::with_capacity(ids.len());
-        for id in ids {
-            let bytes = inner.durable_data.get(&id).cloned().unwrap_or_default();
-            rebuilt.insert(id, bytes);
+        inner.pending.clear();
+        if let Some(selected) = selected {
+            inner.live = selected.tree.clone();
+            inner.durable = selected.tree;
+            inner.live_data = selected.data.clone();
+            inner.durable_data = selected.durable_data;
+        } else {
+            inner.live = inner.durable.clone();
+            let mut ids = Vec::new();
+            collect_ids(&inner.live, &mut ids);
+            let mut rebuilt = HashMap::with_capacity(ids.len());
+            for id in ids {
+                let bytes = inner.durable_data.get(&id).cloned().unwrap_or_default();
+                rebuilt.insert(id, bytes);
+            }
+            inner.live_data = rebuilt;
         }
-        inner.live_data = rebuilt;
         recount(inner);
         #[cfg(feature = "model-trace")]
         if let (Some(trace), Some(before)) = (&inner.durability, before) {
-            durability_trace::crash_after(trace, before, &inner.live, &inner.live_data);
+            #[cfg(feature = "model-trace")]
+            let choices = choices.map(|choices| {
+                choices
+                    .into_iter()
+                    .map(|(path, outcome)| {
+                        let path = trace.path(&path);
+                        crate::model_trace::CrashChoice {
+                            path,
+                            outcome: outcome.name().to_owned(),
+                            at: outcome.at(),
+                        }
+                    })
+                    .collect()
+            });
+            durability_trace::crash_after(
+                trace,
+                before,
+                &inner.live,
+                &inner.live_data,
+                &inner.durable,
+                &inner.durable_data,
+                choices,
+            );
         }
         drop(guard);
         drop(table);
         self.locks.released.notify_all();
-        MemFs {
+        Ok(MemFs {
             inner: Arc::clone(&self.inner),
             locks: Arc::clone(&self.locks),
             process: AtomicU64::new(next_process),
-        }
+        })
     }
 
     /// The live and durable inode identities at a file path, for crash-model replay.
@@ -690,6 +776,7 @@ enum Kind {
 fn unlink_live(
     live_refs: &mut HashMap<u64, usize>,
     live_data: &mut HashMap<u64, Vec<u8>>,
+    pending: &mut HashMap<u64, crash::Pending>,
     id: u64,
 ) {
     if let std::collections::hash_map::Entry::Occupied(mut count) = live_refs.entry(id) {
@@ -697,6 +784,7 @@ fn unlink_live(
         if *count.get() == 0 {
             count.remove();
             live_data.remove(&id);
+            pending.remove(&id);
         }
     }
 }

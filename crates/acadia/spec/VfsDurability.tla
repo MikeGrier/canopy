@@ -335,13 +335,14 @@ CrashNodes(p) ==
         old == durable[p]
         data == synced[p]
         prefix == IF data.kind = "data" THEN data.value ELSE <<>>
-        suffix == IF current.kind = "file" /\ ~current.tail /\ Prefix(prefix, current.value)
+        suffix == IF current.kind = "file" /\ Prefix(prefix, current.value)
                   THEN Len(current.value) - Len(prefix) ELSE 0
+        tailLimit == IF current.kind = "file" /\ current.tail THEN current.limit ELSE suffix
         tails == IF data.kind = "data" /\ current.kind = "file" /\ pending[p] = "append"
                  THEN {File(Known(prefix \o extra)) : extra \in
                         {IF n = 0 THEN <<>> ELSE SubSeq(current.value, Len(prefix) + 1, Len(prefix) + n)
                          : n \in 0..suffix}}
-                      \cup {File(TornData(prefix, suffix))}
+                      \cup (IF tailLimit > 0 THEN {File(TornData(prefix, tailLimit))} ELSE {})
                  ELSE {}
     IN {old, current}
        \cup (IF current.kind = "file" /\ pending[p] # "none"

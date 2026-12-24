@@ -28,6 +28,7 @@ impl MemFs {
             replaced,
             refs,
             dirty,
+            pending,
             #[cfg(test)]
             examined_entries,
             ..
@@ -48,6 +49,7 @@ impl MemFs {
             Resolved::File(id) => {
                 let bytes = live_data.get(&id).cloned().unwrap_or_default();
                 refs.durable_data.insert(id, bytes);
+                pending.remove(&id);
                 #[cfg(feature = "model-trace")]
                 let mut durable_nodes = if parents.is_empty() {
                     match durable.get(name) {

@@ -3828,3 +3828,14 @@ Verify: `pwsh tools/run-tlc-all.ps1 -Spec crates/canopy/spec/CanopyDurability.tl
 
 The current-branch publication choice is recorded in [G-6.1](#g-61), the separate Acadia-backed
 composition in [G-6.2](#g-62), and its controls and merge decision in [G-6.3](#g-63).
+
+## Moved 2026-12-23 -- Crash recovery under selectable MemFs outcomes
+
+### <a id="g-7"></a>G-7 -- Ran crash sweeps under loss and retention and exhausted small record-log recovery outcomes. *(completed 2026-12-23)*
+
+[crash_boundaries.rs](tests/crash_boundaries.rs) sweeps append, rename, removal and fsync faults
+over live state and under both loss and retention. Each of commit, publication and directory
+debt gets an exhaustive fixture for a small unsynced tail, including every prefix and
+zero-filled tail. A separate prepare-frame fixture checks every outcome: only the complete
+frame rolls forward; every torn or zero-filled alternative rolls back. The design is in
+[DESIGN-NOTES.md](DESIGN-NOTES.md#crash-recovery-checks-retained-and-lost-state).

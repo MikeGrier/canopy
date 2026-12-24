@@ -37,27 +37,6 @@ each remedy is part of its item.
 > **CROSS-COMPONENT HANDOFF:** next work is in component `crates/canopy` -> `Gated` -> `G-5`
 > (adopt acadia's record log for canopy's three logs). See [CHECKLIST.md](../canopy/CHECKLIST.md).
 
-## M3M -- MemFs produces every permitted crash outcome
-
-Per [DESIGN-NOTES.md](DESIGN-NOTES.md#memfs-produces-every-permitted-crash-outcome).
-
-- [ ] **MF-1** -- Model the crash outcome choice in [MemFsDurability.tla](spec/MemFsDurability.tla):
-  each unsynced change lost or kept, and each indeterminate file or append tail resolved to one of
-  the decision's five values (the synced bytes, the live bytes, a prefix of an unsynced append,
-  zeros, nothing), with `DC-2`'s refinement holding over every choice.
-
-- [ ] **MF-2** -- Implement the selection in `MemFs`. Start with a short design, recorded in
-  [DESIGN-NOTES.md](DESIGN-NOTES.md), of how the fault-injection model gains its new kind of effect:
-  an outcome chosen at a crash for a path, rather than the failure of a `Vfs` call. Then: a crash
-  policy (lose every unsynced change, the default; keep every one; tear unsynced appends at a given
-  point), per-path outcome rules, and an iterator over every permitted outcome of a small scenario.
-  Record the chosen outcome in the durability trace so trace validation checks it. Tests: each
-  policy, rules on named paths, the iterator's count for a fixed scenario, and the record log's
-  torn-tail recognition run against torn and zero-filled tails produced this way.
-
-  > **CROSS-COMPONENT HANDOFF:** next work is in component `crates/canopy` -> `Gated` -> `G-7`
-  > (run canopy's crash tests under the new outcomes). See [CHECKLIST.md](../canopy/CHECKLIST.md).
-
 ## M3V -- Verifying OsFs against the durability contract
 
 Per [DESIGN-NOTES.md](DESIGN-NOTES.md#osfs-is-assumed-and-verified-by-directed-tests).

@@ -49,6 +49,7 @@ impl MemFs {
             refs,
             live_refs,
             dirty,
+            pending,
             ..
         } = &mut *guard;
         let mut refs = Refs {
@@ -121,7 +122,7 @@ impl MemFs {
         let ddir = dir_of_mut(live, to_parents, "rename", to)?;
         // Only a file can be displaced: a directory destination was checked empty.
         if let Some(Node::File(displaced)) = ddir.insert(to_name.clone(), node) {
-            unlink_live(live_refs, live_data, displaced);
+            unlink_live(live_refs, live_data, pending, displaced);
             refs.release(displaced);
         }
         mark(dirty, from_parents, from_name);

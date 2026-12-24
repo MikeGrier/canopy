@@ -9,11 +9,11 @@
 (* file. Removing a directory, empty or not, drops the carried snapshots at  *)
 (* or beneath it, marks its path replaced so a directory made there later    *)
 (* starts empty, and leaves the durable tree to its parent's next sync. A    *)
-(* crash replaces live names and bytes with their durable state. Exhaustive *)
+(* crash replaces live names and bytes with their durable state by default. *)
 (* allocation takes the smallest free inode; a trace can supply a recorded  *)
 (* identity. The relation itself has no step counter.                       *)
 (***************************************************************************)
-EXTENDS Naturals, FiniteSets, Sequences, TLC
+EXTENDS Naturals, FiniteSets, Sequences, TLC, MemFsCrashOutcomes
 
 CONSTANTS
     \* @type: Set(Int);
@@ -194,7 +194,9 @@ NodeKindsMatch(abstract, concrete) == abstract.kind = concrete.kind
 NodeDataMatches(abstract, concrete, data) ==
     abstract.kind = "file" /\ concrete.kind = "file" =>
         IF data[concrete.inode] = None THEN abstract.tail
-        ELSE abstract.tail \/ abstract.value = Bytes(data[concrete.inode])
+        ELSE IF abstract.tail THEN Vfs!Prefix(abstract.value, Bytes(data[concrete.inode])) /\
+                                   Len(Bytes(data[concrete.inode])) - Len(abstract.value) <= abstract.limit
+             ELSE abstract.value = Bytes(data[concrete.inode])
 NodeMatches(abstract, concrete, data) ==
     NodeKindsMatch(abstract, concrete) /\ NodeDataMatches(abstract, concrete, data)
 
@@ -628,6 +630,32 @@ Crash ==
     /\ durableData' = Keep(durableData, Nodes(live') \cup DurableInodes(durable, carried'))
     /\ UNCHANGED durable
 
+\* A separate relation for selectable crash resolutions; the default Crash above stays unchanged.
+OutcomeChoices == {choice \in [Paths -> Choices] : \A p \in Paths : choice[p] \in PathChoices(live[p])}
+OutcomeNames(choice) == [p \in Paths |-> Name(choice[p], live[p], durable[p])]
+
+OutcomeDataOptions(choice, selected, i) ==
+    LET paths == {p \in Paths : selected[p].kind = "file" /\ selected[p].inode = i}
+    IN {value \in Values \cup {None} : \A p \in paths :
+            value \in Data(choice[p], liveData[i], durableData[i], abstractPending[p], Values)}
+
+OutcomeData(choice, selected) ==
+    {data \in [Inodes -> Values \cup {None}] : \A i \in Inodes :
+        LET paths == {p \in Paths : selected[p].kind = "file" /\ selected[p].inode = i}
+        IN IF paths = {} THEN data[i] = None ELSE data[i] \in OutcomeDataOptions(choice, selected, i)}
+
+CrashOutcome(choice) ==
+    /\ choice \in OutcomeChoices
+    /\ LET selected == OutcomeNames(choice)
+       IN /\ \A p \in Paths : selected[p].kind # "file" \/
+                OutcomeDataOptions(choice, selected, selected[p].inode) # {}
+          /\ live' = selected
+          /\ durable' = selected
+          /\ \E data \in OutcomeData(choice, selected) :
+                liveData' = data /\ durableData' = data
+    /\ carried' = [p \in Paths |-> NoSnapshot]
+    /\ replaced' = {}
+
 Next ==
     /\ \/ \E p \in Paths : (CreateDir(p) /\ Vfs!CreateDir(p))
                          \/ (RemoveEmptyDir(p) /\ Vfs!RemoveDir(p))
@@ -641,7 +669,7 @@ Next ==
        \/ \E move \in AvailableMoves : Move(move) /\ Vfs!Move(move)
        \/ Crash /\ Vfs!Crash /\ ContractMatches' /\ CrashDataMatches
 
-ExtendedNext ==
+ExtendedOperations ==
     /\ \/ \E p \in Paths : (CreateDir(p) /\ Vfs!CreateDir(p))
                          \/ (RemoveEmptyDir(p) /\ Vfs!RemoveDir(p))
                          \/ (RemoveTree(p) /\ Vfs!RemoveTree(p))
@@ -658,7 +686,13 @@ ExtendedNext ==
                          \/ (SyncDir(p) /\ Vfs!SyncDir(p))
        \/ \E p \in Paths : ((IF Parent(p) = 0 THEN SyncRootFile(p) ELSE SyncFile(p)) /\ Vfs!SyncFile(p))
        \/ \E move \in AvailableMoves : Move(move) /\ Vfs!Move(move)
-       \/ Crash /\ Vfs!Crash /\ ContractMatches' /\ CrashDataMatches
+
+ExtendedNext == ExtendedOperations \/ (Crash /\ Vfs!Crash /\ ContractMatches' /\ CrashDataMatches)
+
+OutcomeCrash(choice) ==
+    /\ CrashOutcome(choice)
+    /\ Vfs!Crash
+    /\ ContractMatches'
 
 Spec == Init /\ [][Next]_vars
 ExtendedSpec == Init /\ [][ExtendedNext]_vars

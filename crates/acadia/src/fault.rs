@@ -550,6 +550,7 @@ impl Rule {
 #[derive(Debug, Clone, Default)]
 pub struct FaultPolicy {
     rules: Vec<Rule>,
+    crash: Option<crate::CrashPolicy>,
 }
 
 impl FaultPolicy {
@@ -557,6 +558,21 @@ impl FaultPolicy {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Selects a crash policy for the wrapped in-memory filesystem. This is a crash-time
+    /// effect, separate from operation faults and their call schedules.
+    #[must_use]
+    pub fn crash_policy(mut self, policy: crate::CrashPolicy) -> Self {
+        self.crash = Some(policy);
+        self
+    }
+
+    /// Adds a crash-time rule for a path, starting from loss if no policy was configured.
+    #[must_use]
+    pub fn crash_rule(mut self, matcher: PathMatcher, outcome: crate::CrashOutcome) -> Self {
+        self.crash = Some(self.crash.unwrap_or_default().rule(matcher, outcome));
+        self
     }
 
     /// Adds a rule: fire `fault` on `op` at exactly `path`, on the schedule
@@ -629,6 +645,7 @@ impl FaultPolicy {
 pub struct FaultyFs<V> {
     inner: V,
     rules: Vec<Rule>,
+    crash: Option<crate::CrashPolicy>,
     /// How many calls each rule has applied to, by its index in `rules`.
     matched: Arc<Mutex<Vec<u32>>>,
     #[cfg(test)]
@@ -642,6 +659,7 @@ impl<V: Vfs> FaultyFs<V> {
             inner,
             matched: Arc::new(Mutex::new(vec![0; policy.rules.len()])),
             rules: policy.rules,
+            crash: policy.crash,
             #[cfg(test)]
             panic_on_drop: AtomicBool::new(false),
         }
@@ -702,15 +720,39 @@ impl<V: Vfs> FaultyFs<V> {
 impl FaultyFs<crate::MemFs> {
     /// Restarts the wrapped in-memory filesystem while retaining this decorator's rules and
     /// deterministic call counts. The returned decorator is the successor process view.
+    /// Use [`Self::try_simulate_restart`] to report an invalid configured crash outcome.
     #[must_use]
     pub fn simulate_restart(&self) -> Self {
-        Self {
-            inner: self.inner.simulate_restart(),
+        self.try_simulate_restart()
+            .expect("configured crash policy has no invalid outcomes")
+    }
+
+    /// Restarts with the configured policy, reporting an invalid outcome without ending a view.
+    pub fn try_simulate_restart(&self) -> VfsResult<Self> {
+        match &self.crash {
+            Some(policy) => self.simulate_restart_with(policy),
+            None => Ok(Self {
+                inner: self.inner.simulate_restart(),
+                rules: self.rules.clone(),
+                matched: Arc::clone(&self.matched),
+                crash: None,
+                #[cfg(test)]
+                panic_on_drop: AtomicBool::new(self.panic_on_drop.load(Ordering::Acquire)),
+            }),
+        }
+    }
+
+    /// Restarts with explicit crash outcomes, preserving this decorator's fault rules and
+    /// schedules. An invalid explicit outcome refuses the restart without ending the view.
+    pub fn simulate_restart_with(&self, policy: &crate::CrashPolicy) -> VfsResult<Self> {
+        Ok(Self {
+            inner: self.inner.simulate_restart_with(policy)?,
             rules: self.rules.clone(),
             matched: Arc::clone(&self.matched),
+            crash: self.crash.clone(),
             #[cfg(test)]
             panic_on_drop: AtomicBool::new(self.panic_on_drop.load(Ordering::Acquire)),
-        }
+        })
     }
 }
 

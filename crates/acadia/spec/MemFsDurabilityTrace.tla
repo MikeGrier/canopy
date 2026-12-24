@@ -34,7 +34,7 @@ TraceValues ==
     LET logged == {Trace[i].value : i \in {j \in 1..Len(Trace) : "value" \in DOMAIN Trace[j]}}
                   \cup {Trace[i].suffix : i \in {j \in 1..Len(Trace) : "suffix" \in DOMAIN Trace[j]}}
                   \cup TraceFieldValues("liveData") \cup TraceFieldValues("durableData")
-    IN IF logged = {} THEN {""} ELSE logged
+    IN logged \cup {""}
 
 ASSUME Header.event = "Metadata"
 ASSUME Cardinality(ToSet(Header.parents)) = Cardinality(TracePaths)
@@ -63,6 +63,30 @@ TraceCopy(from, to, value) ==
     IF live[to] = Absent THEN CopyFileAt(from, to, value, TraceCreatedInode(to))
     ELSE CopyFile(from, to, value)
 TracePublish(p, value) == PublishNewAt(p, value, TraceCreatedInode(p))
+
+TraceChoice(p) ==
+    LET entries == {entry \in ToSet(Event.choices) : entry.path = p}
+    IN IF entries = {} THEN "lose" ELSE (CHOOSE entry \in entries : TRUE).outcome
+
+TraceOutcome(choice) ==
+    /\ \A entry \in ToSet(Event.choices) : entry.path \in Paths
+    /\ \A p \in Paths : choice[p] = TraceChoice(p)
+    /\ OutcomeCrash(choice)
+    /\ \A entry \in ToSet(Event.choices) :
+        IF "at" \notin DOMAIN entry \/ live[entry.path].kind # "file" THEN TRUE
+        ELSE LET id == live[entry.path].inode
+                 current == IF liveData[id] = None THEN "" ELSE liveData[id]
+                 old == IF durableData[id] = None THEN "" ELSE durableData[id]
+                 base == IF abstractPending[entry.path] = "append" /\ StartsWith(old, current)
+                         THEN old ELSE ""
+                 available == ByteLength(current) - ByteLength(base)
+                 n == IF entry.at > available THEN available ELSE entry.at
+             IN IF live'[entry.path].kind # "file" THEN TRUE
+                ELSE IF current = old /\ durableData[id] # None THEN liveData'[id] = current
+                ELSE IF entry.outcome = "prefix" THEN liveData'[id] =
+                         IF Len(base) + 2 * n = 0 THEN "" ELSE SubSeq(current, 1, Len(base) + 2 * n)
+                ELSE IF entry.outcome = "zeros" THEN liveData'[id] = base \o OutcomeZeros(n)
+                ELSE TRUE
 
 NodesMatch(state, entries) ==
     \A entry \in ToSet(entries) :
@@ -98,6 +122,7 @@ TraceNext ==
             /\ "pairs" \in DOMAIN Event => move.pairs = EventPairs
             /\ Move(move) /\ Vfs!Move(move)
        \/ IsEvent("Crash") /\ Crash /\ Vfs!Crash /\ ContractMatches' /\ CrashDataMatches
+       \/ IsEvent("CrashOutcome") /\ \E choice \in OutcomeChoices : TraceOutcome(choice)
     /\ Observed
 
 TraceSpec == TraceInit /\ [][TraceNext]_<<vars, l>>

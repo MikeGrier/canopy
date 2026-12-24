@@ -46,6 +46,15 @@ pub struct DataValue {
     pub value: String,
 }
 
+/// The outcome selected for one path at a crash.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CrashChoice {
+    pub path: u32,
+    pub outcome: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at: Option<usize>,
+}
+
 /// A mutation or explicit observation of MemFs, or a gap in the durability model.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "event", rename_all = "PascalCase")]
@@ -106,6 +115,9 @@ pub enum DurabilityAction {
         pairs: Vec<MovePair>,
     },
     Crash,
+    CrashOutcome {
+        choices: Vec<CrashChoice>,
+    },
     Gap {
         operation: String,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -294,6 +306,14 @@ impl DurabilityTrace {
     pub(crate) fn path(&self, parts: &[OsString]) -> u32 {
         let mut records = self.records();
         records.path(parts)
+    }
+
+    pub(crate) fn registered_paths(&self) -> Vec<(Vec<OsString>, u32)> {
+        self.records()
+            .paths
+            .iter()
+            .map(|(path, id)| (path.clone(), *id))
+            .collect()
     }
 
     pub(crate) fn move_pairs(

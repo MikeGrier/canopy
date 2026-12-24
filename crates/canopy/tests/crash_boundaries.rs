@@ -20,9 +20,9 @@
 //!   over its committed path in phase 4, and a pointer into the namespace.
 //! - **`RemoveFile`** cuts the collection in phase 6, and the staging sweeps.
 //!
-//! Each is swept twice: once restarting over the same live state, and once discarding
-//! everything not yet durable first, as a power loss would. Only the second can catch a
-//! missing `fsync`, so **`Fsync`** itself is swept that way too.
+//! Each is swept over the live state, after a crash that loses unsynced changes, and after
+//! a crash that keeps them. The loss policy catches a missing `fsync`; the keep policy checks
+//! recovery when those operations survive. **`Fsync`** itself is swept under both crashes.
 //!
 //! # What is asserted, and why these five
 //!
@@ -48,13 +48,17 @@
 //! A fault makes an operation **fail**; a power loss can leave one **half-done**. For a
 //! rename or a log append the two are close, because those are the operations the design
 //! leans on for atomicity -- which is exactly why they are the ones cut here. They are not
-//! identical, and nothing below should be read as a claim about torn writes.
+//! identical. The small log scenarios below also select explicit torn and zero-filled tails;
+//! they do not claim to reproduce a real device's write behavior.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use acadia::{Fault, FaultGate, FaultOp, FaultPolicy, FaultyFs, MemFs, PathMatcher, Vfs, When};
+use acadia::{
+    CrashOutcome, CrashPolicy, Fault, FaultGate, FaultOp, FaultPolicy, FaultyFs, MemFs,
+    PathMatcher, RecordLog, Vfs, When,
+};
 use canopy::{
     BlobName, DocumentBody, DocumentName, GenesisConfig, NodePath, Nonce, PathHash, ShireId, Store,
     StoreError, StoreOptions, Swap, SwapSet, TransactionOutcome,
@@ -247,16 +251,20 @@ fn assert_invariants(
 
 /// Cuts a two-document transaction at every point `op` can be faulted, recovering after each.
 ///
-/// With `crash`, everything not yet made durable is discarded before recovery, as a power
-/// loss would. Without it the process merely restarts over the same live state, which checks
-/// recovery's logic but cannot catch a missing `fsync`.
-fn sweep(op: FaultOp, label: &str, crash: bool) {
-    sweep_through(op, label, crash, CUT_POINTS);
+#[derive(Clone, Copy)]
+enum CrashMode {
+    Live,
+    Lose,
+    Keep,
+}
+
+fn sweep(op: FaultOp, label: &str, mode: CrashMode) {
+    sweep_through(op, label, mode, CUT_POINTS);
 }
 
 /// [`sweep`] over the first `cut_points` calls, for an operation a transaction issues more
 /// often than [`CUT_POINTS`] covers.
-fn sweep_through(op: FaultOp, label: &str, crash: bool, cut_points: u32) {
+fn sweep_through(op: FaultOp, label: &str, mode: CrashMode, cut_points: u32) {
     let mut faulted = 0;
     let mut clean = 0;
 
@@ -286,10 +294,12 @@ fn sweep_through(op: FaultOp, label: &str, crash: bool, cut_points: u32) {
         // disk is still failing during recovery is a different scenario and not this one.
         gate.close();
         drop(store);
-        let vfs: Arc<dyn Vfs> = if crash {
-            Arc::new(faulty.simulate_restart())
-        } else {
-            vfs
+        let vfs: Arc<dyn Vfs> = match mode {
+            CrashMode::Live => vfs,
+            CrashMode::Lose => Arc::new(faulty.simulate_restart()),
+            CrashMode::Keep => {
+                Arc::new(faulty.simulate_restart_with(&CrashPolicy::keep()).unwrap())
+            }
         };
 
         let recovered = Store::open(vfs.clone(), root.clone(), options())
@@ -319,37 +329,181 @@ fn sweep_through(op: FaultOp, label: &str, crash: bool, cut_points: u32) {
 
 #[test]
 fn cutting_the_journal_at_every_append_recovers_to_a_coherent_store() {
-    sweep(FaultOp::Append, "append", false);
+    sweep(FaultOp::Append, "append", CrashMode::Live);
 }
 
 #[test]
 fn cutting_every_commit_rename_recovers_to_a_coherent_store() {
-    sweep(FaultOp::Rename, "rename", false);
+    sweep(FaultOp::Rename, "rename", CrashMode::Live);
 }
 
 #[test]
 fn cutting_every_removal_recovers_to_a_coherent_store() {
-    sweep(FaultOp::RemoveFile, "remove", false);
+    sweep(FaultOp::RemoveFile, "remove", CrashMode::Live);
 }
 
 #[test]
 fn cutting_the_journal_then_losing_power_recovers_to_a_coherent_store() {
-    sweep(FaultOp::Append, "append + crash", true);
+    sweep(FaultOp::Append, "append + crash", CrashMode::Lose);
 }
 
 #[test]
 fn cutting_every_commit_rename_then_losing_power_recovers_to_a_coherent_store() {
-    sweep(FaultOp::Rename, "rename + crash", true);
+    sweep(FaultOp::Rename, "rename + crash", CrashMode::Lose);
 }
 
 #[test]
 fn cutting_every_removal_then_losing_power_recovers_to_a_coherent_store() {
-    sweep(FaultOp::RemoveFile, "remove + crash", true);
+    sweep(FaultOp::RemoveFile, "remove + crash", CrashMode::Lose);
 }
 
 #[test]
 fn failing_every_fsync_then_losing_power_recovers_to_a_coherent_store() {
     // The case only a crash can test: an fsync that fails leaves its data exactly as volatile
     // as one that was never issued.
-    sweep_through(FaultOp::Fsync, "fsync + crash", true, 128);
+    sweep_through(FaultOp::Fsync, "fsync + crash", CrashMode::Lose, 128);
+}
+
+#[test]
+fn cutting_the_journal_then_keeping_unsynced_changes_recovers_to_a_coherent_store() {
+    sweep(FaultOp::Append, "append + keep", CrashMode::Keep);
+}
+
+#[test]
+fn cutting_every_commit_rename_then_keeping_unsynced_changes_recovers_to_a_coherent_store() {
+    sweep(FaultOp::Rename, "rename + keep", CrashMode::Keep);
+}
+
+#[test]
+fn cutting_every_removal_then_keeping_unsynced_changes_recovers_to_a_coherent_store() {
+    sweep(FaultOp::RemoveFile, "remove + keep", CrashMode::Keep);
+}
+
+#[test]
+fn failing_every_fsync_then_keeping_unsynced_changes_recovers_to_a_coherent_store() {
+    sweep_through(FaultOp::Fsync, "fsync + keep", CrashMode::Keep, 128);
+}
+
+fn log_fixture(name: &str) -> (Arc<MemFs>, PathBuf) {
+    let mem = Arc::new(MemFs::new());
+    let root = PathBuf::from("shire");
+    mem.create_dir_all(&root).unwrap();
+    let store = Store::init(
+        mem.clone(),
+        root.clone(),
+        GenesisConfig::new(ShireId::new("crash-log").unwrap(), 3),
+        options(),
+    )
+    .unwrap();
+    store.apply_transaction(&swaps(1)).unwrap();
+    drop(store);
+    let mem = Arc::new(mem.simulate_restart());
+    drop(Store::open(mem.clone(), root.clone(), options()).unwrap());
+    let path = root.join(name);
+    RecordLog::open(mem.as_ref(), &path)
+        .unwrap()
+        .clear()
+        .unwrap();
+    let mem = Arc::new(mem.simulate_restart());
+    (mem, path)
+}
+
+fn assert_log_recovery(mem: &Arc<MemFs>, root: &Path, path: &Path, policy: &CrashPolicy) {
+    let mem = Arc::new(mem.fork().simulate_restart_with(policy).unwrap());
+    let store = Store::open(mem.clone(), root.to_path_buf(), options()).unwrap();
+    assert_eq!(
+        via_namespace(&store, &nodes()[0], "record log crash"),
+        Some(body(&nodes()[0], 1).as_bytes().to_vec())
+    );
+    assert!(
+        mem.read(path).unwrap().is_empty(),
+        "the recovered log retained a torn tail"
+    );
+    drop(store);
+    Store::open(mem.clone(), root.to_path_buf(), options()).unwrap();
+    assert!(mem.read(path).unwrap().is_empty());
+}
+
+#[test]
+fn every_permitted_outcome_of_small_record_log_tails_recovers_all_three_logs() {
+    for name in [".commit-log", ".publication", ".dir-sync-debt"] {
+        let (mem, path) = log_fixture(name);
+        mem.append(&path, b"XYZ").unwrap();
+        let policies: Vec<_> = mem.crash_outcomes().collect();
+        assert_eq!(
+            policies.len(),
+            7,
+            "{name}: distinct baseline, prefix and zero outcomes"
+        );
+        for policy in policies {
+            assert_log_recovery(&mem, &PathBuf::from("shire"), &path, &policy);
+        }
+        for n in [0, 1, 2, 3, 8] {
+            assert_log_recovery(&mem, &PathBuf::from("shire"), &path, &CrashPolicy::tear(n));
+            assert_log_recovery(
+                &mem,
+                &PathBuf::from("shire"),
+                &path,
+                &CrashPolicy::lose().rule(PathMatcher::exact(&path), CrashOutcome::Zeros(n)),
+            );
+        }
+    }
+}
+
+#[test]
+fn every_outcome_of_a_small_prepare_tail_rolls_back_or_forward_as_its_frame_requires() {
+    let gate = FaultGate::closed();
+    let root = PathBuf::from("shire");
+    let log = root.join(".commit-log");
+    let faulty = Arc::new(FaultyFs::new(
+        MemFs::new(),
+        FaultPolicy::new().inject_gated(
+            FaultOp::Fsync,
+            PathMatcher::exact(&log),
+            Fault::io_error(),
+            When::OnCall(2),
+            gate.clone(),
+        ),
+    ));
+    faulty.create_dir_all(&root).unwrap();
+    let store = Store::init(
+        faulty.clone(),
+        root.clone(),
+        GenesisConfig::new(ShireId::new("crash-prepare").unwrap(), 3),
+        options(),
+    )
+    .unwrap();
+    gate.open();
+    let node = nodes()[0].clone();
+    let swap = SwapSet::single(Swap::new(node.clone(), doc(), body(&node, 1)));
+    assert!(store.apply_transaction(&swap).is_err());
+    let bytes = faulty.read(&log).unwrap();
+    assert_eq!(bytes.last(), Some(&b'\n'));
+    let frame_start = bytes[..bytes.len() - 1]
+        .iter()
+        .rposition(|byte| *byte == b'\n')
+        .map_or(0, |index| index + 1);
+    let frame = bytes[frame_start..].to_vec();
+    assert!(!frame.is_empty());
+    gate.close();
+    drop(store);
+    let mem = faulty.inner().simulate_restart();
+    let baseline = mem.read(&log).unwrap();
+    assert_eq!(baseline, bytes[..frame_start]);
+    mem.append(&log, &frame).unwrap();
+    let policies: Vec<_> = mem.crash_outcomes().collect();
+    assert_eq!(policies.len(), 2 * frame.len() + 1);
+    let mut complete = 0;
+    for policy in policies {
+        let mem = Arc::new(mem.fork().simulate_restart_with(&policy).unwrap());
+        let bytes = mem.read(&log).unwrap();
+        let committed = bytes.ends_with(&frame);
+        if committed {
+            complete += 1;
+        }
+        let store = Store::open(mem.clone(), root.clone(), options()).unwrap();
+        let expected = committed.then(|| body(&node, 1).as_bytes().to_vec());
+        assert_eq!(via_namespace(&store, &node, "prepare crash"), expected);
+    }
+    assert_eq!(complete, 1, "only a complete frame may commit");
 }
