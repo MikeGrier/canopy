@@ -133,6 +133,63 @@ impl RecordLogTrace {
         self.state().events.clone()
     }
 
+    /// Returns an independent recorder for the first `count` events, preserving payload identities
+    /// and known records. Later events on either recorder do not affect the other.
+    pub fn prefix(&self, count: usize) -> Self {
+        let state = self.state();
+        assert!(
+            count <= state.events.len(),
+            "record log trace prefix exceeds its events"
+        );
+        let mut records = Records {
+            source: state.source.clone(),
+            events: state.events[..count].to_vec(),
+            payloads: BTreeMap::new(),
+            current: Vec::new(),
+        };
+        for event in &state.events[..count] {
+            match &event.action {
+                RecordLogAction::Open {
+                    records: observed, ..
+                }
+                | RecordLogAction::Cut {
+                    records: observed, ..
+                }
+                | RecordLogAction::Records {
+                    records: observed, ..
+                } => {
+                    for record in observed {
+                        records
+                            .payloads
+                            .insert(record.payload.clone(), record.index);
+                    }
+                    records.current = observed.clone();
+                }
+                RecordLogAction::Append {
+                    payload,
+                    index,
+                    ok,
+                    checksum,
+                    payload_hex,
+                    ..
+                } => {
+                    records.payloads.insert(payload.clone(), *index);
+                    if *ok {
+                        records.current.push(RecordLogRecord {
+                            payload: payload.clone(),
+                            checksum: checksum.clone(),
+                            payload_hex: payload_hex.clone(),
+                            index: *index,
+                        });
+                    }
+                }
+                RecordLogAction::Clear { ok: true } => records.current.clear(),
+                _ => {}
+            }
+        }
+        Self(Arc::new(Mutex::new(records)))
+    }
+
     /// Writes the snapshot as one JSON object per line.
     pub fn write(&self, mut writer: impl Write) -> io::Result<()> {
         for event in self.events() {
@@ -196,7 +253,7 @@ impl RecordLogTrace {
             return;
         }
         let mut state = self.state();
-        if state.events.last().is_some_and(|event| {
+        if state.events.iter().rev().find(|event| !matches!(event.action, RecordLogAction::Crash)).is_some_and(|event| {
             matches!(
                 event.action,
                 RecordLogAction::Append { ok: false, .. }
@@ -205,12 +262,18 @@ impl RecordLogTrace {
         }) {
             return;
         }
-        if state.events.last().is_some_and(|event| {
-            matches!(
-                event.action,
-                RecordLogAction::Open { ref status, .. } if status == "torn"
-            )
-        }) {
+        if state
+            .events
+            .iter()
+            .rev()
+            .find(|event| !matches!(event.action, RecordLogAction::Crash))
+            .is_some_and(|event| {
+                matches!(
+                    event.action,
+                    RecordLogAction::Open { ref status, .. } if status == "torn"
+                )
+            })
+        {
             return;
         }
         let seq = u64::try_from(state.events.len())

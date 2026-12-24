@@ -6,6 +6,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
+pub(super) use crate::model_trace::vfs_durability::key;
 use crate::model_trace::vfs_durability::{Initial, Recorder};
 use crate::model_trace::{MovePair, VfsDurabilityAction, VfsDurabilityTrace};
 
@@ -16,21 +17,6 @@ fn registry() -> std::sync::MutexGuard<'static, HashMap<PathBuf, Weak<Recorder>>
         .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-}
-
-pub(super) fn key(path: &Path) -> io::Result<PathBuf> {
-    let absolute = std::path::absolute(path)?;
-    let mut out = PathBuf::new();
-    for component in absolute.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            other => out.push(other.as_os_str()),
-        }
-    }
-    Ok(out)
 }
 
 pub(super) fn register(root: &Path) -> io::Result<VfsDurabilityTrace> {

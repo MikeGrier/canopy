@@ -257,6 +257,76 @@ fn an_empty_scope_has_no_initial_entries() {
 }
 
 #[test]
+fn crash_and_observation_record_live_files_directories_and_absent_names() {
+    let dir = root("os-durability-observe");
+    let fs = OsFs::new();
+    let trace = fs.trace_durability(dir.path()).unwrap();
+    let file = dir.path().join("file");
+    let nested = dir.path().join("nested");
+    fs.write(&file, b"A").unwrap();
+    fs.create_dir(&nested).unwrap();
+    trace.crash();
+    trace
+        .observe(&[dir.path(), &file, &nested, &nested.join("missing")])
+        .unwrap();
+    let actions = actions(&trace);
+    assert!(matches!(actions[2], VfsDurabilityAction::Crash));
+    let VfsDurabilityAction::Observe { live } = &actions[3] else {
+        panic!("missing observation")
+    };
+    assert_eq!(
+        live.iter()
+            .map(|entry| (entry.kind.as_str(), entry.value.as_deref()))
+            .collect::<Vec<_>>(),
+        [
+            ("dir", None),
+            ("file", Some("41")),
+            ("dir", None),
+            ("absent", None)
+        ]
+    );
+    assert!(live.iter().all(|entry| entry.path > 0));
+    let output = dir.path().join("trace.ndjson");
+    trace.write_to(&output).unwrap();
+    let text = std::fs::read_to_string(output).unwrap();
+    let event: serde_json::Value = serde_json::from_str(text.lines().nth(4).unwrap()).unwrap();
+    assert_eq!(event["event"], "Observe");
+    assert_eq!(event["live"][3]["kind"], "absent");
+}
+
+#[test]
+fn observations_refuse_outside_paths_and_non_regular_entries() {
+    let dir = root("os-durability-observe-refusal");
+    let outside = root("os-durability-observe-outside");
+    let fs = OsFs::new();
+    let trace = fs.trace_durability(dir.path()).unwrap();
+    let inside = dir.path().join("inside");
+    assert_eq!(
+        trace
+            .observe(&[&inside, outside.path()])
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::InvalidInput
+    );
+    assert!(trace.events().is_empty());
+    let mut output = Vec::new();
+    trace.write(&mut output).unwrap();
+    let header: serde_json::Value =
+        serde_json::from_slice(output.split(|byte| *byte == b'\n').next().unwrap()).unwrap();
+    assert_eq!(header["paths"].as_array().unwrap().len(), 1);
+    #[cfg(unix)]
+    {
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(dir.path(), &link).unwrap();
+        assert_eq!(
+            trace.observe(&[&link]).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidInput
+        );
+        assert!(trace.events().is_empty());
+    }
+}
+
+#[test]
 fn concurrent_operations_share_one_ordered_sink() {
     let dir = root("os-durability-concurrent");
     let fs = OsFs::new();

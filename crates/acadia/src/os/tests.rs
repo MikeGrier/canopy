@@ -81,6 +81,113 @@ fn a_taken_target_still_refuses_after_a_taken_staging_name() {
 }
 
 #[test]
+fn a_failure_after_staging_removes_only_its_own_sibling() {
+    let dir = Scratch::new("staged-failure");
+    let target = dir.0.join("record");
+    fs::write(&target, b"first").unwrap();
+    let stale = (0..3)
+        .map(|i| dir.0.join(format!("record.publishing.stale-{i}")))
+        .collect::<Vec<_>>();
+    for (i, path) in stale.iter().enumerate() {
+        fs::write(path, [i as u8; 8]).unwrap();
+    }
+    let fresh = dir.0.join("record.publishing.fresh");
+    let mut names = stale.iter().chain([&fresh]).cloned();
+    let mut cleaned = 0;
+    let error = publish_staged_with(
+        &target,
+        b"second",
+        || names.next(),
+        |staging| {
+            cleaned += 1;
+            assert_eq!(staging, fresh);
+            assert_eq!(fs::read(staging).unwrap(), b"second");
+            assert_eq!(fs::read(&target).unwrap(), b"first");
+            fs::remove_file(staging)
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.kind(), VfsErrorKind::AlreadyExists);
+    assert_eq!(error.op(), "publish_new");
+    assert_eq!(cleaned, 1);
+    assert!(!fresh.exists());
+    assert_eq!(fs::read(&target).unwrap(), b"first");
+    for (i, path) in stale.iter().enumerate() {
+        assert_eq!(fs::read(path).unwrap(), [i as u8; 8]);
+    }
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), stale.len() + 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_staging_removal_after_placement_leaves_the_whole_target_and_sibling() {
+    use std::os::unix::fs::MetadataExt;
+
+    let dir = Scratch::new("staged-unlink-failure");
+    let target = dir.0.join("record");
+    let staging = dir.0.join("record.publishing.fresh");
+    #[cfg(feature = "model-trace")]
+    let trace = OsFs::new().trace_durability(&dir.0).unwrap();
+    let mut attempts = 0;
+    let error = publish_staged_with(
+        &target,
+        b"whole",
+        || Some(staging.clone()),
+        |path| {
+            attempts += 1;
+            assert_eq!(path, staging);
+            assert_eq!(fs::read(path).unwrap(), b"whole");
+            assert_eq!(fs::read(&target).unwrap(), b"whole");
+            Err(io::Error::from(io::ErrorKind::PermissionDenied))
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.kind(), VfsErrorKind::PermissionDenied);
+    assert_eq!(error.op(), "publish_new");
+    assert_eq!(attempts, 2, "the failed first cleanup is retried once");
+    let target_meta = fs::metadata(&target).unwrap();
+    let staging_meta = fs::metadata(&staging).unwrap();
+    assert_eq!(target_meta.dev(), staging_meta.dev());
+    assert_eq!(target_meta.ino(), staging_meta.ino());
+    assert_eq!(target_meta.nlink(), 2);
+    assert_eq!(fs::read(&target).unwrap(), b"whole");
+    assert_eq!(fs::read(&staging).unwrap(), b"whole");
+    #[cfg(feature = "model-trace")]
+    assert!(matches!(
+        &trace.events()[0].action,
+        crate::model_trace::VfsDurabilityAction::PublishNew { value, .. } if value == "77686f6c65"
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_recovered_staging_removal_still_reports_the_failed_publication() {
+    let dir = Scratch::new("staged-unlink-retry");
+    let target = dir.0.join("record");
+    let staging = dir.0.join("record.publishing.fresh");
+    let mut attempts = 0;
+    let error = publish_staged_with(
+        &target,
+        b"whole",
+        || Some(staging.clone()),
+        |path| {
+            attempts += 1;
+            assert_eq!(fs::read(&target).unwrap(), b"whole");
+            if attempts == 1 {
+                Err(io::Error::from(io::ErrorKind::PermissionDenied))
+            } else {
+                fs::remove_file(path)
+            }
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.kind(), VfsErrorKind::PermissionDenied);
+    assert_eq!(attempts, 2);
+    assert_eq!(fs::read(&target).unwrap(), b"whole");
+    assert!(!staging.exists());
+}
+
+#[test]
 fn a_path_naming_no_file_is_invalid_input() {
     let error =
         publish_staged(Path::new("/"), b"x", || publishing_path(Path::new("/"))).unwrap_err();

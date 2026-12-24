@@ -89,7 +89,18 @@ already exist; an existing regular-file/directory tree is recorded as an `initia
 as evidence of earlier fsyncs. The sink is shared by all `OsFs` values for that root and is
 released when its callers drop it. Failed operations and operations crossing separate scopes are
 not recorded. Traced appends and truncates materialize their resulting bytes so the contract can
-check them; this opt-in cost is not paid by ordinary `OsFs` operations.
+check them; this opt-in cost is not paid by ordinary `OsFs` operations. For an external
+crash boundary, `VfsDurabilityTrace::crash()` records `Crash`; after remounting,
+`VfsDurabilityTrace::observe(&paths)` records `Observe` with the live kinds and known bytes of
+regular files and directories, including absent paths. The observation does not claim those
+bytes were synced.
+
+Run native Windows or Linux durability traces with
+`cargo test -p acadia --features model-trace --test model_trace vfs_durability::osfs_native_trace vfs_durability::osfs_rejects_a_changed_value`.
+Set `ACADIA_REQUIRE_TLC=1` to require the pinned TLC instead of skipping validation when it is
+unavailable. The tests exercise public mutations, syncs and publication, and an existing scope
+as a baseline. The rejection control changes an append's resulting value in a real OsFs trace;
+TLC must reject it. These are operation traces, not crash tests.
 
 On Linux, `OsFs::trace_locks(path)` opt-in records native range-lock acquisitions, releases,
 and bounded worker transitions on that path. Keep the returned sink while guards or workers
@@ -117,12 +128,75 @@ duplicate event. The OsFs trace tests run with
 
 For WSL, run [check-acadia-model-traces-wsl.ps1](../../tools/check-acadia-model-traces-wsl.ps1)
 from Windows. It records an explicit witness and an automatic `MemFs` unit-test trace under WSL,
-then runs the same Rust test on Windows to replay every recorded trace with the pinned TLC.
-The recordings are shared through `.scratch/`; pass
-`-Keep` to retain them after success, and set `ACADIA_REQUIRE_WSL=1` to fail rather than skip
-when WSL is unavailable. For other Linux recordings, set `ACADIA_TLC_RECORD_DIR` on the producer
-and `ACADIA_TLC_REPLAY_DIR` on the Windows replay test; a missing local TLC records rather than
-silently discarding evidence.
+then runs the Rust tests on Windows to replay the recorded traces with the pinned TLC. It also
+records two OsFs durability traces and a separate rejection control under WSL, runs the native
+Windows durability tests, and checks that Windows accepts the WSL traces and rejects the control.
+The recordings are shared through `.scratch/`; pass `-Keep` to retain them after success, and set
+`ACADIA_REQUIRE_WSL=1` to fail rather than skip when WSL is unavailable. For manual handoff, set
+`ACADIA_TLC_RECORD_DIR` to a shared directory on WSL and run
+`cargo test -p acadia --features model-trace --test model_trace vfs_durability::osfs_wsl_handoff`;
+set `ACADIA_TLC_REPLAY_DIR` to that directory on Windows and run the same Rust test with
+`ACADIA_REQUIRE_TLC=1`. The accepted traces are in `durability/` and the rejection control is in
+`durability/controls/`. For other Linux recordings, these variables also hand off lock and queue
+traces; a missing local TLC records rather than silently discarding evidence.
+
+### Linux crash suite
+
+Run [run-acadia-crash-suite.ps1](../../tools/run-acadia-crash-suite.ps1) from Windows:
+
+```powershell
+pwsh tools/run-acadia-crash-suite.ps1
+pwsh tools/run-acadia-crash-suite.ps1 -Sample 8 -Seed 1 -Keep
+pwsh tools/run-acadia-crash-suite.ps1 -Filesystem xfs -Scenario record-open-cuts-torn -Keep
+```
+
+The driver builds [crash_suite.rs](tests/crash_suite.rs) under WSL, runs it as root (`wsl -u root`),
+and replays every recording with the pinned Windows TLC. The guest needs `dmsetup`, `losetup`,
+`mount`, `umount`, `mkfs.ext4`, `mkfs.xfs` (Ubuntu: `xfsprogs`), and the `dm-flakey` module. Each
+boundary uses a fresh 384 MiB sparse loop image in `/var/tmp`; the suite never reboots WSL or
+uses the host-mounted `/mnt` as its target filesystem. It suspends without freezing or flushing,
+switches to `drop_writes`, unmounts, removes the mapper and remounts the loop device. The driver
+retains failed runs; `-Keep` also retains successful evidence under `.scratch/acadia-crash/`.
+
+The default selects every boundary on ext4 and XFS, including before the first operation. The
+scenarios cover each named theorem in [VfsDurability.tla](spec/VfsDurability.tla) and
+[RecordLog.tla](spec/RecordLog.tla). `-Sample N` selects N distinct boundaries over the chosen
+filesystems with a reproducible seed (default `1`); `-Sample 0` is the full run. `-Scenario`
+selects one scenario, and `-Parallel` controls Windows TLC replay (default `4`). The manifest
+records the kernel, seed, sample, total boundaries, producer elapsed milliseconds and each trace's
+scenario, boundary and operation; replay checks the named safety properties as well as trace
+acceptance. The driver prints producer elapsed time; use `-Keep` to retain the manifest and
+traces for diagnosis.
+
+For crash states inside an operation, run the same driver with `-Prefixes`:
+
+```powershell
+pwsh tools/run-acadia-crash-suite.ps1 -Prefixes -Keep
+pwsh tools/run-acadia-crash-suite.ps1 -Prefixes -Filesystem xfs -Scenario page-append -Keep
+```
+
+This mode records every `dm-log-writes` entry after filesystem setup and replays each prefix into
+a fresh loop image on ext4 and XFS. It also replays each sector prefix of data writes overlapping
+the page-spanning record's physical extents. The record-log scenario starts with a synced record
+ending one byte before a 4096-byte page boundary, then appends a second record across it. The
+manifest records raw file lengths and whether recovery observed a torn final record; the named
+contracts are checked with Windows TLC. The page-spanning run observed only the synced prefix or
+the complete second record on ext4 and XFS, not a torn state; that finding is not a guarantee
+that other kernels or devices cannot produce one.
+
+The stock WSL kernel does not build `dm-log-writes`. The driver loads it automatically when
+missing; to build it explicitly, run [build-dm-log-writes.sh](../../tools/build-dm-log-writes.sh)
+as root in WSL: `bash tools/build-dm-log-writes.sh --load`. It fetches the exact Microsoft kernel
+tag for `uname -r`, verifies the pinned commit for the current kernel, builds from `/proc/config.gz`
+with the matching GCC major version, and caches the source and module under
+`/var/tmp/acadia-dm-log-writes/<release>/`. It needs Git, make, GCC and its plugin headers, flex,
+bison, libelf headers, pahole, and module tools (Ubuntu: `git build-essential gcc-13 gcc-13-plugin-dev
+flex bison libelf-dev pahole kmod`). WSL's module directory is rebuilt on a guest restart, so
+`--load` installs and loads from the persistent cache again. Set `ACADIA_KERNEL_COMMIT` to pin a
+future tag explicitly; the script prints the fetched commit. `ACADIA_KERNEL_JOBS` controls build
+parallelism (default `4`). The module is built externally from upstream source, not vendored.
+The build may report BTF generation skipped because WSL does not ship `vmlinux`; it preserves the
+running kernel's BTF module-layout option, so the module struct still matches.
 
 ## Example
 

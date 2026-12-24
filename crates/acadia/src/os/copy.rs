@@ -28,12 +28,20 @@ pub(crate) enum CopyPath {
 
 /// Copies `from` to `to`, offloading where the platform guarantees no sharing, and reports how.
 pub(crate) fn copy_file(from: &Path, to: &Path) -> VfsResult<(u64, CopyPath)> {
+    copy_file_with(from, to, offloaded)
+}
+
+fn copy_file_with(
+    from: &Path,
+    to: &Path,
+    offload: impl FnOnce(&File, &Path, &Path) -> VfsResult<Option<u64>>,
+) -> VfsResult<(u64, CopyPath)> {
     let mut source = open_source(from)?;
     if from == to {
         return Err(same_file(to));
     }
     refuse_same_destination(&source, to)?;
-    if let Some(copied) = offloaded(&source, from, to)? {
+    if let Some(copied) = offload(&source, from, to)? {
         return Ok((copied, CopyPath::Offloaded));
     }
     copy_in_chunks(&mut source, from, to).map(|copied| (copied, CopyPath::Chunked))
@@ -155,40 +163,54 @@ const SENDFILE_MAX_BYTES: usize = 0x7fff_f000;
 /// a file system that does not support it -- leaves the copy to the chunked path.
 #[cfg(target_os = "linux")]
 fn offloaded(source: &File, _from: &Path, to: &Path) -> VfsResult<Option<u64>> {
+    offloaded_with(source, to, sendfile)
+}
+
+#[cfg(target_os = "linux")]
+fn sendfile(source: &File, destination: &File) -> io::Result<usize> {
     use std::os::fd::AsRawFd;
 
+    // SAFETY: both descriptors are open for the duration of the call, and a null offset
+    // makes the kernel read from, and advance, the source's own position.
+    let sent = unsafe {
+        libc::sendfile(
+            destination.as_raw_fd(),
+            source.as_raw_fd(),
+            std::ptr::null_mut(),
+            SENDFILE_MAX_BYTES,
+        )
+    };
+    if sent < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(sent as usize)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn offloaded_with(
+    source: &File,
+    to: &Path,
+    mut send: impl FnMut(&File, &File) -> io::Result<usize>,
+) -> VfsResult<Option<u64>> {
     let destination = open_destination(source, to)?;
     let mut copied = 0u64;
     loop {
-        // SAFETY: both descriptors are open for the duration of the call, and a null offset
-        // makes the kernel read from, and advance, the source's own position.
-        let sent = unsafe {
-            libc::sendfile(
-                destination.as_raw_fd(),
-                source.as_raw_fd(),
-                std::ptr::null_mut(),
-                SENDFILE_MAX_BYTES,
-            )
-        };
-        if sent > 0 {
-            copied += sent as u64;
-            continue;
+        match send(source, &destination) {
+            Ok(0) => return Ok(Some(copied)),
+            Ok(sent) => copied += sent as u64,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => {
+                let unsupported = matches!(
+                    e.raw_os_error(),
+                    Some(libc::EINVAL | libc::ENOSYS | libc::EOPNOTSUPP)
+                );
+                if copied == 0 && unsupported {
+                    return Ok(None);
+                }
+                return Err(err("copy_file", to, &e));
+            }
         }
-        if sent == 0 {
-            return Ok(Some(copied));
-        }
-        let e = io::Error::last_os_error();
-        if e.kind() == io::ErrorKind::Interrupted {
-            continue;
-        }
-        let unsupported = matches!(
-            e.raw_os_error(),
-            Some(libc::EINVAL | libc::ENOSYS | libc::EOPNOTSUPP)
-        );
-        if copied == 0 && unsupported {
-            return Ok(None);
-        }
-        return Err(err("copy_file", to, &e));
     }
 }
 

@@ -902,7 +902,18 @@ const STAGING_ATTEMPTS: usize = 16;
 fn publish_staged(
     path: &Path,
     contents: &[u8],
+    next_staging: impl FnMut() -> Option<PathBuf>,
+) -> VfsResult<()> {
+    publish_staged_with(path, contents, next_staging, |staging| {
+        fs::remove_file(staging)
+    })
+}
+
+fn publish_staged_with(
+    path: &Path,
+    contents: &[u8],
     mut next_staging: impl FnMut() -> Option<PathBuf>,
+    mut remove_staging: impl FnMut(&Path) -> io::Result<()>,
 ) -> VfsResult<()> {
     let mut opened = None;
     for _ in 0..STAGING_ATTEMPTS {
@@ -939,23 +950,25 @@ fn publish_staged(
     let staged = file.write_all(contents).and_then(|()| file.sync_all());
     drop(file);
     let published = staged.and_then(|()| place_without_replacing(&staging, path, contents));
+    // Unix placement leaves two names; cleanup is part of publication, not a best-effort step.
+    #[cfg(not(windows))]
+    let published = published.and_then(|()| remove_staging(&staging));
     if published.is_err() {
-        let _ = fs::remove_file(&staging);
+        let _ = remove_staging(&staging);
     }
     published.map_err(|e| err("publish_new", path, &e))
 }
 
 /// Gives the staged file the name `path`, failing where anything has that name.
 ///
-/// A hard link, which a replacing rename would not be, and then the staging name's removal: until
-/// it goes the file has two names, which `publish_new` promises it does not, so a failure to
-/// remove it fails the publication.
+/// A hard link, which a replacing rename would not be. The caller removes the staging name so
+/// the file has only one name when publication returns success.
 #[cfg(not(windows))]
 fn place_without_replacing(staging: &Path, path: &Path, _contents: &[u8]) -> io::Result<()> {
     fs::hard_link(staging, path)?;
     #[cfg(feature = "model-trace")]
     durability_trace::publish(path, _contents);
-    fs::remove_file(staging)
+    Ok(())
 }
 
 /// Gives the staged file the name `path`, failing where anything has that name.

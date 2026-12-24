@@ -523,8 +523,13 @@ fn configuration_for(model: Model, trace: &Path) -> Result<String, String> {
         }
         Model::RecordLog => return record_log_configuration(trace),
     };
+    let properties = if model == Model::VfsDurability {
+        "PROPERTIES\n    SyncedFileSurvives\n    RenameAtomic\n    AppendKeepsSyncedPrefix\n    TruncateKnownPrefix\n    PublicationBytesDurable\n"
+    } else {
+        ""
+    };
     Ok(format!(
-        "CONSTANTS\n    TraceFile = \"{path}\"\n{constants}SPECIFICATION TraceSpec\nPOSTCONDITION TraceAccepted\nCHECK_DEADLOCK FALSE\n"
+        "CONSTANTS\n    TraceFile = \"{path}\"\n{constants}SPECIFICATION TraceSpec\nPOSTCONDITION TraceAccepted\n{properties}CHECK_DEADLOCK FALSE\n"
     ))
 }
 
@@ -614,7 +619,7 @@ fn record_log_configuration(trace: &Path) -> Result<String, String> {
         .collect::<Vec<_>>()
         .join(", ");
     Ok(format!(
-        "CONSTANTS\n    TraceFile = \"{path}\"\n    MaxRecords = {}\n    PathId = 1\n    Fault = \"none\"\n    Payloads = {{{payloads}}}\n    ChecksumData = {{{data}}}\n    ValueSequences <- TraceTornSequences\n    EncodedValues = {{{values}}}\nSPECIFICATION TraceSpec\nPOSTCONDITION TraceAccepted\nCHECK_DEADLOCK FALSE\n",
+        "CONSTANTS\n    TraceFile = \"{path}\"\n    MaxRecords = {}\n    PathId = 1\n    Fault = \"none\"\n    Payloads = {{{payloads}}}\n    ChecksumData = {{{data}}}\n    ValueSequences <- TraceTornSequences\n    EncodedValues = {{{values}}}\nSPECIFICATION TraceSpec\nPOSTCONDITION TraceAccepted\nPROPERTIES\n    CrashPrefix\n    TornTailRecognized\n    OpenCutsTorn\n    OpenNamesFile\n    ClearDurable\nCHECK_DEADLOCK FALSE\n",
         count + 1
     ))
 }

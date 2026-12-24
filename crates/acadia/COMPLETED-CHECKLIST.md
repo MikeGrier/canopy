@@ -1590,3 +1590,60 @@ clear, reopen, failed sync, failed short append and recovery from external torn 
 requires rejection of a changed frame. [RecordLogTrace.tla](spec/RecordLogTrace.tla) represents an
 externally observed torn suffix without claiming its raw bytes, and its checked-in fixture verifies
 that recovery. The decision is in [DESIGN-NOTES.md](DESIGN-NOTES.md#record-log-traces-observe-external-torn-tails).
+
+## Moved 2026-12-24 -- End-to-end OsFs durability traces
+
+### <a id="ov-14"></a>OV-1.4 -- Ran and validated OsFs durability traces on native Windows and WSL Linux. *(completed 2026-12-24 00:35:53 -05:00)*
+
+[vfs_durability.rs](tests/model_trace/vfs_durability.rs) runs a real OsFs operation trace and an
+existing-tree baseline through [VfsDurabilityTrace.tla](spec/VfsDurabilityTrace.tla), the direct
+adapter for [DC-1](#dc-1). The Rust runner accepts both native Windows traces and the Linux traces
+recorded under WSL, and rejects a control made by changing the resulting value of an append in a
+real OsFs recording. The WSL handoff and native commands are in [README.md](README.md#model-trace-validation)
+and [check-acadia-model-traces-wsl.ps1](../../tools/check-acadia-model-traces-wsl.ps1). This item
+depends on [OV-1.1](#ov-11) and [OV-1.2](#ov-12), not on [OV-1.3](#ov-13).
+
+## Moved 2026-12-24 -- Directed OsFs composite tests
+
+### <a id="ov-2"></a>OV-2 -- Directed OsFs publication and copy failure tests. *(completed 2026-12-24 08:12:38 -05:00)*
+
+[tests.rs](src/os/tests.rs) checks that a publication failing after staging removes only its own
+sibling, and that Unix cleanup failure after placement leaves a whole target and a hard-linked
+staging sibling; retrying cleanup can remove the sibling without hiding the original failure. The
+trace still records placement in that case. [copy tests](src/os/copy/tests.rs) exercise the
+chunked fallback, public refusals without destination changes, and Linux sendfile interruption,
+unsupported calls before progress, and failure after a prefix. The private seams pass through the
+same production paths; no public API changed. The tests ran on native Windows and Linux under WSL.
+
+## Moved 2026-12-24 -- WSL dm-flakey crash suite
+
+### <a id="ov-3"></a>OV-3 -- Implemented and ran the WSL dm-flakey crash suite. *(completed 2026-12-24 11:46:32 -05:00)*
+
+[crash_suite.rs](tests/crash_suite.rs) runs a scenario per named theorem in
+[VfsDurability.tla](spec/VfsDurability.tla) and [RecordLog.tla](spec/RecordLog.tla), at every
+boundary on fresh ext4 and XFS loop images. [linux.rs](tests/crash_suite/linux.rs) switches
+`dm-flakey` to drop writes without freezing or flushing, unmounts, removes the mapper and remounts
+the loop device; [run-acadia-crash-suite.ps1](../../tools/run-acadia-crash-suite.ps1) runs it as
+root in WSL and replays the recorded operations and surviving states on Windows TLC, including the
+named safety properties. The driver supports reproducible seeded samples, a single scenario, and
+retained evidence. The full run on 2026-12-24 took 47,977 ms to produce the evidence and 92.70 s
+to replay it, excluding compilation; the manifest records producer elapsed time per run.
+
+## Moved 2026-12-24 -- dm-log-writes prefix replay
+
+### <a id="ov-4"></a>OV-4 -- Implemented dm-log-writes prefix replay and the WSL module build. *(completed 2026-12-24 14:26:34 -05:00)*
+
+[build-dm-log-writes.sh](../../tools/build-dm-log-writes.sh) fetches the exact Microsoft kernel tag,
+builds and loads the external module, and preserves the running kernel's symbol versions and module
+layout. [log_writes.rs](tests/crash_suite/log_writes.rs) parses and replays the target's log into
+fresh images; [prefix_producer.rs](tests/crash_suite/prefix_producer.rs) records every scenario and
+replays each entry prefix, plus sector prefixes for the page-spanning record's data extents.
+[run-acadia-crash-suite.ps1](../../tools/run-acadia-crash-suite.ps1) runs it as root and checks the
+Vfs and record-log contracts with Windows TLC. The page-spanning append on ext4 and XFS exposed
+only the synced prefix or the complete second record in this run; no torn state was observed there.
+The general scenarios separately exercised externally supplied torn tails.
+
+## Moved 2026-12-24 -- M3V: Verifying OsFs against the durability contract
+
+Milestone items: [OV-1.1](#ov-11), [OV-1.2](#ov-12), [OV-1.3](#ov-13), [OV-1.4](#ov-14),
+[OV-2](#ov-2), [OV-3](#ov-3), and [OV-4](#ov-4).

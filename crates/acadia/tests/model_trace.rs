@@ -15,6 +15,9 @@ use acadia::{
 // The unit tests exercise the pure helpers; this target runs the JVM.
 #[path = "../src/tests/lock_trace_validation.rs"]
 mod runner;
+#[cfg(any(windows, target_os = "linux"))]
+#[path = "model_trace/vfs_durability.rs"]
+mod vfs_durability;
 
 use runner::{
     Tlc, Verdict, artifact_dir, artifact_root, assert_trace, configuration, directory, fixture,

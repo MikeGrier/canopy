@@ -1,6 +1,6 @@
 # Copyright (c) Michael Grier.
 #
-# Record BoundedLock witnesses under WSL, then replay them with the same Rust test on Windows.
+# Record BoundedLock and OsFs durability witnesses under WSL, then replay with Rust on Windows.
 # Usage: pwsh tools/check-acadia-model-traces-wsl.ps1 [-Distribution Ubuntu] [-Keep]
 
 [CmdletBinding()]
@@ -46,7 +46,7 @@ New-Item -ItemType Directory -Path $record | Out-Null
 
 Write-Host "Recording under WSL ($Distribution): $record"
 $offlineArg = if ($offline -eq 'offline') { ' --offline' } else { '' }
-$producer = 'set -e; if [ -n "$ACADIA_TLC_CARGO_HOME" ]; then export CARGO_HOME="$ACADIA_TLC_CARGO_HOME"; fi; export CARGO_TARGET_DIR=/tmp/canopy-linux; export ACADIA_REQUIRE_TLC=0; cargo test -p acadia --features model-trace --test model_trace --locked' + $offlineArg + ' -- wsl_trace_handoff linux_os_lock_trace linux_waiter_queue_trace; cargo test -p acadia --features model-trace --lib --locked' + $offlineArg + ' -- tests::locks::two_guards_in_one_process_are_two_holders --exact'
+$producer = 'set -e; if [ -n "$ACADIA_TLC_CARGO_HOME" ]; then export CARGO_HOME="$ACADIA_TLC_CARGO_HOME"; fi; export CARGO_TARGET_DIR=/tmp/canopy-linux; export ACADIA_REQUIRE_TLC=0; cargo test -p acadia --features model-trace --test model_trace --locked' + $offlineArg + ' -- wsl_trace_handoff linux_os_lock_trace linux_waiter_queue_trace vfs_durability::osfs_wsl_handoff; cargo test -p acadia --features model-trace --lib --locked' + $offlineArg + ' -- tests::locks::two_guards_in_one_process_are_two_holders --exact'
 $oldWslEnv = $env:WSLENV
 $oldRecord = $env:ACADIA_TLC_RECORD_DIR
 $oldCargo = $env:ACADIA_TLC_CARGO_HOME
@@ -59,6 +59,12 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "WSL recording failed; evidence remains at $record" }
     $traces = @(Get-ChildItem -LiteralPath $record -Filter '*.ndjson')
     if ($traces.Count -lt 8) { throw "WSL did not record the handoff, automatic unit trace, three native traces and three queue traces; evidence remains at $record" }
+    $durability = Join-Path $record 'durability'
+    foreach ($name in @('os-durability-operations.ndjson', 'os-durability-initial.ndjson', 'controls/os-durability-control.ndjson')) {
+        if (-not (Test-Path -LiteralPath (Join-Path $durability $name) -PathType Leaf)) {
+            throw "WSL did not record durability evidence $name; evidence remains at $record"
+        }
+    }
 } finally {
     $env:WSLENV = $oldWslEnv
     $env:ACADIA_TLC_RECORD_DIR = $oldRecord
@@ -72,7 +78,7 @@ try {
     $env:ACADIA_REQUIRE_TLC = '1'
     Push-Location $repo
     try {
-        & cargo test -p acadia --features model-trace --test model_trace --locked -- wsl_trace_handoff --exact
+        & cargo test -p acadia --features model-trace --test model_trace --locked -- wsl_trace_handoff vfs_durability::osfs
         if ($LASTEXITCODE -ne 0) { throw "Windows replay failed; evidence remains at $record" }
     } finally { Pop-Location }
 } finally {

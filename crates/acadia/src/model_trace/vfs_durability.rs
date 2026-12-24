@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::{
@@ -12,6 +12,21 @@ use super::{
 use std::sync::atomic::Ordering;
 
 pub(crate) type Initial = Vec<(PathBuf, &'static str, Option<Vec<u8>>)>;
+
+pub(crate) fn key(path: &Path) -> io::Result<PathBuf> {
+    let absolute = std::path::absolute(path)?;
+    let mut out = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    Ok(out)
+}
 
 /// A path and its observed kind or known bytes, without implementation inode identities.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -77,6 +92,10 @@ pub enum VfsDurabilityAction {
         path: u32,
         value: String,
     },
+    Crash,
+    Observe {
+        live: Vec<VfsObservation>,
+    },
 }
 
 /// One recorded public action in operation order.
@@ -108,7 +127,7 @@ struct Move {
     pairs: Vec<MovePair>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Records {
     source: String,
     paths: BTreeMap<PathBuf, u32>,
@@ -174,6 +193,87 @@ impl VfsDurabilityTrace {
     #[must_use]
     pub fn events(&self) -> Vec<VfsDurabilityEvent> {
         self.0.records().events.clone()
+    }
+
+    /// Returns an independent recorder for the first `count` events, retaining the same scope
+    /// and metadata. The source is shared; later events on either recorder do not affect the other.
+    pub fn prefix(&self, count: usize) -> Self {
+        let mut records = self.0.records().clone();
+        assert!(
+            count <= records.events.len(),
+            "Vfs durability trace prefix exceeds its events"
+        );
+        records.events.truncate(count);
+        records.moves.clear();
+        for event in &records.events {
+            if let VfsDurabilityAction::Move { from, to, pairs } = &event.action {
+                let mut pairs = pairs.clone();
+                pairs.sort_by_key(|pair| (pair.old, pair.new));
+                records.moves.insert(Move {
+                    from: *from,
+                    to: *to,
+                    pairs,
+                });
+            }
+        }
+        Self(Arc::new(Recorder {
+            root: self.0.root.clone(),
+            order: Mutex::new(()),
+            records: Mutex::new(records),
+        }))
+    }
+
+    /// Records an external crash boundary in this scope.
+    pub fn crash(&self) {
+        let _order = self.0.order();
+        self.0.record(VfsDurabilityAction::Crash);
+    }
+
+    /// Records the current regular files and directories at `paths`, including absent names.
+    /// A missing parent is also an absent path; non-regular entries and paths outside the
+    /// scope are refused. The snapshot is live state, not a claim that it was synced.
+    pub fn observe(&self, paths: &[&Path]) -> io::Result<()> {
+        let _order = self.0.order();
+        let mut snapshots = Vec::with_capacity(paths.len());
+        for path in paths {
+            let path = key(path)?;
+            if !path.starts_with(&self.0.root) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "durability observation is outside its scope",
+                ));
+            }
+            let (kind, value) = match std::fs::symlink_metadata(&path) {
+                Ok(meta) if meta.is_dir() => ("dir", None),
+                Ok(meta) if meta.is_file() => ("file", Some(contents(&std::fs::read(&path)?))),
+                Ok(_) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "durability observation supports regular files and directories",
+                    ));
+                }
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                    ) =>
+                {
+                    ("absent", None)
+                }
+                Err(error) => return Err(error),
+            };
+            snapshots.push((path, kind, value));
+        }
+        let live = snapshots
+            .into_iter()
+            .map(|(path, kind, value)| VfsObservation {
+                path: self.0.path(&path),
+                kind: kind.into(),
+                value,
+            })
+            .collect();
+        self.0.record(VfsDurabilityAction::Observe { live });
+        Ok(())
     }
 
     /// Writes metadata followed by the events as one JSON object per line.

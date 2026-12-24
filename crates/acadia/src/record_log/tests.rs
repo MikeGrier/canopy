@@ -12,6 +12,34 @@ fn bytes(values: &[&str]) -> Vec<Vec<u8>> {
         .collect()
 }
 
+#[cfg(feature = "model-trace")]
+#[test]
+fn an_external_torn_tail_is_not_recorded_again_after_a_crash() {
+    use crate::model_trace::RecordLogAction;
+
+    let fs = MemFs::new();
+    let path = Path::new("log");
+    let log = RecordLog::open(&fs, path).unwrap();
+    log.append(b"A").unwrap();
+    fs.append(path, b"00000000 A\n").unwrap();
+    assert_eq!(log.records().unwrap(), bytes(&["A"]));
+    let trace = log.trace();
+    let fs = fs
+        .simulate_restart_with(&crate::CrashPolicy::keep())
+        .unwrap();
+    trace.crash();
+    let reopened = RecordLog::open_with_trace(&fs, path, trace.clone()).unwrap();
+    assert_eq!(reopened.records().unwrap(), bytes(&["A"]));
+    assert_eq!(
+        trace
+            .events()
+            .iter()
+            .filter(|event| matches!(event.action, RecordLogAction::TornTail { .. }))
+            .count(),
+        1
+    );
+}
+
 #[test]
 fn crc32c_known_vectors_and_exact_framing() {
     for (payload, expected) in [
