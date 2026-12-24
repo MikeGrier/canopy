@@ -281,3 +281,33 @@ fn trace_records_open_append_records_clear_and_recovery() {
         RecordLogAction::Open { created: false, .. }
     ));
 }
+
+#[test]
+fn attached_logs_share_name_durability_without_an_eager_creation() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let fs = MemFs::new();
+    fs.create_dir(Path::new("dir")).unwrap();
+    let path = Path::new("dir/log");
+    let flag = Arc::new(AtomicBool::new(false));
+    let log = RecordLog::attach_shared(&fs, path, Arc::clone(&flag));
+    assert!(!fs.exists(path).unwrap());
+    assert!(log.records().unwrap().is_empty());
+    log.append(b"A").unwrap();
+    assert!(flag.load(Ordering::Acquire));
+    let reopened = RecordLog::open_shared(&fs, path, Arc::clone(&flag)).unwrap();
+    assert_eq!(reopened.records().unwrap(), bytes(&["A"]));
+}
+
+#[test]
+fn legacy_probe_is_read_only_and_distinguishes_torn_checksums() {
+    let fs = MemFs::new();
+    let path = Path::new("log");
+    assert!(!RecordLog::is_legacy(&fs, path).unwrap());
+    fs.write(path, b"legacy\n").unwrap();
+    assert!(RecordLog::is_legacy(&fs, path).unwrap());
+    assert_eq!(fs.read(path).unwrap(), b"legacy\n");
+    fs.write(path, b"e16d").unwrap();
+    assert!(!RecordLog::is_legacy(&fs, path).unwrap());
+}

@@ -44,6 +44,7 @@ mod errors;
 mod genesis;
 mod namespace;
 mod publication;
+pub(crate) mod record_log;
 mod repair;
 mod scrub;
 mod surface;
@@ -122,12 +123,20 @@ pub const LOCK_NAME: &str = ".lock";
 /// vote it guards, so the version is the barrier that keeps one out of a v6 root. A v5 root holds
 /// nothing a v6 build reads differently, so it is not refused but migrated: `open` reports
 /// [`StoreError::MigrationRequired`] and [`Store::migrate`] advances it.
-pub const GENESIS_FORMAT_VERSION: u32 = 6;
+///
+/// v7 checksums the commit, publication and directory-sync debt records. A v6 reader would
+/// interpret their framing as payload, so it must not open a v7 root. v6 logs are converted
+/// after the marker barrier; a v7 open resumes any conversion interrupted there.
+pub const GENESIS_FORMAT_VERSION: u32 = 7;
 
 /// The genesis version [`Store::migrate`] advances to [`GENESIS_FORMAT_VERSION`]. Changing this
 /// value changes which roots are migrated rather than refused, so it is a
 /// compatibility-affecting constant.
 pub const MIGRATABLE_FORMAT_VERSION: u32 = 5;
+
+/// The genesis version immediately before checksummed record logs. It is migratable, and a
+/// v7 open also resumes conversion if a migration stopped after advancing the marker.
+pub const RECORD_LOG_MIGRATABLE_FORMAT_VERSION: u32 = 6;
 
 /// The largest replica count canopy accepts -- a safety ceiling (`D79`).
 ///
@@ -191,8 +200,8 @@ pub(crate) const NAMESPACE_TREE_DIR: &str = "namespace";
 /// into a directory listing.
 pub(crate) const QUARANTINE_DIR: &str = ".quarantine";
 
-/// The file at the store root recording directories about to be created, one root-relative
-/// path per line, so a reopen syncs the name of any whose creation was not made durable.
+/// The file at the store root recording directories about to be created, one record holding
+/// all root-relative paths of an intent, so a reopen syncs any name not made durable.
 /// Changing this value is a breaking change to the on-disk layout.
 pub(crate) const DIR_SYNC_DEBT_NAME: &str = ".dir-sync-debt";
 
@@ -242,10 +251,7 @@ pub(crate) fn is_absent(kind: VfsErrorKind) -> bool {
 #[derive(Debug, Default)]
 struct DirSyncDebt {
     dirs: Vec<PathBuf>,
-    name_synced: bool,
-    /// An append to the record failed and may have left an unterminated prefix, which the
-    /// next append would otherwise extend into a different, wrong path.
-    torn: bool,
+    name_synced: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// How many blob reads advance the rotation epoch by one (`D317`).
@@ -736,7 +742,8 @@ impl Store {
     /// [`DIR_SYNC_DEBT_NAME`]; only then is each directory created and its parent synced,
     /// outermost first. A directory whose sync fails is removed if it can be and otherwise
     /// remembered, and the durable record means a reopen syncs it too. On success the record
-    /// is truncated without a flush: a stale record only costs a reopen some needless syncs.
+    /// is cleared durably; a failed clear is surfaced, and a stale record only costs a reopen
+    /// some needless syncs.
     fn create_dir_durably(&self, dir: &Path) -> Result<(), StoreError> {
         let mut debt = self
             .unsynced_dirs
@@ -777,47 +784,48 @@ impl Store {
             }
         }
         if debt.dirs.is_empty() {
-            let _ = self.vfs.truncate(&self.root.join(DIR_SYNC_DEBT_NAME), 0);
+            let path = self.root.join(DIR_SYNC_DEBT_NAME);
+            if record_log::exists(self.vfs.as_ref(), &path)? {
+                record_log::open(
+                    &self.vfs,
+                    &path,
+                    Arc::clone(&debt.name_synced),
+                    record_log::Legacy::DirectoryDebt,
+                )
+                .map_err(StoreError::from)?
+                .clear()
+                .map_err(StoreError::from)?;
+            }
         }
         Ok(())
     }
 
     /// Durably records that `dirs` are about to be created, before any of them is.
     fn record_dir_intent(&self, debt: &mut DirSyncDebt, dirs: &[&Path]) -> Result<(), StoreError> {
-        let mut text = String::new();
+        let mut paths = Vec::new();
         for dir in dirs {
-            if let Some(relative) = dir.strip_prefix(&self.root).ok().and_then(Path::to_str) {
-                text.push_str(relative);
-                text.push('\n');
+            if let Ok(relative) = dir.strip_prefix(&self.root) {
+                let parts = relative
+                    .components()
+                    .filter_map(|part| match part {
+                        std::path::Component::Normal(name) => name.to_str(),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                if !parts.is_empty() {
+                    paths.push(parts.join("/"));
+                }
             }
         }
         let path = self.root.join(DIR_SYNC_DEBT_NAME);
-        if debt.torn {
-            // Cut back to the last complete record. The append's fsync below makes the
-            // shortened length durable along with the new records.
-            let bytes = match self.vfs.read(&path) {
-                Ok(bytes) => bytes,
-                Err(error) if error.kind() == VfsErrorKind::NotFound => Vec::new(),
-                Err(error) => return Err(StoreError::Vfs(error)),
-            };
-            let complete = bytes
-                .iter()
-                .rposition(|&b| b == b'\n')
-                .map_or(0, |at| at + 1);
-            if complete < bytes.len() {
-                self.vfs.truncate(&path, complete as u64)?;
-            }
-            debt.torn = false;
-        }
-        if let Err(error) = self.vfs.append(&path, text.as_bytes()) {
-            debt.torn = true;
-            return Err(StoreError::Vfs(error));
-        }
-        self.vfs.fsync(&path)?;
-        if !debt.name_synced {
-            self.vfs.fsync(&self.root)?;
-            debt.name_synced = true;
-        }
+        let payload = serde_json::to_vec(&paths)?;
+        record_log::open(
+            &self.vfs,
+            &path,
+            Arc::clone(&debt.name_synced),
+            record_log::Legacy::DirectoryDebt,
+        )?
+        .append(&payload)?;
         Ok(())
     }
 
@@ -825,34 +833,36 @@ impl Store {
     /// its name durable, then empties the record. Run by `open` before recovery.
     pub(crate) fn discharge_recorded_dirs(&self) -> Result<(), StoreError> {
         let path = self.root.join(DIR_SYNC_DEBT_NAME);
-        let bytes = match self.vfs.read(&path) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == VfsErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(StoreError::Vfs(error)),
-        };
+        if !record_log::exists(self.vfs.as_ref(), &path)? {
+            return Ok(());
+        }
         let mut debt = self
             .unsynced_dirs
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        // Only newline-terminated records count: an unterminated tail is an append that never
-        // completed, so nothing it named was created. A record that is not a plain relative
-        // path below the root is not one this store wrote, and is not followed out of it.
-        let text = String::from_utf8_lossy(&bytes);
-        let complete = text.rfind('\n').map_or("", |at| &text[..at]);
-        for line in complete.split('\n') {
-            let relative = Path::new(line);
-            if !line.is_empty()
-                && relative
-                    .components()
-                    .all(|part| matches!(part, std::path::Component::Normal(_)))
-            {
-                debt.dirs.push(self.root.join(relative));
+        let log = record_log::open(
+            &self.vfs,
+            &path,
+            Arc::clone(&debt.name_synced),
+            record_log::Legacy::DirectoryDebt,
+        )?;
+        let records = log.records()?;
+        for record in &records {
+            let paths: Vec<String> = serde_json::from_slice(record).map_err(|error| {
+                StoreError::MalformedDirectorySyncDebt {
+                    root: self.root.clone(),
+                    detail: error.to_string(),
+                }
+            })?;
+            for relative in paths {
+                if record_log::valid_relative(&relative) {
+                    debt.dirs.push(self.root.join(relative));
+                }
             }
         }
         self.discharge_unsynced_dirs(&mut debt)?;
-        if !bytes.is_empty() {
-            self.vfs.truncate(&path, 0)?;
-            self.vfs.fsync(&path)?;
+        if !records.is_empty() {
+            log.clear()?;
         }
         Ok(())
     }

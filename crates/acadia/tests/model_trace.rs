@@ -147,6 +147,7 @@ fn record_log_memfs_operations_replay_against_the_record_contract() {
     let log = RecordLog::open(&fs, path).unwrap();
     let trace = log.trace();
     log.append(b"A").unwrap();
+    log.sync().unwrap();
     log.append(b"B").unwrap();
     assert_eq!(log.records().unwrap(), vec![b"A".to_vec(), b"B".to_vec()]);
     log.clear().unwrap();

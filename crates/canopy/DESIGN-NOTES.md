@@ -6504,3 +6504,14 @@ publication path in [unlogged-path-retired](COMPLETED-CHECKLIST.md#unlogged-path
 closures of [storage-faults](COMPLETED-CHECKLIST.md#storage-faults). The committed pre-M14 profile summaries
 remain as historical baselines. Rationale is in
 [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#double-storage-fault-attribution).
+
+## <a id="checksummed-record-logs-use-a-format-barrier"></a>Checksummed record logs use a format barrier, 2026-12-23
+
+Genesis v7 is the barrier for Acadia's checksummed commit, publication and directory-sync debt
+logs. v5 and v6 roots are migratable; `Store::migrate` advances the marker durably before
+converting any log, and a v7 open resumes conversion if migration stopped after that barrier.
+Legacy complete lines are preserved as payloads; a legacy final partial line is discarded. The
+directory-sync debt's legacy path lines become one JSON-array record, and new intents likewise
+hold all paths in one record. The marker barrier is necessary because a v6 reader would
+misinterpret checksummed lines as its old payloads. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#checksummed-record-log-migration).

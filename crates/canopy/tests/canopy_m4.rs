@@ -177,7 +177,10 @@ fn a_corrupt_log_tail_makes_recovery_surface_a_typed_error() {
     // A crash that leaves a complete-but-invalid trailing line is corruption, not a
     // torn tail: append a whole garbage line to the log.
     let log = chaos.layout().commit_log();
-    chaos.fs().append(&log, b"corrupt tail not json\n").unwrap();
+    acadia::RecordLog::open(chaos.fs().as_ref(), &log)
+        .unwrap()
+        .append(b"corrupt tail not json")
+        .unwrap();
 
     // Recovery reads the log, rejects the bad line, and surfaces a typed error --
     // it does not panic and does not silently drop the line.
@@ -219,7 +222,14 @@ fn a_corrupt_tail_over_a_prepared_transaction_refuses_rather_than_forcing_conver
 
     // Corrupt the tail after the durable `prepare`.
     let log = chaos.layout().commit_log();
-    chaos.fs().append(&log, b"corrupt tail not json\n").unwrap();
+    chaos
+        .mem()
+        .append(&log, b"corrupt tail not json\nf23d3e1a B\n")
+        .unwrap();
+    assert!(matches!(
+        acadia::RecordLog::open(chaos.fs().as_ref(), &log),
+        Err(acadia::RecordLogError::Corrupt { .. })
+    ));
 
     // Recovery refuses with a typed error instead of forcing the prepared
     // transaction forward: no `end` record is ever written.
@@ -235,14 +245,14 @@ fn a_corrupt_tail_over_a_prepared_transaction_refuses_rather_than_forcing_conver
 
 #[test]
 fn a_read_error_during_recovery_surfaces_a_typed_error() {
-    // Store creation never reads the log and the clean apply reads it twice (see
-    // `Script::fail_log_read`), so the reopen's recovery read is the third.
-    let script = Script::new().fail_log_read(Fault::io_error(), When::OnCall(3));
+    let gate = acadia::FaultGate::closed();
+    let script = Script::new().fail_log_read_gated(Fault::io_error(), When::Once, gate.clone());
     let (chaos, store) = Chaos::open(3, script);
     chaos
         .apply(&store, &single(&body("v1")), &nonce("t1"))
         .unwrap();
 
+    gate.open();
     let err = chaos.reopen(store).unwrap_err();
     assert!(matches!(err, StoreError::CommitLog(_)));
 

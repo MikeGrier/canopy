@@ -72,6 +72,8 @@ TraceNext ==
        \/ IsEvent("Records") /\ Observed(Current.status, Current.records) /\ Records
        \/ IsEvent("Clear") /\ IF Event.ok THEN Clear ELSE UNCHANGED vars
        \/ IsEvent("SyncClear") /\ IF Event.ok THEN SyncClear ELSE SyncFailure("clear")
+       \/ IsEvent("Sync") /\ IF Event.ok THEN Vfs!SyncFile(LogPath) /\ UNCHANGED <<history, acknowledged, opened, phase, observed>>
+            ELSE UNCHANGED vars
        \/ IsEvent("Crash") /\ Crash
        \/ IsEvent("Error") /\ UNCHANGED vars
 

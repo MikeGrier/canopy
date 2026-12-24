@@ -74,6 +74,9 @@ pub enum RecordLogAction {
     SyncClear {
         ok: bool,
     },
+    Sync {
+        ok: bool,
+    },
     Crash,
     Error {
         operation: String,
@@ -186,6 +189,7 @@ impl RecordLogTrace {
             "SyncAppend" => RecordLogAction::SyncAppend { ok },
             "Clear" => RecordLogAction::Clear { ok },
             "SyncClear" => RecordLogAction::SyncClear { ok },
+            "Sync" => RecordLogAction::Sync { ok },
             _ => unreachable!("unknown record log outcome"),
         };
         self.record(action);

@@ -269,6 +269,21 @@ impl Script {
         self.at(FaultOp::Read, log, fault, when)
     }
 
+    /// Fails a commit-log read only after the caller opens the gate.
+    #[must_use]
+    pub fn fail_log_read_gated(self, fault: Fault, when: When, gate: acadia::FaultGate) -> Self {
+        let log = self.layout.commit_log();
+        let mut script = self;
+        script.policy = script.policy.inject_gated(
+            FaultOp::Read,
+            acadia::PathMatcher::exact(log),
+            fault,
+            when,
+            gate,
+        );
+        script
+    }
+
     // ---- Commit-phase durability ----------------------------------------------
 
     /// Fail the durability `fsync` of namespace replica `index`'s node directory for

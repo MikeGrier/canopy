@@ -631,11 +631,11 @@ fn a_torn_intent_record_does_not_hide_the_directory_a_retry_creates() {
         .read(&root.join(crate::store::DIR_SYNC_DEBT_NAME))
         .unwrap();
     let record = String::from_utf8(record).unwrap();
+    let (checksum, payload) = record.trim_end_matches('\n').split_once(' ').unwrap();
+    assert_eq!(checksum.len(), 8);
+    let paths: Vec<String> = serde_json::from_str(payload).unwrap();
     assert!(
-        record.ends_with('\n')
-            && record
-                .lines()
-                .all(|line| line.ends_with("TICKETS") && line.starts_with("namespace")),
+        record.ends_with('\n') && paths == ["namespace/p0/TICKETS"],
         "every record is a whole path: {record:?}"
     );
     drop(store);

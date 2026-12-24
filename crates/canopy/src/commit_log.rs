@@ -1,18 +1,16 @@
 // Copyright (c) Michael Grier.
 
-//! The append-only NDJSON commit log for the canopy store's two-phase commit (D53).
+//! The append-only commit log for the canopy store's two-phase commit (D53).
 //!
 //! A single file at the **store root** -- beside the [`.shire`](crate::MARKER_NAME)
 //! marker and above the `p{i}/` partitions, because it is the cross-partition
 //! coordinator's journal, not the property of any one partition. The log is **one
-//! JSON object per line** (NDJSON): each [`append`](CommitLog::append) writes one
-//! record's compact JSON followed by a single `\n`, so every complete record is a
-//! self-delimited line.
+//! JSON object per Acadia record**: each [`append`](CommitLog::append) writes one
+//! record's compact JSON payload. Acadia frames it with CRC-32C and a newline.
 //!
 //! **Torn-tail discard.** A crash mid-append can leave a partial trailing line with
-//! no terminating `\n`. On [`read`](CommitLog::read) only whole lines up to the last
-//! newline are authoritative; any bytes after the last `\n` (a torn final line) are
-//! discarded. An absent or empty log therefore reads as zero records, and a crash
+//! no terminating `\n` or a bad checksum. Acadia excludes a torn final record; a bad
+//! non-final record is corruption. An absent or empty log reads as zero records, and a crash
 //! during the very first append reads as zero records.
 //!
 //! Every record carries a transaction id (a caller-supplied [`Nonce`], D61) and a
@@ -39,7 +37,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use acadia::{Vfs, VfsError, VfsErrorKind};
+use acadia::{RecordLog, RecordLogError, Vfs, VfsError, VfsErrorKind};
 use serde::{Deserialize, Serialize};
 
 use crate::body::ContentDigest;
@@ -524,7 +522,7 @@ pub(crate) struct CommitLog {
 #[derive(Debug, Default)]
 pub(crate) struct LogDurability {
     /// The log's directory entry in the store root.
-    name_synced: AtomicBool,
+    name_synced: Arc<AtomicBool>,
     /// The log being empty: set by a reset whose flush succeeded, cleared by any append.
     empty_synced: AtomicBool,
 }
@@ -568,58 +566,19 @@ impl CommitLog {
     /// the file -- the store root is fsynced too, and a failure leaves it unknown so the next
     /// append retries.
     pub(crate) fn append(&self, record: &LogRecord) -> Result<(), CommitLogError> {
-        let mut line = serde_json::to_vec(&record.to_wire()).map_err(CommitLogError::Encode)?;
-        line.push(b'\n');
-        let created = match self.vfs.metadata(&self.path) {
-            Ok(meta) => {
-                self.cut_torn_tail(meta.len)?;
-                false
-            }
-            Err(e) if e.kind() == VfsErrorKind::NotFound => true,
-            Err(e) => return Err(CommitLogError::Vfs(e)),
-        };
+        let line = serde_json::to_vec(&record.to_wire()).map_err(CommitLogError::Encode)?;
         self.durability.empty_synced.store(false, Ordering::Release);
-        self.vfs
-            .append(&self.path, &line)
-            .map_err(CommitLogError::Vfs)?;
-        self.vfs.fsync(&self.path).map_err(CommitLogError::Vfs)?;
-        if created {
-            self.durability.name_synced.store(false, Ordering::Release);
-        }
-        if !self.durability.name_synced.load(Ordering::Acquire)
-            && let Some(root) = self.path.parent()
-        {
-            self.vfs.fsync(root).map_err(CommitLogError::Vfs)?;
-            self.durability.name_synced.store(true, Ordering::Release);
-        }
-        Ok(())
+        self.log()?.append(&line).map_err(record_error)
     }
 
-    /// Truncates the log back to its last complete line if it ends mid-line.
-    ///
-    /// Only the final byte is read on the common path; the whole log is read only when
-    /// that byte shows a torn tail, which is the rare post-crash case.
-    fn cut_torn_tail(&self, len: u64) -> Result<(), CommitLogError> {
-        if len == 0 {
-            return Ok(());
-        }
-        let last = self
-            .vfs
-            .read_at(&self.path, len - 1, 1)
-            .map_err(CommitLogError::Vfs)?;
-        if last.as_slice() == b"\n" {
-            return Ok(());
-        }
-        let bytes = self.vfs.read(&self.path).map_err(CommitLogError::Vfs)?;
-        let keep = bytes
-            .iter()
-            .rposition(|&b| b == b'\n')
-            .map_or(0, |last_newline| last_newline + 1);
-        self.vfs
-            .truncate(&self.path, keep as u64)
-            .map_err(CommitLogError::Vfs)?;
-        self.vfs.fsync(&self.path).map_err(CommitLogError::Vfs)?;
-        Ok(())
+    fn log(&self) -> Result<RecordLog<'_>, CommitLogError> {
+        crate::store::record_log::open(
+            &self.vfs,
+            &self.path,
+            Arc::clone(&self.durability.name_synced),
+            crate::store::record_log::Legacy::Lines,
+        )
+        .map_err(record_error)
     }
 
     /// Reads every authoritative record, discarding a torn final line.
@@ -629,21 +588,9 @@ impl CommitLog {
     /// line that is not a valid record is corruption, not a torn tail, and is
     /// surfaced as an error rather than silently dropped (D56).
     pub(crate) fn read(&self) -> Result<Vec<LogRecord>, CommitLogError> {
-        let bytes = match self.vfs.read(&self.path) {
-            Ok(bytes) => bytes,
-            Err(e) if e.kind() == VfsErrorKind::NotFound => return Ok(Vec::new()),
-            Err(e) => return Err(CommitLogError::Vfs(e)),
-        };
-        let authoritative = match bytes.iter().rposition(|&b| b == b'\n') {
-            Some(last_newline) => &bytes[..=last_newline],
-            None => return Ok(Vec::new()),
-        };
         let mut records = Vec::new();
-        for line in authoritative.split(|&b| b == b'\n') {
-            if line.is_empty() {
-                continue;
-            }
-            let wire: WireRecord = serde_json::from_slice(line).map_err(CommitLogError::Decode)?;
+        for line in self.log()?.records().map_err(record_error)? {
+            let wire: WireRecord = serde_json::from_slice(&line).map_err(CommitLogError::Decode)?;
             records.push(LogRecord::from_wire(wire)?);
         }
         Ok(records)
@@ -677,12 +624,20 @@ impl CommitLog {
             Err(e) => return Err(CommitLogError::Vfs(e)),
         }
         empty_synced.store(false, Ordering::Release);
-        self.vfs
-            .truncate(&self.path, 0)
-            .map_err(CommitLogError::Vfs)?;
-        self.vfs.fsync(&self.path).map_err(CommitLogError::Vfs)?;
+        self.log()?.clear().map_err(record_error)?;
         empty_synced.store(true, Ordering::Release);
         Ok(())
+    }
+}
+
+pub(crate) fn record_error(error: RecordLogError) -> CommitLogError {
+    match error {
+        RecordLogError::Vfs(error) => CommitLogError::Vfs(error),
+        RecordLogError::InvalidPayload(reason) => CommitLogError::Malformed(reason.into()),
+        RecordLogError::LegacyFormat => CommitLogError::Malformed("pre-checksum log".into()),
+        RecordLogError::Corrupt { offset } => {
+            CommitLogError::Malformed(format!("corrupt record at byte {offset}"))
+        }
     }
 }
 

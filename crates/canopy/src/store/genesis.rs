@@ -205,6 +205,7 @@ impl Store {
             _lock: lock,
             surface: Arc::default(),
         };
+        super::record_log::migrate_logs(&store.vfs, &store.root)?;
         // Recovery replays the D53 log and writes, so it must happen under the
         // lock rather than before it. A pending publication is settled before the log is
         // replayed, as every operation settles before it acts; the writer gate is held so the
@@ -234,20 +235,21 @@ impl Store {
     ///
     /// The marker is written at the new version to a temp sibling, synced, renamed over the
     /// marker, and the rename made durable, so an interrupted migration leaves the root at one
-    /// version or the other and running it again finishes it. Nothing else in the root changes:
-    /// a root at the older version has no publication record, which reads as none pending. The
-    /// marker is read again under the lock, so two migrations at once both succeed and change
-    /// it once.
+    /// version or the other and running it again finishes it. The marker barrier precedes record
+    /// conversion: older binaries then refuse the root before any checksummed log is written.
+    /// A current open resumes conversion if the migration stopped after that barrier. The marker
+    /// is read again under the lock, so two migrations at once both succeed and change it once.
     pub fn migrate(vfs: Arc<dyn Vfs>, root: impl Into<PathBuf>) -> Result<Migration, StoreError> {
         let root = root.into();
-        if Self::marker_version(&vfs, &root)?.1 == GENESIS_FORMAT_VERSION {
-            return Ok(Migration::AlreadyCurrent);
-        }
+        Self::marker_version(&vfs, &root)?;
         let _lock = Self::lock_root(&vfs, &root)?;
         let (bytes, version) = Self::marker_version(&vfs, &root)?;
         match version {
-            GENESIS_FORMAT_VERSION => return Ok(Migration::AlreadyCurrent),
-            MIGRATABLE_FORMAT_VERSION => {}
+            GENESIS_FORMAT_VERSION => {
+                super::record_log::migrate_logs(&vfs, &root)?;
+                return Ok(Migration::AlreadyCurrent);
+            }
+            MIGRATABLE_FORMAT_VERSION | RECORD_LOG_MIGRATABLE_FORMAT_VERSION => {}
             found => {
                 return Err(StoreError::UnsupportedFormatVersion {
                     found,
@@ -264,6 +266,7 @@ impl Store {
         vfs.fsync(&tmp)?;
         vfs.rename(&tmp, &marker)?;
         vfs.fsync(&root)?;
+        super::record_log::migrate_logs(&vfs, &root)?;
         Ok(Migration::Migrated)
     }
 
@@ -297,11 +300,13 @@ impl Store {
         let (bytes, version) = Self::marker_version(vfs, root)?;
         match version {
             GENESIS_FORMAT_VERSION => Self::parse_genesis(vfs, root, &bytes),
-            MIGRATABLE_FORMAT_VERSION => Err(StoreError::MigrationRequired {
-                root: root.to_path_buf(),
-                found: version,
-                expected: GENESIS_FORMAT_VERSION,
-            }),
+            MIGRATABLE_FORMAT_VERSION | RECORD_LOG_MIGRATABLE_FORMAT_VERSION => {
+                Err(StoreError::MigrationRequired {
+                    root: root.to_path_buf(),
+                    found: version,
+                    expected: GENESIS_FORMAT_VERSION,
+                })
+            }
             found => Err(StoreError::UnsupportedFormatVersion {
                 found,
                 expected: GENESIS_FORMAT_VERSION,

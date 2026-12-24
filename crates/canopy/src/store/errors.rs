@@ -153,7 +153,7 @@ pub enum StoreError {
     MigrationRequired {
         /// The store root.
         root: PathBuf,
-        /// The version found in the marker ([`MIGRATABLE_FORMAT_VERSION`]).
+        /// The version found in the marker (one of the supported migration sources).
         found: u32,
         /// The version this build writes and understands ([`GENESIS_FORMAT_VERSION`]).
         expected: u32,
@@ -166,6 +166,15 @@ pub enum StoreError {
         /// What was wrong with the line.
         detail: String,
     },
+    /// A directory-sync debt record could not be interpreted safely.
+    MalformedDirectorySyncDebt {
+        /// The store root.
+        root: PathBuf,
+        /// What was wrong with the record.
+        detail: String,
+    },
+    /// Acadia refused a checksummed record log.
+    RecordLog(acadia::RecordLogError),
     /// `open` read a marker whose recorded layout is internally inconsistent or
     /// disagrees with what is on disk.
     MalformedMarker {
@@ -362,6 +371,12 @@ impl fmt::Display for StoreError {
                 "store at {} has a publication record this build did not write: {detail}",
                 root.display()
             ),
+            StoreError::MalformedDirectorySyncDebt { root, detail } => write!(
+                f,
+                "store at {} has a malformed directory-sync debt record: {detail}",
+                root.display()
+            ),
+            StoreError::RecordLog(error) => write!(f, "store record log error: {error}"),
             StoreError::MalformedMarker { root, reason } => {
                 write!(
                     f,
@@ -422,6 +437,7 @@ impl std::error::Error for StoreError {
             StoreError::Vfs(e) => Some(e),
             StoreError::Json(e) => Some(e),
             StoreError::CommitLog(e) => Some(e),
+            StoreError::RecordLog(e) => Some(e),
             StoreError::InvalidPointer(e) => Some(e),
             _ => None,
         }
@@ -443,5 +459,14 @@ impl From<serde_json::Error> for StoreError {
 impl From<CommitLogError> for StoreError {
     fn from(e: CommitLogError) -> Self {
         StoreError::CommitLog(e)
+    }
+}
+
+impl From<acadia::RecordLogError> for StoreError {
+    fn from(error: acadia::RecordLogError) -> Self {
+        match error {
+            acadia::RecordLogError::Vfs(error) => Self::Vfs(error),
+            error => Self::RecordLog(error),
+        }
     }
 }

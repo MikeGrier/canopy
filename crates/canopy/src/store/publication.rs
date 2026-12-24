@@ -12,11 +12,11 @@
 //! `spec/PointerPublication.tla` checks under its record guard (DESIGN-NOTES "`STRANDED-VOTE` is
 //! guarded by a durable publication record").
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 
 use super::*;
 
-/// The publication record at the store root: NDJSON lines, each naming a document an unlogged
+/// The publication record at the store root: Acadia records, each naming a document an unlogged
 /// write is publishing and the pointer it is publishing. One writer at a time, and a settle
 /// before every write, keep it to at most one record. Changing this value is a breaking change
 /// to the on-disk layout. A dotfile for the reason [`MARKER_NAME`] is: no node name begins with
@@ -47,7 +47,7 @@ struct Publication {
 /// the root's fsync is paid once per open rather than once per write.
 #[derive(Debug, Default)]
 pub(crate) struct PublicationDurability {
-    name_synced: AtomicBool,
+    name_synced: Arc<AtomicBool>,
 }
 
 impl Store {
@@ -74,20 +74,10 @@ impl Store {
             digest: digest.to_hex(),
             nonce: nonce.as_str().to_owned(),
         };
-        let mut line = serde_json::to_vec(&wire)?;
-        line.push(b'\n');
-        let path = self.publication_path();
-        let created = match self.vfs.metadata(&path) {
-            Ok(_) => false,
-            Err(error) if error.kind() == VfsErrorKind::NotFound => true,
-            Err(error) => return Err(StoreError::Vfs(error)),
-        };
-        if created {
-            self.publication.name_synced.store(false, Ordering::Release);
-        }
-        self.vfs.append(&path, &line)?;
-        self.vfs.fsync(&path)?;
-        self.sync_publication_name()
+        let payload = serde_json::to_vec(&wire)?;
+        self.publication_log()?
+            .append(&payload)
+            .map_err(|error| self.publication_error(error))
     }
 
     /// Clears the record, once every replica names its version durably.
@@ -95,10 +85,9 @@ impl Store {
     /// A truncation whose fsync fails leaves the durable record behind an empty file, which is
     /// why a settle fsyncs the file before it reads it (T25).
     pub(crate) fn clear_publication(&self) -> Result<(), StoreError> {
-        let path = self.publication_path();
-        self.vfs.truncate(&path, 0)?;
-        self.vfs.fsync(&path)?;
-        Ok(())
+        self.publication_log()?
+            .clear()
+            .map_err(|error| self.publication_error(error))
     }
 
     /// Settles the record: makes the file durable whether or not it shows a record, rolls every
@@ -111,26 +100,16 @@ impl Store {
     /// no pointer; it names nothing and is cleared with the rest.
     pub(crate) fn settle_publication(&self) -> Result<(), StoreError> {
         let path = self.publication_path();
-        match self.vfs.metadata(&path) {
-            Ok(_) => {}
-            Err(error) if error.kind() == VfsErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(StoreError::Vfs(error)),
-        }
-        self.vfs.fsync(&path)?;
-        self.sync_publication_name()?;
-        let bytes = self.vfs.read(&path)?;
-        if bytes.is_empty() {
+        if !record_log::exists(self.vfs.as_ref(), &path)? {
             return Ok(());
         }
-        let complete = match bytes.iter().rposition(|&b| b == b'\n') {
-            Some(last_newline) => &bytes[..=last_newline],
-            None => &bytes[..0],
-        };
+        let log = self.publication_log()?;
+        log.sync().map_err(|error| self.publication_error(error))?;
+        let records = log
+            .records()
+            .map_err(|error| self.publication_error(error))?;
         let mut settled = Vec::new();
-        for line in complete
-            .split(|&b| b == b'\n')
-            .filter(|line| !line.is_empty())
-        {
+        for line in &records {
             let publication = self.parse_publication(line)?;
             self.write_body_pointer(
                 &publication.node,
@@ -140,20 +119,33 @@ impl Store {
             )?;
             settled.push(publication);
         }
-        self.clear_publication()?;
+        if !records.is_empty() {
+            log.clear().map_err(|error| self.publication_error(error))?;
+        }
         for publication in &settled {
             self.collect_document_blobs(&publication.node, &publication.document)?;
         }
         Ok(())
     }
 
-    /// Makes the record file's name durable in the store root, once per open.
-    fn sync_publication_name(&self) -> Result<(), StoreError> {
-        if !self.publication.name_synced.load(Ordering::Acquire) {
-            self.vfs.fsync(&self.root)?;
-            self.publication.name_synced.store(true, Ordering::Release);
+    fn publication_log(&self) -> Result<acadia::RecordLog<'_>, StoreError> {
+        record_log::open(
+            &self.vfs,
+            &self.publication_path(),
+            Arc::clone(&self.publication.name_synced),
+            record_log::Legacy::Lines,
+        )
+        .map_err(|error| self.publication_error(error))
+    }
+
+    fn publication_error(&self, error: acadia::RecordLogError) -> StoreError {
+        match error {
+            acadia::RecordLogError::Vfs(error) => StoreError::Vfs(error),
+            error => StoreError::MalformedPublicationRecord {
+                root: self.root.clone(),
+                detail: error.to_string(),
+            },
         }
-        Ok(())
     }
 
     /// One complete record line. A complete line that does not parse is not one this store

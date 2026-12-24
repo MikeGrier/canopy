@@ -8,6 +8,8 @@
 
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::{Vfs, VfsError, VfsErrorKind, VfsResult};
 
@@ -67,6 +69,7 @@ impl From<VfsError> for RecordLogError {
 pub struct RecordLog<'fs> {
     fs: &'fs dyn Vfs,
     path: PathBuf,
+    name_synced: Arc<AtomicBool>,
     #[cfg(feature = "model-trace")]
     trace: crate::model_trace::RecordLogTrace,
 }
@@ -80,15 +83,59 @@ impl fmt::Debug for RecordLog<'_> {
 }
 
 impl<'fs> RecordLog<'fs> {
+    /// Whether an existing file starts in the pre-checksum format. Missing and empty files are
+    /// not legacy. This is a read-only probe; it does not create, cut or sync anything.
+    pub fn is_legacy(fs: &dyn Vfs, path: &Path) -> VfsResult<bool> {
+        match fs.read(path) {
+            Ok(bytes) => Ok(format::parse(&bytes).status == format::Status::Legacy),
+            Err(error) if error.kind() == VfsErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Opens `path`, creating and durably naming it if absent. A torn final line is cut and
     /// synced; a pre-checksum log or a failing non-final line is reported, never skipped.
     pub fn open(fs: &'fs dyn Vfs, path: impl AsRef<Path>) -> Result<Self, RecordLogError> {
         Self::open_inner(
             fs,
             path.as_ref(),
+            Arc::default(),
             #[cfg(feature = "model-trace")]
             crate::model_trace::RecordLogTrace::new(),
         )
+    }
+
+    /// Opens a log while sharing whether its name is durable across handles to the same path.
+    /// A missing file resets that state; failed parent syncs remain retryable.
+    pub fn open_shared(
+        fs: &'fs dyn Vfs,
+        path: impl AsRef<Path>,
+        name_synced: Arc<AtomicBool>,
+    ) -> Result<Self, RecordLogError> {
+        Self::open_inner(
+            fs,
+            path.as_ref(),
+            name_synced,
+            #[cfg(feature = "model-trace")]
+            crate::model_trace::RecordLogTrace::new(),
+        )
+    }
+
+    /// Attaches to a path without creating it. The first append creates and durably names it;
+    /// reads of an absent path are empty. The shared flag is reset if a subsequent open sees it
+    /// absent.
+    pub fn attach_shared(
+        fs: &'fs dyn Vfs,
+        path: impl AsRef<Path>,
+        name_synced: Arc<AtomicBool>,
+    ) -> Self {
+        Self {
+            fs,
+            path: path.as_ref().to_path_buf(),
+            name_synced,
+            #[cfg(feature = "model-trace")]
+            trace: crate::model_trace::RecordLogTrace::new(),
+        }
     }
 
     /// Opens a log under an existing recorder, so recovery after a restart continues its trace.
@@ -98,12 +145,13 @@ impl<'fs> RecordLog<'fs> {
         path: impl AsRef<Path>,
         trace: crate::model_trace::RecordLogTrace,
     ) -> Result<Self, RecordLogError> {
-        Self::open_inner(fs, path.as_ref(), trace)
+        Self::open_inner(fs, path.as_ref(), Arc::default(), trace)
     }
 
     fn open_inner(
         fs: &'fs dyn Vfs,
         path: &Path,
+        name_synced: Arc<AtomicBool>,
         #[cfg(feature = "model-trace")] trace: crate::model_trace::RecordLogTrace,
     ) -> Result<Self, RecordLogError> {
         let path = path.to_path_buf();
@@ -120,12 +168,16 @@ impl<'fs> RecordLog<'fs> {
         let log = Self {
             fs,
             path,
+            name_synced,
             #[cfg(feature = "model-trace")]
             trace,
         };
         let bytes = match log.fs.read(&log.path) {
             Ok(bytes) => Some(bytes),
-            Err(error) if error.kind() == VfsErrorKind::NotFound => None,
+            Err(error) if error.kind() == VfsErrorKind::NotFound => {
+                log.name_synced.store(false, Ordering::Release);
+                None
+            }
             Err(error) => {
                 log.event_error("open");
                 return Err(error.into());
@@ -187,6 +239,7 @@ impl<'fs> RecordLog<'fs> {
     pub fn records(&self) -> Result<Vec<Vec<u8>>, RecordLogError> {
         let bytes = match self.read() {
             Ok(bytes) => bytes,
+            Err(error) if error.kind() == VfsErrorKind::NotFound => Vec::new(),
             Err(error) => {
                 self.event_error("records");
                 return Err(error.into());
@@ -213,6 +266,10 @@ impl<'fs> RecordLog<'fs> {
         }
         let bytes = match self.read() {
             Ok(bytes) => bytes,
+            Err(error) if error.kind() == VfsErrorKind::NotFound => {
+                self.name_synced.store(false, Ordering::Release);
+                Vec::new()
+            }
             Err(error) => {
                 self.event_error("append_read");
                 return Err(error.into());
@@ -249,6 +306,10 @@ impl<'fs> RecordLog<'fs> {
             self.event_sync("SyncAppend", false);
             return Err(error.into());
         }
+        if let Err(error) = self.sync_parent() {
+            self.event_sync("SyncAppend", false);
+            return Err(error);
+        }
         self.event_sync("SyncAppend", true);
         Ok(())
     }
@@ -282,6 +343,17 @@ impl<'fs> RecordLog<'fs> {
         Ok(())
     }
 
+    /// Makes the current file contents and name durable without interpreting them. This is
+    /// useful when a prior call failed after writing but before its sync returned.
+    pub fn sync(&self) -> Result<(), RecordLogError> {
+        if let Err(error) = self.sync_name() {
+            self.event_sync("Sync", false);
+            return Err(error);
+        }
+        self.event_sync("Sync", true);
+        Ok(())
+    }
+
     /// The recorder for this log, including its open. Available with `model-trace`.
     #[cfg(feature = "model-trace")]
     #[must_use]
@@ -305,6 +377,9 @@ impl<'fs> RecordLog<'fs> {
     }
 
     fn sync_parent(&self) -> Result<(), RecordLogError> {
+        if self.name_synced.load(Ordering::Acquire) {
+            return Ok(());
+        }
         let Some(parent) = self.path.parent() else {
             return Ok(());
         };
@@ -313,6 +388,7 @@ impl<'fs> RecordLog<'fs> {
             .all(|part| matches!(part, Component::RootDir | Component::Prefix(_)))
         {
             if !self.fs.is_os_filesystem() {
+                self.name_synced.store(true, Ordering::Release);
                 return Ok(());
             }
             if parent.as_os_str().is_empty() {
@@ -323,6 +399,7 @@ impl<'fs> RecordLog<'fs> {
         } else {
             self.fs.fsync(parent)?;
         }
+        self.name_synced.store(true, Ordering::Release);
         Ok(())
     }
 

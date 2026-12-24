@@ -1508,3 +1508,17 @@ for `StageCopy`/`StageTopUp` (`NonCanonicalStageReplicaStep` in `SpReducedNext` 
   and 4,740,657 generated (4m 12s). M19-3 cuts generated states sharply while leaving distinct
   states nearly unchanged because `StageStart` remains a free client choice during `wph = "none"`
   recovery acquisitions.
+
+## <a id="checksummed-record-log-migration"></a>Checksummed record log migration
+
+Converting a log before advancing the marker would let an older binary open a root it still
+accepted and interpret the checksum prefix as commit or publication JSON, or silently skip a
+directory intent. Advancing the marker first fences out those readers. A crash after the barrier
+leaves only legacy data that a current open knows how to convert, so the conversion is retryable
+without a second marker or migration record. The conversion stages a sibling, syncs it, renames
+it atomically over the old file and syncs the parent; either file is semantically equivalent.
+
+The old directory debt had no boundary between groups of paths written in one append. Grouping
+all surviving legacy paths into one record preserves every intent; new records retain the
+append's actual group. Rejected: automatic conversion without a version barrier, and in-place
+rewriting before the barrier, both of which leave an older reader able to misread the new format.

@@ -3760,3 +3760,22 @@ Each fresh run records a distinct identifier, and resumable checkpoints retain i
 ignores and reports stamps without a matching identifier, including stamps from an earlier profile
 or unmarked historical logs. The ordinary timed runner copies output incrementally so a live log
 can be summarized, and the checkpoint regression confirms that a resume retains the same run.
+
+## Moved 2026-12-23 -- Checksummed store logs
+
+### <a id="g-5"></a>G-5 -- Migrated all three logs to Acadia's checksummed record log. *(completed 2026-12-23 19:45:13 -05:00)*
+
+The commit log, publication record and directory-sync debt now use Acadia's record framing,
+append, sync, torn-tail repair and clear. Directory intents are JSON arrays: one record holds all
+paths from one append. Genesis v7 fences older readers; v5 and v6 remain migratable. The marker
+advances before conversion, and a v7 open resumes any legacy conversion left by an interrupted
+migration. Complete legacy lines are preserved; a legacy final partial line is discarded.
+
+Acadia gained shared name-durability and lazy attachment so Canopy retains its one-fsync append
+and once-per-open parent-sync behavior. The migration stages a sibling, syncs it, renames it
+atomically over the old file and syncs the parent. Tests cover non-empty v6 logs, grouped debt,
+interrupted conversion, current-marker resume and checksummed corruption. The decision is in
+[DESIGN-NOTES.md](DESIGN-NOTES.md#checksummed-record-logs-use-a-format-barrier).
+
+Verify: `cargo test -p canopy`; `cargo test -p acadia --all-features -- record_log` with
+`ACADIA_REQUIRE_TLC=1`.

@@ -28,19 +28,7 @@ Each item here names the event it waits on; it joins a milestone once that event
   bounded or depth-limited runs first, and decide their tier from the cost. Waits on the
   engineer's approval of a multi-hour closure.
 
-- [ ] **G-5** -- Move the commit log, the directory-sync debt record (`.dir-sync-debt`) and the
-  publication record (`.publication`) onto acadia's record log
-  ([DESIGN-NOTES.md](../acadia/DESIGN-NOTES.md#acadia-owns-a-text-record-log)), deleting their
-  hand-written append, sync, torn-tail and clear code. The directory-sync debt becomes one record
-  per append holding every path it names, not one line per path. Decide the migration of a store
-  that opens with a non-empty log in the old format (the commit log is empty at quiescence, the
-  other two once settled), and whether it needs a store format version. Until this lands, the
-  three logs' newline-only framing relies on a filesystem persisting an interrupted append in
-  order; if one does not, a log can read as zeros followed by a newline-terminated fragment, which
-  canopy reports as corruption (`D56`) rather than a torn tail. Waits on acadia's `RL-1`.
-
-  > **CROSS-COMPONENT PREREQUISITE:** `crates/acadia` -> `M3C` -> `RL-1` (the record log) must
-  > land first. See [CHECKLIST.md](../acadia/CHECKLIST.md).
+- [x] **G-5** -- Migrated all three logs to Acadia's checksummed record log. -> [completed 2026-12-23](COMPLETED-CHECKLIST.md#g-5)
 
 - [ ] **G-6** (was acadia's `TG-5`) -- Decide whether canopy's models consume acadia's contracts
   (the durability contract and the record log, see

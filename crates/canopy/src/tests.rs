@@ -26,6 +26,7 @@ mod nonce_source;
 mod pointer;
 mod publication;
 mod quiescence;
+mod record_log;
 mod recovery;
 mod removal;
 // Under `--cfg canopy_loom` the doorbell's atomics are loom's, which work only inside a loom model.
