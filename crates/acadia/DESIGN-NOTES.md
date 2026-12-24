@@ -3184,3 +3184,33 @@ keep live state, tear an append at an offset from its synced bytes, or select ze
 contents per path. Selected names and bytes become durable for the new boot. The iterator returns
 distinct states, not duplicate policies for the same resolution, and is intended for small
 fixtures. Rationale is in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#memfs-crash-rules-select-at-restart).
+
+## <a id="vfs-durability-traces-bind-to-public-actions"></a>Vfs durability traces bind to public actions, 2026-12-23
+
+[VfsDurabilityTrace.tla](spec/VfsDurabilityTrace.tla) replays `VfsDurability` directly. Its
+NDJSON header names `VfsDurability`, path identities and parents, optional moves and staging paths;
+events use the contract's action names, not MemFs's inode or durable-state bookkeeping. Values
+are hex byte strings, with `00` mapped to the contract's zero token. Append and truncate carry
+their resulting value; optional live and durable observations name paths and kinds, with known
+file bytes when available. Publication is one event at placement. The Rust TLC runner dispatches
+this format separately from legacy MemFs metadata. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#vfs-durability-traces-bind-to-public-actions).
+
+## <a id="osfs-durability-traces-are-scoped"></a>OsFs durability traces are scoped, 2026-12-23
+
+`OsFs::trace_durability(root)` opts in to a shared recorder for that scope. Existing regular files
+and directories are captured as initial state; this is a fixture baseline, not evidence that an
+earlier sync occurred. The sink is released when its callers drop it, and overlapping scopes use
+the most specific root. Successful public mutations are recorded in scope order; failed calls and
+calls crossing scopes are not events. Publication is recorded at placement, before Unix staging
+cleanup, so a cleanup failure cannot hide a placed name. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#osfs-durability-traces-are-scoped).
+
+## <a id="record-log-traces-observe-external-torn-tails"></a>Record-log traces observe external torn tails, 2026-12-24
+
+A record-log read or open that observes a torn tail written outside the recorder emits one
+`TornTail` event carrying the known complete records. The trace model treats the suffix as
+indeterminate; it does not claim the raw bytes. A failed `RecordLog::append` already records its
+interrupted write and emits no duplicate event. This keeps OsFs recovery traces replayable when a
+test supplies an external partial or zero-filled tail. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#record-log-traces-observe-external-torn-tails).

@@ -140,6 +140,40 @@ fn durability_replay_dispatches_checked_traces_and_real_memfs_events() {
 }
 
 #[test]
+fn vfs_durability_replay_dispatches_accepted_and_rejected_contract_traces() {
+    let Some(tlc) = Tlc::for_test() else { return };
+    let dir = artifact_dir().unwrap();
+    let spec = Path::new(env!("CARGO_MANIFEST_DIR")).join("spec/traces");
+    let accepted = dir.join("accepted.ndjson");
+    let control = dir.join("control.ndjson");
+    std::fs::copy(spec.join("VfsDurabilityTrace-accepted.ndjson"), &accepted).unwrap();
+    std::fs::copy(spec.join("VfsDurabilityTrace-control.ndjson"), &control).unwrap();
+    assert_eq!(
+        tlc.validate_vfs_durability(&accepted).unwrap().verdict,
+        Verdict::Accepted
+    );
+    assert_eq!(
+        tlc.validate_vfs_durability(&control).unwrap().verdict,
+        Verdict::Rejected
+    );
+    let wrong_order = dir.join("wrong-order.ndjson");
+    std::fs::copy(
+        spec.join("VfsDurabilityTrace-wrong-order.ndjson"),
+        &wrong_order,
+    )
+    .unwrap();
+    assert_eq!(
+        tlc.validate_vfs_durability(&wrong_order).unwrap().verdict,
+        Verdict::Rejected
+    );
+    std::fs::remove_file(&wrong_order).unwrap();
+    assert!(tlc.replay_directory(&dir).unwrap_err().contains("control"));
+    std::fs::remove_file(&control).unwrap();
+    assert_eq!(tlc.replay_directory(&dir).unwrap(), 1);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn record_log_memfs_operations_replay_against_the_record_contract() {
     let Some(tlc) = Tlc::for_test() else { return };
     let fs = MemFs::new();
@@ -220,6 +254,152 @@ fn record_log_trace_replays_failed_sync_and_torn_append_repair() {
     trace.write_to(&file).unwrap();
     let result = tlc.validate_record_log(&file).unwrap();
     assert_eq!(result.verdict, Verdict::Accepted, "{}", result.output);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+#[test]
+fn record_log_osfs_operations_replay_against_the_record_contract() {
+    let tlc = Tlc::for_test();
+    let dir = artifact_dir().unwrap();
+    let log_path = dir.join("log");
+    let fs = OsFs::new();
+    let log = RecordLog::open(&fs, &log_path).unwrap();
+    let trace = log.trace();
+    log.append(b"A").unwrap();
+    log.sync().unwrap();
+    log.append(b"B").unwrap();
+    assert_eq!(log.records().unwrap(), [b"A".to_vec(), b"B".to_vec()]);
+    log.clear().unwrap();
+    assert!(log.records().unwrap().is_empty());
+    log.append(b"after clear").unwrap();
+    let reopened = RecordLog::open_with_trace(&fs, &log_path, trace.clone()).unwrap();
+    assert_eq!(reopened.records().unwrap(), [b"after clear".to_vec()]);
+    let file = dir.join("record.ndjson");
+    trace.write_to(&file).unwrap();
+    if let Some(tlc) = tlc {
+        let result = tlc.validate_record_log(&file).unwrap();
+        assert_eq!(result.verdict, Verdict::Accepted, "{}", result.output);
+        assert_eq!(tlc.replay_directory(&dir).unwrap(), 1);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+#[test]
+fn record_log_osfs_torn_tail_is_repaired_and_replays_on_reopen() {
+    use acadia::model_trace::RecordLogAction;
+
+    let tlc = Tlc::for_test();
+    for tail in [&b"e16d"[..], &b"00000000 A\n"[..], &b"000000000000"[..]] {
+        let dir = artifact_dir().unwrap();
+        let log_path = dir.join("log");
+        let fs = OsFs::new();
+        let log = RecordLog::open(&fs, &log_path).unwrap();
+        let trace = log.trace();
+        log.append(b"A").unwrap();
+        fs.append(&log_path, tail).unwrap();
+        assert_eq!(log.records().unwrap(), [b"A".to_vec()]);
+        let reopened = RecordLog::open_with_trace(&fs, &log_path, trace.clone()).unwrap();
+        assert_eq!(reopened.records().unwrap(), [b"A".to_vec()]);
+        assert_eq!(fs.read(&log_path).unwrap(), b"e16dcdee A\n");
+        let actions = trace.events();
+        assert!(
+            actions
+                .iter()
+                .any(|event| matches!(event.action, RecordLogAction::SyncCut { ok: true }))
+        );
+        let file = dir.join("torn.ndjson");
+        trace.write_to(&file).unwrap();
+        if let Some(tlc) = &tlc {
+            let result = tlc.validate_record_log(&file).unwrap();
+            assert_eq!(result.verdict, Verdict::Accepted, "{}", result.output);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+#[test]
+fn record_log_osfs_failed_sync_and_short_append_replay_against_the_contract() {
+    use acadia::model_trace::RecordLogAction;
+
+    let tlc = Tlc::for_test();
+    let dir = artifact_dir().unwrap();
+    let log_path = dir.join("log");
+    let policy = FaultPolicy::new()
+        .inject(
+            FaultOp::Fsync,
+            &log_path,
+            Fault::io_error(),
+            When::OnCall(2),
+        )
+        .inject(
+            FaultOp::Append,
+            &log_path,
+            Fault::short_write(4),
+            When::OnCall(3),
+        );
+    let fs = FaultyFs::new(OsFs::new(), policy);
+    let log = RecordLog::open(&fs, &log_path).unwrap();
+    let trace = log.trace();
+    assert!(log.append(b"A").is_err());
+    assert!(log.append(b"B").is_err());
+    assert_eq!(log.records().unwrap(), [b"A".to_vec()]);
+    log.append(b"C").unwrap();
+    assert_eq!(log.records().unwrap(), [b"A".to_vec(), b"C".to_vec()]);
+    let actions = trace.events();
+    assert!(
+        actions
+            .iter()
+            .any(|event| matches!(event.action, RecordLogAction::SyncAppend { ok: false }))
+    );
+    assert!(
+        actions
+            .iter()
+            .any(|event| matches!(event.action, RecordLogAction::Append { ok: false, .. }))
+    );
+    assert!(
+        actions
+            .iter()
+            .any(|event| matches!(event.action, RecordLogAction::SyncCut { ok: true }))
+    );
+    let file = dir.join("faults.ndjson");
+    trace.write_to(&file).unwrap();
+    if let Some(tlc) = tlc {
+        let result = tlc.validate_record_log(&file).unwrap();
+        assert_eq!(result.verdict, Verdict::Accepted, "{}", result.output);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+#[test]
+fn record_log_osfs_trace_rejects_a_wrong_frame() {
+    use acadia::model_trace::RecordLogAction;
+    use std::io::Write;
+
+    let tlc = Tlc::for_test();
+    let dir = artifact_dir().unwrap();
+    let fs = OsFs::new();
+    let log = RecordLog::open(&fs, dir.join("log")).unwrap();
+    log.append(b"A").unwrap();
+    let mut events = log.trace().events();
+    let RecordLogAction::Append { frame, .. } = &mut events[2].action else {
+        panic!("third event is append");
+    };
+    assert!(frame.starts_with("65"));
+    frame.replace_range(0..2, "00");
+    let file = dir.join("wrong-frame.ndjson");
+    let mut output = std::fs::File::create(&file).unwrap();
+    for event in events {
+        serde_json::to_writer(&mut output, &event).unwrap();
+        output.write_all(b"\n").unwrap();
+    }
+    if let Some(tlc) = tlc {
+        let result = tlc.validate_record_log(&file).unwrap();
+        assert_eq!(result.verdict, Verdict::Rejected, "{}", result.output);
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 

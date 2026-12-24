@@ -13,6 +13,8 @@ VARIABLE l
 Trace == ndJsonDeserialize(TraceFile)
 Event == IF l \in 1..Len(Trace) THEN Trace[l] ELSE [event |-> "end"]
 ToSet(values) == {values[i] : i \in 1..Len(values)}
+TraceTornSequences == {Frames([i \in 1..Len(event.records) |-> Token(event.records[i].index)])
+                        \o <<"0">> : event \in {e \in ToSet(Trace) : e.event = "TornTail"}}
 
 RECURSIVE Chars(_)
 Chars(value) == IF Len(value) = 0 THEN <<>> ELSE IF Len(value) = 1 THEN <<value>>
@@ -62,6 +64,9 @@ TraceNext ==
     /\ \/ IsEvent("Open") /\ (Event.created <=> vfsLive[LogPath] = Vfs!Absent)
             /\ Observed(Current.status, Current.records) /\ Open
        \/ IsEvent("Cut") /\ Current.status = "torn" /\ ObservedRecords(Current.records) /\ Open
+       \/ IsEvent("TornTail") /\ Current.status = "ok" /\ ObservedRecords(Current.records) /\
+            Vfs!AppendFile(LogPath, <<"0">>) /\ Current'.status = "torn" /\
+            UNCHANGED <<history, acknowledged, opened, phase, observed>>
        \/ IsEvent("SyncCreate") /\ IF Event.ok THEN SyncCreate ELSE SyncFailure("create")
        \/ IsEvent("SyncCut") /\ IF Event.ok THEN SyncCut ELSE SyncFailure("cut")
        \/ IsEvent("Append") /\ TraceAppend

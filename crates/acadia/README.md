@@ -72,6 +72,25 @@ view or guard ends. A range is checked in each maximal overlap it participates i
 exclusive holders remain separate model resources. Integers above TLC's signed 32-bit JSON
 limit are recorded as decimal strings and deserialize back to their original values.
 
+The public durability contract has a separate [VfsDurabilityTrace.tla](spec/VfsDurabilityTrace.tla)
+adapter. Its NDJSON header is `{"event":"Metadata","model":"VfsDurability","paths":[...],
+"parents":[...],"moves":[...],"staging":[...]}`; each parent entry names `path` and `parent`
+(`0` is the implicit root); `moves` and `staging` may be omitted when empty. Events use the
+contract's action names. `Write` and `PublishNew`
+carry `value`; `AppendFile` carries `suffix` and its resulting `value`; `Truncate` carries `len`
+and its resulting `value`; `Copy` carries `from`, `to` and optionally `value`. Values are
+lowercase hex (`00` is the contract's zero token). A `Move` names `from` and `to`, and includes
+`pairs` when a directory move needs them. Optional `live` and `durable` observations contain
+`path`, `kind`, and, for known file bytes, `value`; they never use inode identities. The Rust
+TLC runner dispatches this format separately from legacy `MemFsDurability` metadata.
+
+`OsFs::trace_durability(root)` opts in to this format for one scope. The root may be absent or
+already exist; an existing regular-file/directory tree is recorded as an `initial` baseline, not
+as evidence of earlier fsyncs. The sink is shared by all `OsFs` values for that root and is
+released when its callers drop it. Failed operations and operations crossing separate scopes are
+not recorded. Traced appends and truncates materialize their resulting bytes so the contract can
+check them; this opt-in cost is not paid by ordinary `OsFs` operations.
+
 On Linux, `OsFs::trace_locks(path)` opt-in records native range-lock acquisitions, releases,
 and bounded worker transitions on that path. Keep the returned sink while guards or workers
 are observed. The Unix worker emits `TakeStray` and `ReleaseStray` when it observes a kernel
@@ -87,6 +106,14 @@ detail in the BoundedLock trace spec; it does not change the model's state.
 [WaiterQueueTrace.tla](spec/WaiterQueueTrace.tla): requests, worker start and kernel grant, claims,
 deadline arrival and expiry, unclaimed release and guard release. It records queue and due
 snapshots under the queue mutex and preserves deadline ordering as six 21-bit chunks.
+
+`RecordLog::trace()` records public operations on either backend; `RecordLog::open_with_trace`
+continues a sink after reopening. An externally written tail observed as torn emits `TornTail`
+once, with the known records; the trace models an indeterminate suffix, not the raw bytes.
+Failed `RecordLog::append` calls already record their own interrupted append and do not emit a
+duplicate event. The OsFs trace tests run with
+`cargo test -p acadia --all-features --test model_trace record_log_osfs`; set
+`ACADIA_REQUIRE_TLC=1` to require the pinned TLC.
 
 For WSL, run [check-acadia-model-traces-wsl.ps1](../../tools/check-acadia-model-traces-wsl.ps1)
 from Windows. It records an explicit witness and an automatic `MemFs` unit-test trace under WSL,

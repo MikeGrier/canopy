@@ -31,6 +31,8 @@ use crate::{
 compile_error!("acadia's OsFs supports Unix and Windows targets only");
 
 mod copy;
+#[cfg(feature = "model-trace")]
+mod durability_trace;
 #[cfg(test)]
 mod tests;
 #[cfg(all(feature = "model-trace", any(windows, target_os = "linux")))]
@@ -112,6 +114,18 @@ impl OsFs {
     #[must_use]
     pub fn new() -> Self {
         OsFs
+    }
+
+    /// Records public durability actions beneath `root`, shared by all OsFs values.
+    ///
+    /// An existing tree is captured as the trace's initial state, not as evidence that its
+    /// earlier syncs occurred. Keep the returned sink while observing operations.
+    #[cfg(feature = "model-trace")]
+    pub fn trace_durability(
+        &self,
+        root: &Path,
+    ) -> io::Result<crate::model_trace::VfsDurabilityTrace> {
+        durability_trace::register(root)
     }
 
     /// Records native range-lock transitions on `path` in this process.
@@ -924,7 +938,7 @@ fn publish_staged(
     };
     let staged = file.write_all(contents).and_then(|()| file.sync_all());
     drop(file);
-    let published = staged.and_then(|()| place_without_replacing(&staging, path));
+    let published = staged.and_then(|()| place_without_replacing(&staging, path, contents));
     if published.is_err() {
         let _ = fs::remove_file(&staging);
     }
@@ -937,8 +951,10 @@ fn publish_staged(
 /// it goes the file has two names, which `publish_new` promises it does not, so a failure to
 /// remove it fails the publication.
 #[cfg(not(windows))]
-fn place_without_replacing(staging: &Path, path: &Path) -> io::Result<()> {
+fn place_without_replacing(staging: &Path, path: &Path, _contents: &[u8]) -> io::Result<()> {
     fs::hard_link(staging, path)?;
+    #[cfg(feature = "model-trace")]
+    durability_trace::publish(path, _contents);
     fs::remove_file(staging)
 }
 
@@ -948,7 +964,7 @@ fn place_without_replacing(staging: &Path, path: &Path) -> io::Result<()> {
 /// remove the last name of a file whose other name was removed while an outside opener (a scanner
 /// of new files) still held it, so a linked-then-unlinked file could not be replaced by a rename.
 #[cfg(windows)]
-fn place_without_replacing(staging: &Path, path: &Path) -> io::Result<()> {
+fn place_without_replacing(staging: &Path, path: &Path, _contents: &[u8]) -> io::Result<()> {
     use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
 
     let (from, to) = (wide_path(staging)?, wide_path(path)?);
@@ -956,6 +972,8 @@ fn place_without_replacing(staging: &Path, path: &Path) -> io::Result<()> {
     if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
         return Err(io::Error::last_os_error());
     }
+    #[cfg(feature = "model-trace")]
+    durability_trace::publish(path, _contents);
     Ok(())
 }
 
@@ -1122,33 +1140,124 @@ impl Vfs for OsFs {
 
     fn write(&self, path: &Path, contents: &[u8]) -> VfsResult<()> {
         validate_path_components(path, "write")?;
-        fs::write(path, contents).map_err(|e| err("write", path, &e))
+        #[cfg(feature = "model-trace")]
+        let trace = durability_trace::find(&[path]);
+        #[cfg(feature = "model-trace")]
+        let _order = trace.as_ref().map(|trace| trace.order());
+        let result = fs::write(path, contents).map_err(|e| err("write", path, &e));
+        #[cfg(feature = "model-trace")]
+        if result.is_ok()
+            && let Some(trace) = &trace
+        {
+            trace.record(crate::model_trace::VfsDurabilityAction::Write {
+                path: durability_trace::path(trace, path),
+                value: crate::model_trace::durability::contents(contents),
+            });
+        }
+        result
     }
 
     fn append(&self, path: &Path, contents: &[u8]) -> VfsResult<()> {
         validate_path_components(path, "append")?;
+        #[cfg(feature = "model-trace")]
+        let trace = durability_trace::find(&[path]);
+        #[cfg(feature = "model-trace")]
+        let _order = trace.as_ref().map(|trace| trace.order());
+        #[cfg(feature = "model-trace")]
+        let mut value = if trace.is_some() {
+            let mut value = durability_trace::bytes(path).map_err(|e| err("append", path, &e))?;
+            value.try_reserve(contents.len()).map_err(|_| {
+                VfsError::new(
+                    VfsErrorKind::StorageFull,
+                    "append",
+                    "durability trace result too large",
+                )
+                .with_path(path)
+            })?;
+            value.extend_from_slice(contents);
+            Some(value)
+        } else {
+            None
+        };
         let mut file = OpenOptions::new()
             .create(true)
             .append(true)
             .open(path)
             .map_err(|e| err("append", path, &e))?;
-        file.write_all(contents)
-            .map_err(|e| err("append", path, &e))
+        let result = file
+            .write_all(contents)
+            .map_err(|e| err("append", path, &e));
+        #[cfg(feature = "model-trace")]
+        if result.is_ok()
+            && let (Some(trace), Some(value)) = (&trace, value.take())
+        {
+            trace.record(crate::model_trace::VfsDurabilityAction::AppendFile {
+                path: durability_trace::path(trace, path),
+                suffix: crate::model_trace::durability::contents(contents),
+                value: crate::model_trace::durability::contents(&value),
+            });
+        }
+        result
     }
 
     fn truncate(&self, path: &Path, len: u64) -> VfsResult<()> {
         validate_path_components(path, "truncate")?;
+        #[cfg(feature = "model-trace")]
+        let trace = durability_trace::find(&[path]);
+        #[cfg(feature = "model-trace")]
+        let _order = trace.as_ref().map(|trace| trace.order());
+        #[cfg(feature = "model-trace")]
+        let value = if trace.is_some() {
+            let size = usize::try_from(len).map_err(|_| {
+                VfsError::new(
+                    VfsErrorKind::InvalidInput,
+                    "truncate",
+                    "durability trace result too large",
+                )
+                .with_path(path)
+            })?;
+            let mut value = durability_trace::bytes(path).map_err(|e| err("truncate", path, &e))?;
+            value
+                .try_reserve(size.saturating_sub(value.len()))
+                .map_err(|_| {
+                    VfsError::new(
+                        VfsErrorKind::StorageFull,
+                        "truncate",
+                        "durability trace result too large",
+                    )
+                    .with_path(path)
+                })?;
+            value.resize(size, 0);
+            Some(value)
+        } else {
+            None
+        };
         let file = OpenOptions::new()
             .write(true)
             .open(path)
             .map_err(|e| err("truncate", path, &e))?;
-        file.set_len(len).map_err(|e| err("truncate", path, &e))
+        let result = file.set_len(len).map_err(|e| err("truncate", path, &e));
+        #[cfg(feature = "model-trace")]
+        if result.is_ok()
+            && let (Some(trace), Some(value)) = (&trace, value)
+        {
+            trace.record(crate::model_trace::VfsDurabilityAction::Truncate {
+                path: durability_trace::path(trace, path),
+                len,
+                value: crate::model_trace::durability::contents(&value),
+            });
+        }
+        result
     }
 
     fn fsync(&self, path: &Path) -> VfsResult<()> {
         validate_path_components(path, "fsync")?;
+        #[cfg(feature = "model-trace")]
+        let trace = durability_trace::find(&[path]);
+        #[cfg(feature = "model-trace")]
+        let _order = trace.as_ref().map(|trace| trace.order());
         let meta = fs::metadata(path).map_err(|e| err("fsync", path, &e))?;
-        if meta.is_dir() {
+        let result = if meta.is_dir() {
             open_dir_for_sync(path)
                 .and_then(|dir| dir.sync_all())
                 .map_err(|e| err("fsync", path, &e))
@@ -1162,44 +1271,173 @@ impl Vfs for OsFs {
             let opened = OpenOptions::new().read(true).open(path);
             let file = opened.map_err(|e| err("fsync", path, &e))?;
             file.sync_all().map_err(|e| err("fsync", path, &e))
+        };
+        #[cfg(feature = "model-trace")]
+        if result.is_ok()
+            && let Some(trace) = &trace
+        {
+            let path = durability_trace::path(trace, path);
+            trace.record(if meta.is_dir() {
+                crate::model_trace::VfsDurabilityAction::SyncDir { path }
+            } else {
+                crate::model_trace::VfsDurabilityAction::SyncFile { path }
+            });
         }
+        result
     }
 
     fn rename(&self, from: &Path, to: &Path) -> VfsResult<()> {
         validate_path_components(from, "rename")?;
         validate_path_components(to, "rename")?;
-        fs::rename(from, to).map_err(|e| err("rename", from, &e))
+        #[cfg(feature = "model-trace")]
+        let trace = durability_trace::find(&[from, to]);
+        #[cfg(feature = "model-trace")]
+        let _order = trace.as_ref().map(|trace| trace.order());
+        #[cfg(feature = "model-trace")]
+        let pairs = if let Some(trace) = &trace {
+            if durability_trace::key(from).map_err(|e| err("rename", from, &e))?
+                == durability_trace::key(to).map_err(|e| err("rename", to, &e))?
+            {
+                None
+            } else {
+                Some(
+                    durability_trace::move_pairs(trace, from, to)
+                        .map_err(|e| err("rename", from, &e))?,
+                )
+            }
+        } else {
+            None
+        };
+        let result = fs::rename(from, to).map_err(|e| err("rename", from, &e));
+        #[cfg(feature = "model-trace")]
+        if result.is_ok()
+            && let (Some(trace), Some(pairs)) = (&trace, pairs)
+        {
+            trace.record(crate::model_trace::VfsDurabilityAction::Move {
+                from: durability_trace::path(trace, from),
+                to: durability_trace::path(trace, to),
+                pairs,
+            });
+        }
+        result
     }
 
     fn copy_file(&self, from: &Path, to: &Path) -> VfsResult<u64> {
         validate_path_components(from, "copy_file")?;
         validate_path_components(to, "copy_file")?;
-        copy::copy_file(from, to).map(|(copied, _)| copied)
+        #[cfg(feature = "model-trace")]
+        let trace = durability_trace::find(&[from, to]);
+        #[cfg(feature = "model-trace")]
+        let _order = trace.as_ref().map(|trace| trace.order());
+        let result = copy::copy_file(from, to).map(|(copied, _)| copied);
+        #[cfg(feature = "model-trace")]
+        if result.is_ok()
+            && let Some(trace) = &trace
+        {
+            trace.record(crate::model_trace::VfsDurabilityAction::Copy {
+                from: durability_trace::path(trace, from),
+                to: durability_trace::path(trace, to),
+                value: None,
+            });
+        }
+        result
     }
 
     fn remove_file(&self, path: &Path) -> VfsResult<()> {
         validate_path_components(path, "remove_file")?;
-        fs::remove_file(path).map_err(|e| file_op_err("remove_file", path, &e))
+        #[cfg(feature = "model-trace")]
+        let trace = durability_trace::find(&[path]);
+        #[cfg(feature = "model-trace")]
+        let _order = trace.as_ref().map(|trace| trace.order());
+        let result = fs::remove_file(path).map_err(|e| file_op_err("remove_file", path, &e));
+        #[cfg(feature = "model-trace")]
+        if result.is_ok()
+            && let Some(trace) = &trace
+        {
+            trace.record(crate::model_trace::VfsDurabilityAction::RemoveFile {
+                path: durability_trace::path(trace, path),
+            });
+        }
+        result
     }
 
     fn create_dir(&self, path: &Path) -> VfsResult<()> {
         validate_path_components(path, "create_dir")?;
-        fs::create_dir(path).map_err(|e| err("create_dir", path, &e))
+        #[cfg(feature = "model-trace")]
+        let trace = durability_trace::find(&[path]);
+        #[cfg(feature = "model-trace")]
+        let _order = trace.as_ref().map(|trace| trace.order());
+        let result = fs::create_dir(path).map_err(|e| err("create_dir", path, &e));
+        #[cfg(feature = "model-trace")]
+        if result.is_ok()
+            && let Some(trace) = &trace
+        {
+            trace.record(crate::model_trace::VfsDurabilityAction::CreateDir {
+                path: durability_trace::path(trace, path),
+            });
+        }
+        result
     }
 
     fn create_dir_all(&self, path: &Path) -> VfsResult<()> {
         validate_path_components(path, "create_dir_all")?;
-        fs::create_dir_all(path).map_err(|e| err("create_dir_all", path, &e))
+        #[cfg(feature = "model-trace")]
+        let trace = durability_trace::find(&[path]);
+        #[cfg(feature = "model-trace")]
+        let _order = trace.as_ref().map(|trace| trace.order());
+        #[cfg(feature = "model-trace")]
+        let existed = if trace.is_some() {
+            durability_trace::exists(path).map_err(|e| err("create_dir_all", path, &e))?
+        } else {
+            false
+        };
+        let result = fs::create_dir_all(path).map_err(|e| err("create_dir_all", path, &e));
+        #[cfg(feature = "model-trace")]
+        if result.is_ok()
+            && !existed
+            && let Some(trace) = &trace
+        {
+            trace.record(crate::model_trace::VfsDurabilityAction::CreateDirAll {
+                path: durability_trace::path(trace, path),
+            });
+        }
+        result
     }
 
     fn remove_dir(&self, path: &Path) -> VfsResult<()> {
         validate_path_components(path, "remove_dir")?;
-        fs::remove_dir(path).map_err(|e| err("remove_dir", path, &e))
+        #[cfg(feature = "model-trace")]
+        let trace = durability_trace::find(&[path]);
+        #[cfg(feature = "model-trace")]
+        let _order = trace.as_ref().map(|trace| trace.order());
+        let result = fs::remove_dir(path).map_err(|e| err("remove_dir", path, &e));
+        #[cfg(feature = "model-trace")]
+        if result.is_ok()
+            && let Some(trace) = &trace
+        {
+            trace.record(crate::model_trace::VfsDurabilityAction::RemoveDir {
+                path: durability_trace::path(trace, path),
+            });
+        }
+        result
     }
 
     fn remove_dir_all(&self, path: &Path) -> VfsResult<()> {
         validate_path_components(path, "remove_dir_all")?;
-        fs::remove_dir_all(path).map_err(|e| err("remove_dir_all", path, &e))
+        #[cfg(feature = "model-trace")]
+        let trace = durability_trace::find(&[path]);
+        #[cfg(feature = "model-trace")]
+        let _order = trace.as_ref().map(|trace| trace.order());
+        let result = fs::remove_dir_all(path).map_err(|e| err("remove_dir_all", path, &e));
+        #[cfg(feature = "model-trace")]
+        if result.is_ok()
+            && let Some(trace) = &trace
+        {
+            trace.record(crate::model_trace::VfsDurabilityAction::RemoveTree {
+                path: durability_trace::path(trace, path),
+            });
+        }
+        result
     }
 
     fn read_dir(&self, path: &Path) -> VfsResult<Vec<DirEntry>> {
@@ -1299,6 +1537,10 @@ impl Vfs for OsFs {
 
     fn publish_new(&self, path: &Path, contents: &[u8]) -> VfsResult<()> {
         validate_path_components(path, "publish_new")?;
+        #[cfg(feature = "model-trace")]
+        let trace = durability_trace::find(&[path]);
+        #[cfg(feature = "model-trace")]
+        let _order = trace.as_ref().map(|trace| trace.order());
         publish_staged(path, contents, || publishing_path(path))
     }
 

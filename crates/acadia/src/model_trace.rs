@@ -14,11 +14,15 @@ use crate::{LockMode, LockSpan};
 
 pub(crate) mod durability;
 pub(crate) mod record_log;
+pub(crate) mod vfs_durability;
 pub use durability::{
     CrashChoice, DataValue, DurabilityAction, DurabilityEvent, DurabilityTrace, MovePair,
     NodeValue, ParentEntry,
 };
 pub use record_log::{RecordLogAction, RecordLogEvent, RecordLogRecord, RecordLogTrace};
+pub use vfs_durability::{
+    VfsDurabilityAction, VfsDurabilityEvent, VfsDurabilityTrace, VfsObservation,
+};
 
 static NEXT_SOURCE: AtomicU64 = AtomicU64::new(0);
 

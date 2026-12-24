@@ -1,0 +1,8 @@
+{"model":"RecordLog","source":"external-torn","seq":1,"event":"Open","created":true,"status":"ok","records":[],"cut":0}
+{"model":"RecordLog","source":"external-torn","seq":2,"event":"SyncCreate","ok":true}
+{"model":"RecordLog","source":"external-torn","seq":3,"event":"Append","payload":"A","payloadHex":"41","checksum":"e16dcdee","frame":"653136646364656520410a","ok":true,"index":1}
+{"model":"RecordLog","source":"external-torn","seq":4,"event":"SyncAppend","ok":true}
+{"model":"RecordLog","source":"external-torn","seq":5,"event":"TornTail","records":[{"payload":"A","checksum":"e16dcdee","payloadHex":"41","index":1}]}
+{"model":"RecordLog","source":"external-torn","seq":6,"event":"Records","status":"torn","records":[{"payload":"A","checksum":"e16dcdee","payloadHex":"41","index":1}]}
+{"model":"RecordLog","source":"external-torn","seq":7,"event":"Open","created":false,"status":"torn","records":[{"payload":"A","checksum":"e16dcdee","payloadHex":"41","index":1}],"cut":11}
+{"model":"RecordLog","source":"external-torn","seq":8,"event":"SyncCut","ok":true}

@@ -17,7 +17,7 @@ pub struct ParentEntry {
 }
 
 /// One source and destination path of a directory or file move.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct MovePair {
     pub old: u32,
     pub new: u32,

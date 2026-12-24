@@ -46,6 +46,11 @@ pub enum RecordLogAction {
         records: Vec<RecordLogRecord>,
         cut: u64,
     },
+    /// An external write was observed as a torn tail rather than recorded as an append.
+    /// The known records are carried so a trace can represent the unknown suffix.
+    TornTail {
+        records: Vec<RecordLogRecord>,
+    },
     SyncCreate {
         ok: bool,
     },
@@ -98,6 +103,7 @@ struct Records {
     source: String,
     events: Vec<RecordLogEvent>,
     payloads: BTreeMap<String, u32>,
+    current: Vec<RecordLogRecord>,
 }
 
 /// An opt-in recorder for a record log and its recovery across restarts.
@@ -111,6 +117,7 @@ impl RecordLogTrace {
             source: format!("record-log-{}-{id}", std::process::id()),
             events: Vec::new(),
             payloads: BTreeMap::new(),
+            current: Vec::new(),
         })))
     }
 
@@ -148,6 +155,7 @@ impl RecordLogTrace {
     }
 
     pub(crate) fn open(&self, created: bool, parsed: &Parsed, _path: &Path) {
+        self.torn_tail(parsed.status);
         self.record(RecordLogAction::Open {
             created,
             status: status(parsed.status).into(),
@@ -164,6 +172,7 @@ impl RecordLogTrace {
     }
 
     pub(crate) fn records(&self, parsed: &Parsed) {
+        self.torn_tail(parsed.status);
         self.record(RecordLogAction::Records {
             status: status(parsed.status).into(),
             records: records(&parsed.records),
@@ -179,6 +188,42 @@ impl RecordLogTrace {
             frame: durability::contents(frame),
             ok,
             index: 0,
+        });
+    }
+
+    fn torn_tail(&self, status: Status) {
+        if status != Status::Torn {
+            return;
+        }
+        let mut state = self.state();
+        if state.events.last().is_some_and(|event| {
+            matches!(
+                event.action,
+                RecordLogAction::Append { ok: false, .. }
+                    | RecordLogAction::TornTail { .. }
+            ) || matches!(&event.action, RecordLogAction::Records { status, .. } if status == "torn")
+        }) {
+            return;
+        }
+        if state.events.last().is_some_and(|event| {
+            matches!(
+                event.action,
+                RecordLogAction::Open { ref status, .. } if status == "torn"
+            )
+        }) {
+            return;
+        }
+        let seq = u64::try_from(state.events.len())
+            .ok()
+            .and_then(|n| n.checked_add(1))
+            .expect("record log trace sequence exhausted");
+        let source = state.source.clone();
+        let records = state.current.clone();
+        state.events.push(RecordLogEvent {
+            model: "RecordLog".into(),
+            source,
+            seq,
+            action: RecordLogAction::TornTail { records },
         });
     }
 
@@ -218,11 +263,37 @@ impl RecordLogTrace {
                 }
             }
             RecordLogAction::Append {
-                payload, index: id, ..
+                payload,
+                index: id,
+                ok,
+                checksum,
+                payload_hex,
+                ..
             } => {
                 *id = index(&mut records.payloads, payload);
+                if *ok {
+                    records.current.push(RecordLogRecord {
+                        payload: payload.clone(),
+                        checksum: checksum.clone(),
+                        payload_hex: payload_hex.clone(),
+                        index: *id,
+                    });
+                }
             }
+            RecordLogAction::Clear { ok: true } => records.current.clear(),
             _ => {}
+        }
+        if let RecordLogAction::Open {
+            records: observed, ..
+        }
+        | RecordLogAction::Cut {
+            records: observed, ..
+        }
+        | RecordLogAction::Records {
+            records: observed, ..
+        } = &action
+        {
+            records.current = observed.clone();
         }
         let seq = u64::try_from(records.events.len())
             .ok()

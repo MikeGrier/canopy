@@ -1533,3 +1533,60 @@ recovery over torn and zero-filled tails.
 
 > **CROSS-COMPONENT HANDOFF:** next work is in component `crates/canopy` -> `Gated` -> `G-7`
 > (run canopy's crash tests under the new outcomes). See [CHECKLIST.md](../canopy/CHECKLIST.md).
+
+## Moved 2026-12-23 -- Completed Acadia durability milestones
+
+### <a id="m3r"></a>M3R -- Preparing the MemFs durability model
+
+The completed items and their verification are archived individually:
+
+- [x] [MR-1](#mr-1-memfs-copy) -- MemFs records the copy event at its single tree transition.
+- [x] [MR-8](#mr-8) -- MemFsDurability uses finite domains and reuses the smallest free inode.
+- [x] [MR-5](#mr-5) -- Extended durability scenarios, controls and probes compose with renames and crashes.
+- [x] [MR-3](#mr-3-durability-reads) -- Durability traces omit ordinary metadata and exists reads.
+- [x] [MR-6](#mr-6) -- Extracted MemFs rename bookkeeping from [vfs.rs](src/mem/vfs.rs).
+
+### <a id="m3c"></a>M3C -- The durability contract
+
+The completed items and their verification are archived individually:
+
+- [x] [DC-1](#dc-1) -- Wrote the abstract Vfs durability contract with witnesses and negative controls.
+- [x] [DC-2](#dc-2) -- MemFsDurability refines the durability contract, including the fresh extended closure.
+- [x] [DC-3](#dc-3) -- Wrote and exhaustively checked the record log contract and its controls.
+- [x] [RL-1](#rl-1) -- Implemented and traced acadia's checksummed record log.
+
+> **CROSS-COMPONENT HANDOFF:** next work is in component `crates/canopy` -> `Gated` -> `G-5`
+> (adopt acadia's record log for canopy's three logs). See [CHECKLIST.md](../canopy/CHECKLIST.md).
+
+## Moved 2026-12-23 -- Direct Vfs durability trace replay
+
+### <a id="ov-11"></a>OV-1.1 -- Added direct Vfs durability trace replay and Rust dispatch. *(completed 2026-12-23 23:20:56 -05:00)*
+
+[VfsDurabilityTrace.tla](spec/VfsDurabilityTrace.tla) replays public contract actions without MemFs
+inode or durable-state bookkeeping. It accepts checked-in traces and rejects wrong data and wrong
+operation order; an empty trace is also checked. The Rust TLC runner dispatches explicit
+`VfsDurability` metadata separately from legacy `MemFsDurability` metadata. The shared schema is
+documented in [README.md](README.md#model-trace-validation) and
+[DESIGN-NOTES.md](DESIGN-NOTES.md#vfs-durability-traces-bind-to-public-actions).
+
+## Moved 2026-12-23 -- Scoped OsFs durability instrumentation
+
+### <a id="ov-12"></a>OV-1.2 -- Instrumented OsFs durability operations and publication placement. *(completed 2026-12-23 23:59:09 -05:00)*
+
+[durability_trace.rs](src/os/durability_trace.rs) records writes, appends, truncates, renames with
+move pairs, recursive creation and removal, copies, file and directory syncs, and publication as
+one event at placement. Scopes are opt-in and shared by OsFs values; an existing regular tree is
+captured as initial state, not as evidence of earlier syncs. The direct trace adapter accepts that
+optional baseline. Rust tests assert emitted actions, ordering, scope release, failures and
+publication behavior without waiting for TLC. The decision is in
+[DESIGN-NOTES.md](DESIGN-NOTES.md#osfs-durability-traces-are-scoped).
+
+## Moved 2026-12-24 -- Record-log operations on OsFs
+
+### <a id="ov-13"></a>OV-1.3 -- Validated record-log operations and torn-tail recovery on OsFs. *(completed 2026-12-24 00:22:00 -05:00)*
+
+[model_trace.rs](tests/model_trace.rs) records and validates OsFs open, append and sync, records,
+clear, reopen, failed sync, failed short append and recovery from external torn tails. It also
+requires rejection of a changed frame. [RecordLogTrace.tla](spec/RecordLogTrace.tla) represents an
+externally observed torn suffix without claiming its raw bytes, and its checked-in fixture verifies
+that recovery. The decision is in [DESIGN-NOTES.md](DESIGN-NOTES.md#record-log-traces-observe-external-torn-tails).

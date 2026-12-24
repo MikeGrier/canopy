@@ -20,6 +20,7 @@ pub(super) enum Model {
     BoundedLock,
     WaiterQueue,
     MemFsDurability,
+    VfsDurability,
     RecordLog,
 }
 
@@ -29,6 +30,7 @@ impl Model {
             Self::BoundedLock => "BoundedLockTrace.tla",
             Self::WaiterQueue => "WaiterQueueTrace.tla",
             Self::MemFsDurability => "MemFsDurabilityTrace.tla",
+            Self::VfsDurability => "VfsDurabilityTrace.tla",
             Self::RecordLog => "RecordLogTrace.tla",
         }
     }
@@ -269,6 +271,10 @@ impl Tlc {
         self.validate_model(trace, Model::MemFsDurability)
     }
 
+    pub(super) fn validate_vfs_durability(&self, trace: &Path) -> Result<Validation, String> {
+        self.validate_model(trace, Model::VfsDurability)
+    }
+
     pub(super) fn validate_record_log(&self, trace: &Path) -> Result<Validation, String> {
         self.validate_model(trace, Model::RecordLog)
     }
@@ -368,6 +374,7 @@ impl Tlc {
                 Model::BoundedLock => self.validate(trace)?,
                 Model::WaiterQueue => self.validate_queue(trace)?,
                 Model::MemFsDurability => self.validate_durability(trace)?,
+                Model::VfsDurability => self.validate_vfs_durability(trace)?,
                 Model::RecordLog => self.validate_record_log(trace)?,
             };
             if result.verdict == Verdict::Rejected {
@@ -511,6 +518,9 @@ fn configuration_for(model: Model, trace: &Path) -> Result<String, String> {
         Model::MemFsDurability => {
             "    Paths <- TracePaths\n    ParentTable <- TraceParents\n    Moves <- TraceMoves\n    MaxInodes <- TraceMaxInodes\n    Values <- TraceValues\n    Control = \"none\"\n"
         }
+        Model::VfsDurability => {
+            "    Paths <- TracePaths\n    ParentTable <- TraceParents\n    Moves <- TraceMoves\n    Staging <- TraceStaging\n    Values <- TraceValues\n    NoStaleData = TRUE\n    Control = \"none\"\n"
+        }
         Model::RecordLog => return record_log_configuration(trace),
     };
     Ok(format!(
@@ -604,7 +614,7 @@ fn record_log_configuration(trace: &Path) -> Result<String, String> {
         .collect::<Vec<_>>()
         .join(", ");
     Ok(format!(
-        "CONSTANTS\n    TraceFile = \"{path}\"\n    MaxRecords = {}\n    PathId = 1\n    Fault = \"none\"\n    Payloads = {{{payloads}}}\n    ChecksumData = {{{data}}}\n    ValueSequences = {{}}\n    EncodedValues = {{{values}}}\nSPECIFICATION TraceSpec\nPOSTCONDITION TraceAccepted\nCHECK_DEADLOCK FALSE\n",
+        "CONSTANTS\n    TraceFile = \"{path}\"\n    MaxRecords = {}\n    PathId = 1\n    Fault = \"none\"\n    Payloads = {{{payloads}}}\n    ChecksumData = {{{data}}}\n    ValueSequences <- TraceTornSequences\n    EncodedValues = {{{values}}}\nSPECIFICATION TraceSpec\nPOSTCONDITION TraceAccepted\nCHECK_DEADLOCK FALSE\n",
         count + 1
     ))
 }
@@ -634,6 +644,9 @@ pub(super) fn model_of(trace: &Path) -> Result<Model, String> {
             .map_err(|error| format!("invalid model event in {}: {error}", trace.display()))?;
         if event["model"] == "WaiterQueue" {
             return Ok(Model::WaiterQueue);
+        }
+        if event["model"] == "VfsDurability" {
+            return Ok(Model::VfsDurability);
         }
         if event["model"] == "MemFsDurability" || event["event"] == "Metadata" {
             return Ok(Model::MemFsDurability);

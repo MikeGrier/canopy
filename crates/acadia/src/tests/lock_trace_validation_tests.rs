@@ -4,8 +4,8 @@ use std::ffi::OsStr;
 use std::path::Path;
 
 use super::lock_trace_validation::{
-    Availability, Search, Tlc, Verdict, artifact_dir, configuration, dfs_verdict, java_available,
-    missing, pin, reconcile, trace_depth, verdict,
+    Availability, Model, Search, Tlc, Verdict, artifact_dir, configuration, dfs_verdict,
+    java_available, missing, model_of, pin, reconcile, trace_depth, verdict,
 };
 
 #[test]
@@ -128,5 +128,24 @@ fn trace_depth_counts_records_not_blank_lines_and_rejects_empty_traces() {
             .unwrap_err()
             .contains("empty model trace")
     );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn vfs_contract_metadata_dispatches_without_changing_legacy_memfs_metadata() {
+    let dir = artifact_dir().unwrap();
+    let path = dir.join("metadata.ndjson");
+    std::fs::write(
+        &path,
+        "{\"event\":\"Metadata\",\"model\":\"VfsDurability\",\"paths\":[],\"parents\":[]}\n",
+    )
+    .unwrap();
+    assert_eq!(model_of(&path).unwrap(), Model::VfsDurability);
+    std::fs::write(
+        &path,
+        "{\"event\":\"Metadata\",\"paths\":[],\"parents\":[]}\n",
+    )
+    .unwrap();
+    assert_eq!(model_of(&path).unwrap(), Model::MemFsDurability);
     std::fs::remove_dir_all(dir).unwrap();
 }

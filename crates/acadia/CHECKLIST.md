@@ -9,43 +9,28 @@ For durability, the surface acadia projects is a contract with named theorems, w
 model refines and `OsFs` is verified against, with the theorems canopy relies on proved
 ([DESIGN-SESSION-2026-12-22-what-the-models-establish.md](design-sessions/DESIGN-SESSION-2026-12-22-what-the-models-establish.md)).
 
-## M3R -- Preparing the MemFs durability model
-
-Defects found reviewing M3, fixed before the contract's refinement leans on the model. Settling
-each remedy is part of its item.
-
-- [x] **MR-1** -- MemFs records the copy event at its single tree transition. -> [completed 2026-12-22](COMPLETED-CHECKLIST.md#mr-1-memfs-copy)
-
-- [x] **MR-8** -- MemFsDurability uses finite domains and reuses the smallest free inode. -> [completed 2026-12-22](COMPLETED-CHECKLIST.md#mr-8)
-
-- [x] **MR-5** -- Extended durability scenarios, controls and probes compose with renames and crashes. -> [completed 2026-12-22](COMPLETED-CHECKLIST.md#mr-5)
-
-- [x] **MR-3** -- Durability traces omit ordinary metadata and exists reads. -> [completed 2026-12-22](COMPLETED-CHECKLIST.md#mr-3-durability-reads)
-
-- [x] **MR-6** -- Extracted MemFs rename bookkeeping from vfs.rs. -> [completed 2026-12-22](COMPLETED-CHECKLIST.md#mr-6)
-
-## M3C -- The durability contract
-
-- [x] **DC-1** -- Wrote the abstract Vfs durability contract with witnesses and negative controls. -> [completed 2026-12-22](COMPLETED-CHECKLIST.md#dc-1)
-
-- [x] **DC-2** -- MemFsDurability refines the durability contract, including the fresh extended closure. -> [completed 2026-12-23](COMPLETED-CHECKLIST.md#dc-2)
-
-- [x] **DC-3** -- Wrote and exhaustively checked the record log contract and its controls. -> [completed 2026-12-23](COMPLETED-CHECKLIST.md#dc-3)
-
-- [x] **RL-1** -- Implemented and traced acadia's checksummed record log. -> [completed 2026-12-23](COMPLETED-CHECKLIST.md#rl-1)
-
-> **CROSS-COMPONENT HANDOFF:** next work is in component `crates/canopy` -> `Gated` -> `G-5`
-> (adopt acadia's record log for canopy's three logs). See [CHECKLIST.md](../canopy/CHECKLIST.md).
-
 ## M3V -- Verifying OsFs against the durability contract
 
 Per [DESIGN-NOTES.md](DESIGN-NOTES.md#osfs-is-assumed-and-verified-by-directed-tests).
 
-- [ ] **OV-1** -- Record `OsFs`'s durability operations (writes, appends, truncates, renames,
-  creations, removals, copies, file and directory syncs, and publication as one event at its
-  placement, per [DESIGN-NOTES.md](DESIGN-NOTES.md#publication-is-one-contract-action)) as traces on
-  Windows and Linux, and validate them against `DC-1`'s contract in the same Rust runner as the lock
-  traces. Validate the record log's operations on `OsFs` against `DC-3`'s contract.
+OV-1 is split at the trace boundary. OV-1.1 and OV-1.2 can proceed independently against the
+same NDJSON action schema; OV-1.3 is independently implementable. OV-1.4 joins the first two for
+end-to-end validation. Use the contract action names (`Write`, `AppendFile`, `Truncate`, `Move`,
+`CreateDir`/`CreateDirAll`, `RemoveFile`/`RemoveDir`/`RemoveTree`, `Copy`, `SyncFile`/`SyncDir`,
+`PublishNew`) and name paths and parents, move pairs when needed, and the values each action needs.
+Publication is one event at placement, not its staging or hard-link steps
+([DESIGN-NOTES.md](DESIGN-NOTES.md#publication-is-one-contract-action)).
+
+- [x] <a id="ov-1"></a><a id="ov-11"></a>**OV-1.1** -- Added direct Vfs durability trace replay and Rust dispatch. -> [completed 2026-12-23](COMPLETED-CHECKLIST.md#ov-11)
+
+- [x] <a id="ov-12"></a>**OV-1.2** -- Instrumented OsFs durability operations and publication placement. -> [completed 2026-12-23](COMPLETED-CHECKLIST.md#ov-12)
+
+- [x] <a id="ov-13"></a>**OV-1.3** -- Validated record-log operations and torn-tail recovery on OsFs. -> [completed 2026-12-24](COMPLETED-CHECKLIST.md#ov-13)
+
+- [ ] <a id="ov-14"></a>**OV-1.4** -- Run end-to-end `OsFs` durability traces on native Windows
+  and Linux under WSL, through the Rust runner, and verify they are accepted by `DC-1`'s contract.
+  Include a rejection control and record how to run both platforms. Depends on `OV-1.1` and
+  `OV-1.2`; does not wait for `OV-1.3`.
 
 - [ ] **OV-2** -- Directed tests of `OsFs`'s composites: `publish_new` with taken staging names,
   a failure after staging, and the leftover staging sibling; `copy_file`'s offloaded and chunked

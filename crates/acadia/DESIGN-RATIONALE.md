@@ -1257,3 +1257,31 @@ retained without changing the default for their other children. A named alias ca
 inode two different contents; explicit rules take precedence over defaults, and incompatible
 explicit selections are refused. The iterator resolves each combination against the same
 mechanism and deduplicates by resulting names and bytes.
+
+## <a id="vfs-durability-traces-bind-to-public-actions"></a>Vfs durability traces bind to public actions
+
+The canonical decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#vfs-durability-traces-bind-to-public-actions).
+The existing MemFs trace adapter refines the contract through inode identities and mechanism
+bookkeeping that OsFs does not own. A separate direct adapter lets OsFs instrumentation and the
+contract checker proceed independently against a shared action schema. It also keeps the old
+MemFs trace format and dispatch unchanged. Explicit append and truncate results keep the finite
+contract alphabet proportional to recorded data without reconstructing OsFs implementation state.
+
+## <a id="osfs-durability-traces-are-scoped"></a>OsFs durability traces are scoped
+
+The canonical decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#osfs-durability-traces-are-scoped).
+OsFs values are stateless, so the opt-in sink must be shared by a path scope rather than stored on
+one value. A scope can already exist in a test; recording its tree as an explicit baseline keeps
+later operations replayable without inventing prior calls. The order mutex serializes only traced
+operations in that scope, so the event sequence is the order the filesystem calls took. Publication
+is recorded at the native placement rather than after staging cleanup because a cleanup failure
+must not erase evidence that the target name exists.
+
+## <a id="record-log-traces-observe-external-torn-tails"></a>Record-log traces observe external torn tails
+
+The canonical decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#record-log-traces-observe-external-torn-tails).
+The record-log model can replay a failed public append because that call records the frame it
+attempted. An OsFs test can also write a raw external suffix without passing through that call;
+its raw bytes are not the record log's operation and cannot be promoted to a complete record.
+Recording the observation once, together with known prior records, lets the contract model an
+indeterminate suffix and validate the subsequent cut and sync without inventing bytes.

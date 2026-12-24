@@ -1,0 +1,4 @@
+{"event":"Metadata","model":"VfsDurability","paths":[1],"parents":[{"path":1,"parent":0}],"moves":[]}
+{"event":"Write","path":1,"value":"41","seq":1}
+{"event":"SyncFile","path":1,"seq":2}
+{"event":"AppendFile","path":1,"suffix":"42","value":"4143","seq":3}
