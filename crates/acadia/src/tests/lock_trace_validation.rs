@@ -604,7 +604,7 @@ fn record_log_configuration(trace: &Path) -> Result<String, String> {
         .collect::<Vec<_>>()
         .join(", ");
     Ok(format!(
-        "CONSTANTS\n    TraceFile = \"{path}\"\n    MaxRecords = {}\n    Fault = \"none\"\n    Payloads = {{{payloads}}}\n    ChecksumData = {{{data}}}\n    ValueSequences = {{}}\n    EncodedValues = {{{values}}}\nSPECIFICATION TraceSpec\nPOSTCONDITION TraceAccepted\nCHECK_DEADLOCK FALSE\n",
+        "CONSTANTS\n    TraceFile = \"{path}\"\n    MaxRecords = {}\n    PathId = 1\n    Fault = \"none\"\n    Payloads = {{{payloads}}}\n    ChecksumData = {{{data}}}\n    ValueSequences = {{}}\n    EncodedValues = {{{values}}}\nSPECIFICATION TraceSpec\nPOSTCONDITION TraceAccepted\nCHECK_DEADLOCK FALSE\n",
         count + 1
     ))
 }

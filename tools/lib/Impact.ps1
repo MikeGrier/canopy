@@ -14,6 +14,7 @@
 #
 # The record is git-ignored state under .scratch/tlc/record, one file per spec and per tool, and
 # never a checked-in document.
+. (Join-Path $PSScriptRoot 'TlaModules.ps1')
 
 # A module's text with comments blanked character for character, and the same with strings
 # blanked too, for finding references.
@@ -38,8 +39,8 @@ function Get-Normalized([string]$text) { return ($text -replace '\s+', ' ').Trim
 # the modules it extends, and the digest of its declarations. $null when the module is not in
 # $specDir, as the standard modules are not.
 function Read-TlaModule([string]$specDir, [string]$module) {
-    $path = Join-Path $specDir "$module.tla"
-    if (-not (Test-Path -LiteralPath $path)) { return $null }
+    $path = Find-TlaModule $specDir $module
+    if (-not $path) { return $null }
     $text = [IO.File]::ReadAllText($path).Replace("`r`n", "`n")
     $blanked = Get-TlaBlanked $text
     $units = [regex]::Matches($blanked.Blank,

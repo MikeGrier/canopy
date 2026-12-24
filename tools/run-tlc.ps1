@@ -15,6 +15,8 @@
 # so nothing is written beside the spec. Each configuration has its own state root because
 # TLC's -cleanup deletes the whole root when a run starts: a shared root would delete the files
 # of any other run still going, a multi-day closure's disk queue among them.
+# A module absent beside a spec is resolved across sibling crates/*/spec directories and passed
+# to TLC as TLA-Library; duplicate names are an error, and standard modules stay with TLC.
 # -HeapGB caps the JVM's heap; without it Java takes its
 # default, a quarter of physical memory. -Depth N stops the breadth-first search at TLC's depth N --
 # behaviours of at most N states, the initial state counting as depth 1 -- so the distinct count is
@@ -125,6 +127,10 @@ $stampPath = Get-TlcProfileStampPath $outDir $name
 
 $specPath = (Resolve-Path -LiteralPath $Spec).Path
 $configPath = (Resolve-Path -LiteralPath $Config).Path
+$specDir = Split-Path -Parent $specPath
+$specModule = [IO.Path]::GetFileNameWithoutExtension($specPath)
+$tlcLibraries = @(Get-TlaLibraries $specDir $specModule)
+$externalModules = @(Get-TlaModuleFiles $specDir $specModule | ForEach-Object { $_.FullName })
 if ($Profile) {
     $profileRoot = Join-Path $outDir "profile\$name"
     New-Item -ItemType Directory -Force -Path $profileRoot | Out-Null
@@ -153,12 +159,13 @@ if ($Profile) {
         runId = $runId
         config = [IO.Path]::GetRelativePath($repoRoot, (Resolve-Path -LiteralPath $Config).Path).Replace('\', '/')
         spec = [IO.Path]::GetRelativePath($repoRoot, $originalSpec).Replace('\', '/')
-        modelFingerprint = Get-ModelFingerprint $repoRoot (Split-Path -Parent $originalSpec) @(
+        modelFingerprint = Get-ModelFingerprint $repoRoot (Split-Path -Parent $originalSpec) (@(
             $PSCommandPath
             (Join-Path $PSScriptRoot 'lib/Tlc.ps1')
+            (Join-Path $PSScriptRoot 'lib/TlaModules.ps1')
             (Join-Path $PSScriptRoot 'gen-split-next.ps1')
             (Join-Path $PSScriptRoot 'tlc-profile-summary.ps1')
-        )
+        ) + $externalModules)
         tlcSha256 = (Get-FileHash -LiteralPath $Jar -Algorithm SHA256).Hash
         jdkMajor = if ($javaVersion -match 'version\s+"(?<major>\d+)') { [int]$Matches.major } else { $null }
         jdkVersion = $javaVersion
@@ -176,11 +183,8 @@ if ($Profile) {
 # state constraint on TLC's level, conjoined with the configuration's own, in a generated module
 # that extends the specification. A constraint keeps TLC from exploring a state past the bound
 # without making the states at the bound deadlocks.
-$tlcLibrary = $null
 if ($Depth -gt 0 -and -not $Simulate) {
     $boundModule = 'TlcDepthBound'
-    $specModule = [IO.Path]::GetFileNameWithoutExtension($specPath)
-    $specDir = Split-Path -Parent $specPath
     if ($specModule -eq $boundModule -or (Test-Path -LiteralPath (Join-Path $specDir "$boundModule.tla"))) {
         Write-Error "a module named $boundModule beside the spec would replace the depth bound: $specPath" -ErrorAction Continue
         exit 2
@@ -200,10 +204,11 @@ if ($Depth -gt 0 -and -not $Simulate) {
     $boundConfig = Join-Path $depthRoot ([IO.Path]::GetFileName($configPath))
     $configText = [IO.File]::ReadAllText($configPath).TrimEnd() + "`nCONSTRAINT WithinDepthBound`n"
     [IO.File]::WriteAllText($boundConfig, $configText, $utf8)
-    $tlcLibrary = $specDir
+    $tlcLibraries += $specDir
     $specPath = Join-Path $depthRoot "$boundModule.tla"
     $configPath = $boundConfig
 }
+$tlcLibrary = if ($tlcLibraries.Count -gt 0) { $tlcLibraries -join [IO.Path]::PathSeparator } else { $null }
 
 if ($Profile) {
     $stampJson = ($stamp | ConvertTo-Json) -replace "`r`n", "`n"

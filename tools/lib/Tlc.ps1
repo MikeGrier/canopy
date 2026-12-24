@@ -2,6 +2,8 @@
 # What the tools that run TLC share: what a TLC output file says happened.
 
 # The published v1.8.0 asset is rolling; pin both its source and its exact build for installation and gates.
+. (Join-Path $PSScriptRoot 'TlaModules.ps1')
+
 function Get-PinnedTlcToolchain {
     $pin = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'tlc-toolchain.json') -Raw | ConvertFrom-Json
     return [ordered]@{

@@ -1,6 +1,7 @@
 # Copyright (c) Michael Grier.
 # The text edits of tools/run-probes.ps1: finding where a mutant's Old text occurs in a spec, and
 # building the module text that replacing it gives.
+. (Join-Path $PSScriptRoot 'TlaModules.ps1')
 
 # The variable names of the inside of a tuple: 'a, b, c' -> a, b, c.
 function Split-Vars([string]$list) {
@@ -35,8 +36,8 @@ function Get-Dependencies([string]$specDir, $chain) {
         foreach ($m in [regex]::Matches($text, '\bINSTANCE\s+(\w+)')) { $names += $m.Groups[1].Value }
         foreach ($name in $names) {
             $file = "$name.tla"
-            $path = Join-Path $specDir $file
-            if ($chain.Contains($file) -or $deps.Contains($file) -or -not (Test-Path -LiteralPath $path)) { continue }
+            $path = Find-TlaModule $specDir $name
+            if ($chain.Contains($file) -or $deps.Contains($file) -or -not $path) { continue }
             $deps[$file] = $path
             $pending.Enqueue([IO.File]::ReadAllText($path))
         }

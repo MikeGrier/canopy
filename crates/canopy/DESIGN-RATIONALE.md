@@ -1509,6 +1509,31 @@ for `StageCopy`/`StageTopUp` (`NonCanonicalStageReplicaStep` in `SpReducedNext` 
   states nearly unchanged because `StageStart` remains a free client choice during `wph = "none"`
   recovery acquisitions.
 
+## <a id="g6-publication-choice"></a>G-6 publication choice
+
+The engineer explicitly chose retention of the current unlogged publication implementation for
+G-6 on 2026-12-23. The earlier retirement was recorded in the archive and remains there as
+history; it does not describe this branch's current code or its v7 migration. The current
+branch still contains the `.publication` log and its settle; G-5 had just migrated that log to
+Acadia's checksummed framing. Removing it silently during G-6 would erase that live behavior
+and make the G-5 work misleading. The composition therefore models publication as a separate
+Acadia log and keeps its current recovery ordering distinct from commit-log recovery.
+
+## <a id="g6-durability-composition"></a>G-6 durability composition
+
+The current Canopy branch and its transaction-only baselines are not interchangeable: the branch
+has a publication record and settles it before ordinary work, while the existing PointerPublication
+and SharedPublication models describe transactional naming without that path. Folding the new
+composition into those baselines would either silently erase the retained publication behavior or
+change what the baseline is evidence for. Keeping them separate preserves both claims. The
+composition is small enough to check independently and reuses Acadia's record instances rather
+than reimplementing their crash and framing rules.
+
+The controls break four distinct boundaries: an acknowledged commit record that was never synced,
+accepting an indeterminate publication tail as complete, and moving a publication or commit
+pointer before its own sync. The witnesses reach publication, commit and debt recovery, a torn
+publication tail, a single grouped directory intent and recovery with all three logs pending.
+
 ## <a id="checksummed-record-log-migration"></a>Checksummed record log migration
 
 Converting a log before advancing the marker would let an older binary open a root it still

@@ -3779,3 +3779,52 @@ interrupted conversion, current-marker resume and checksummed corruption. The de
 
 Verify: `cargo test -p canopy`; `cargo test -p acadia --all-features -- record_log` with
 `ACADIA_REQUIRE_TLC=1`.
+
+## Moved 2026-12-23 -- G-6 publication reconciliation
+
+### <a id="g-61"></a>G-6.1 -- Reconciled publication behavior: retain unlogged publication on this branch. *(completed 2026-12-23 20:19:00 -05:00)*
+
+The engineer chose to retain the current unlogged `write_document_replicated` implementation
+and reconcile the design and models to it. The implementation still writes and settles
+`.publication`; genesis v7 is current, and v5/v6 are migratable. The earlier archive records
+retirement and format 10, but does not describe this branch; that history is unchanged. The
+current decision in [DESIGN-NOTES.md](DESIGN-NOTES.md#g6-retains-unlogged-publication) and its
+rationale in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#g6-publication-choice) record the choice.
+The current publication tests pass and remain the baseline for the separate G-6 composition.
+
+## Moved 2026-12-23 -- G-6 durability composition
+
+### <a id="g-62"></a>G-6.2 -- Built a separate Canopy composition over three Acadia record-log instances. *(completed 2026-12-23 20:36:52 -05:00)*
+
+[CanopyDurability.tla](spec/CanopyDurability.tla) instances Acadia's [RecordLog.tla](../acadia/spec/RecordLog.tla)
+for commit, directory debt and publication with separate paths and state. It models writer
+exclusion, begin/prepare/end, publication-before-pointer movement, debt and publication recovery
+before commit recovery, and a crash that chooses each log's permitted outcome. The standalone
+Acadia log gained a path constant and an explicit sync-existing action; its existing configurations
+remain parameterized to their original path. The TLC tools now resolve repository-local sibling
+modules for execution, changed-selection impact and probes without copying contracts.
+The existing PointerPublication and SharedPublication models remain unchanged baselines.
+
+Verify: `pwsh tools/run-tlc-all.ps1 -Spec crates/canopy/spec/CanopyDurability.tla -FailFast`;
+`pwsh tools/check-run-tlc-all.ps1`.
+
+## Moved 2026-12-23 -- G-6 controls and merge decision
+
+### <a id="g-63"></a>G-6.3 -- Added G-6 controls and witnesses and recorded the decision to keep the baselines separate. *(completed 2026-12-23 20:47:19 -05:00)*
+
+The controls reject an acknowledged commit record with no sync, accepting an indeterminate
+publication tail as complete, and moving either a publication or commit pointer before its sync.
+Witnesses reach publication, commit and debt recovery, a torn publication tail, a grouped
+directory intent and recovery with all three logs pending. The current-branch composition stays
+separate from the transaction-only PointerPublication and SharedPublication baselines; their
+deterministic crash semantics are not Acadia's. The merge decision is recorded in
+[DESIGN-NOTES.md](DESIGN-NOTES.md#g6-durability-composition-keeps-its-baselines).
+
+Verify: `pwsh tools/run-tlc-all.ps1 -Spec crates/canopy/spec/CanopyDurability.tla -FailFast`;
+`pwsh tools/run-tlc-all.ps1 -Spec crates/canopy/spec/PointerPublication.tla -FailFast`;
+`pwsh tools/run-tlc-all.ps1 -Spec crates/canopy/spec/SharedPublicationCheck.tla -Filter '*Witness-ADirectoryIntent*,*Witness-DirectoryDebtUnit*' -FailFast`.
+
+### <a id="g-6"></a>G-6 -- Rationalized Canopy durability against Acadia and kept the transaction-only baselines separate. *(completed 2026-12-23 20:47:19 -05:00)*
+
+The current-branch publication choice is recorded in [G-6.1](#g-61), the separate Acadia-backed
+composition in [G-6.2](#g-62), and its controls and merge decision in [G-6.3](#g-63).

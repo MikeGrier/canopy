@@ -6364,6 +6364,10 @@ publication record", "The publication record's live and durable state, modelled 
 
 ## <a id="content-ingested-freely-named-by-transactions"></a>Content is ingested freely and named only by transactions, 2026-12-09
 
+> **SUPERSEDED in part, 2026-12-23, by "G-6 retains unlogged publication on this branch".**
+> The claim that the unlogged path was retired and the format-10/format-9 boundary applies to
+> this branch is superseded. The ingestion and transactional goals remain historical decisions.
+
 Content coming into the store is content-indexed and replicated best effort; a transaction that
 names content requires a storage quorum of it (engineer, 2026-12-09). This meets the intent of
 "Unlogged writes exist to stream content beside transactions" without a second publication
@@ -6515,3 +6519,39 @@ directory-sync debt's legacy path lines become one JSON-array record, and new in
 hold all paths in one record. The marker barrier is necessary because a v6 reader would
 misinterpret checksummed lines as its old payloads. Rationale is in
 [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#checksummed-record-log-migration).
+
+## <a id="g6-retains-unlogged-publication"></a>G-6 retains unlogged publication on this branch, 2026-12-23
+
+The engineer chose to retain the current unlogged `write_document_replicated` implementation
+and reconcile the design and models to it. The implementation writes a durable `.publication`
+record before moving replicas, settles a pending record before ordinary work and open recovery,
+and clears it when settled. This is distinct from `Vfs::publish_new`, which publishes bytes
+without replacement; `.publication` is a record log over `Vfs`.
+
+This branch's genesis is v7; v5 and v6 are migratable. The archived claim that format 10
+refused format 9 is not this branch's implementation history. The publication-retirement
+decision in [DESIGN-NOTES.md](DESIGN-NOTES.md#content-ingested-freely-named-by-transactions)
+is superseded only for that claim, and the archive is unchanged. Current implementation
+references are [document.rs](src/store/document.rs), [publication.rs](src/store/publication.rs)
+and [store.rs](src/store.rs). The G-6 composition must model the retained publication path
+alongside the commit log and directory debt; it must not silently collapse them.
+Rationale is in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#g6-publication-choice).
+
+## <a id="g6-durability-composition-keeps-its-baselines"></a>G-6 durability composition keeps its baselines, 2026-12-23
+
+[CanopyDurability.tla](spec/CanopyDurability.tla) is the current-branch composition: it instances
+Acadia's record log separately for commit, directory debt and publication, and owns writer
+exclusion, publication-before-pointer movement, and recovery order. Directory debt is discharged
+before publication recovery, and publication is settled before commit recovery. The Acadia crash
+may keep a synced prefix, a whole later record, a partial later record or an indeterminate tail;
+the checksum determines whether a final record is complete. The Canopy model's own pointer
+crash still reverts to what it synced, a deliberate baseline rather than a replacement for the
+Acadia crash rule.
+
+The merge decision is to keep [PointerPublication.tla](spec/PointerPublication.tla) and
+[SharedPublication.tla](spec/SharedPublication.tla) as separate transaction-only baselines, not
+to fold this composition into them: they do not model the retained unlogged publication path.
+The composition is checked beside them and is not a claim that their deterministic crash rules
+are Acadia's. The controls and witnesses for this boundary are in
+[CanopyDurability.cfg](spec/CanopyDurability.cfg) and its sibling configurations. Rationale is
+in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#g6-durability-composition).

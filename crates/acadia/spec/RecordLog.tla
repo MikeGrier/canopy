@@ -12,6 +12,8 @@ EXTENDS Naturals, Sequences
 CONSTANTS
     \* @type: Int;
     MaxRecords,
+    \* @type: Int;
+    PathId,
     \* @type: Str;
     Fault,
     \* The trace supplies opaque payload identities; exhaustive configurations use A and B.
@@ -23,20 +25,22 @@ CONSTANTS
     \* @type: Set(Str);
     EncodedValues
 
-LogPaths == {1}
-LogPath == 1
+LogPaths == {PathId}
+LogPath == PathId
 LogParents == [p \in LogPaths |-> 0]
 DefaultPayloads == {"A", "B"}
 Hex == {"0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
         "a", "b", "c", "d", "e", "f"}
 
 ASSUME MaxRecords \in Nat /\ MaxRecords > 0
+ASSUME PathId \in Nat \ {0}
 ASSUME Fault \in {"none", "append-without-sync", "checksum-accepts-torn", "legacy", "corrupt"}
 ASSUME Payloads # {}
 
 Checksum(payload) ==
     IF payload = "A" THEN <<"e", "1", "6", "d", "c", "d", "e", "e">>
     ELSE IF payload = "B" THEN <<"f", "2", "3", "d", "3", "e", "1", "a">>
+    ELSE IF payload = "C" THEN <<"0", "0", "5", "6", "b", "d", "1", "9">>
     ELSE <<"c", "0", "0", "0", "0", "0", "0", "0">>
 Line(payload) == Checksum(payload) \o <<" ", payload>>
 Frame(payload) == Line(payload) \o <<"\n">>
@@ -86,7 +90,9 @@ LogValues == {<<>>, <<"0">>} \cup
      ELSE IF Fault = "legacy" THEN {LegacyFrame}
      ELSE IF Fault = "corrupt" THEN {ZeroFrame \o Frame("B")}
      ELSE {}) \cup
-    ValueSequences \cup UNION {Prefixes(Frames(Decode(value))) : value \in EncodedValues}
+    ValueSequences \cup
+    (IF ValueSequences = {} /\ EncodedValues = {} THEN DefaultValueSequences ELSE {}) \cup
+    UNION {Prefixes(Frames(Decode(value))) : value \in EncodedValues}
 
 VARIABLES
     \* @type: Int -> {kind: Str, value: Seq(Str), tail: Bool, limit: Int};
@@ -229,6 +235,12 @@ SyncClear ==
     /\ phase' = "ready" /\ history' = <<>> /\ acknowledged' = <<>> /\ observed' = EmptyRead
     /\ UNCHANGED opened
 
+\* Syncs existing bytes before recovery acts on a record from a call that may not have returned.
+SyncExisting ==
+    /\ phase = "ready" /\ opened
+    /\ Vfs!SyncFile(LogPath)
+    /\ UNCHANGED <<history, acknowledged, opened, phase, observed>>
+
 \* The crash boundary for open's creation and cut, and clear, is their durable completion.
 \* An interrupted append remains visible and is the boundary checked below.
 Crash ==
@@ -254,7 +266,7 @@ Next ==
     IF Fault = "checksum-accepts-torn" THEN SeedTornLine \/ Records
     ELSE IF Fault \in {"legacy", "corrupt"} THEN SeedInput \/ Records
     ELSE Open \/ SyncCreate \/ SyncCut \/ (\E payload \in Payloads : AppendRecord(payload)) \/ SyncAppend
-         \/ Records \/ Clear \/ SyncClear \/ Crash
+         \/ Records \/ Clear \/ SyncClear \/ SyncExisting \/ Crash
 
 Spec == Init /\ [][Next]_vars
 

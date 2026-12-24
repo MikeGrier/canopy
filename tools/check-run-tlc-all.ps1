@@ -71,8 +71,21 @@ Copy-Item (Join-Path $specDir 'Coordination*.tla') $dir
 # The coordination model instances the acquisition model it refines.
 Copy-Item (Join-Path $specDir 'Acquisition.tla') $dir
 . (Join-Path $PSScriptRoot 'lib/Tlc.ps1')
+. (Join-Path $PSScriptRoot 'lib/Impact.ps1')
+. (Join-Path $PSScriptRoot 'lib/Probes.ps1')
 $pin = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'lib/tlc-toolchain.json') -Raw | ConvertFrom-Json
 Check 'the shared TLC pin is read by the tools' ((Get-PinnedTlcToolchain).Sha256 -eq $pin.sha256)
+$acadiaSpec = Join-Path $repoRoot 'crates/acadia/spec'
+Check 'a local TLA module wins resolution' ((Find-TlaModule $specDir 'Coordination') -eq (Join-Path $specDir 'Coordination.tla'))
+Check 'a sibling component module is found' ((Find-TlaModule $specDir 'RecordLog') -eq (Join-Path $acadiaSpec 'RecordLog.tla'))
+Check 'a standard TLA module is left to TLC' ($null -eq (Find-TlaModule $specDir 'Naturals'))
+$crossLibraries = @(Get-TlaLibraries $specDir 'CanopyDurability')
+Check 'cross-component dependencies are library paths' ($crossLibraries.Count -eq 1 -and $crossLibraries[0] -eq $acadiaSpec)
+$crossModel = Get-ImpactModel $specDir 'CanopyDurability'
+Check 'cross-component impact sees the instantiated contract' ($crossModel.Spaces.ContainsKey('RecordLog') -and $crossModel.Spaces.ContainsKey('VfsDurability'))
+$crossChain = Get-Chain $specDir 'CanopyDurability'
+$crossDeps = Get-Dependencies $specDir $crossChain
+Check 'cross-component probes copy the external contract' ($crossDeps.Contains('RecordLog.tla') -and $crossDeps.Contains('VfsDurability.tla'))
 $postconditionOut = Join-Path $dir 'postcondition.out'
 [IO.File]::WriteAllText($postconditionOut, "Error: Postcondition TraceAccepted at line 1, col 1 to line 2, col 2 of module BoundedLockTrace is false.`n", (New-Object Text.UTF8Encoding($false)))
 Check 'a failed postcondition names the operator' ((Get-Outcome $postconditionOut) -eq 'TraceAccepted')

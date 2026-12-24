@@ -87,6 +87,10 @@ New-Item -ItemType Directory -Force -Path $outDirPath | Out-Null
 
 $originalSpecPath = (Resolve-Path -LiteralPath $Spec).Path
 $originalConfigPath = (Resolve-Path -LiteralPath $Config).Path
+$originalSpecDir = Split-Path -Parent $originalSpecPath
+$originalSpecModule = [IO.Path]::GetFileNameWithoutExtension($originalSpecPath)
+$tlcLibraries = @(Get-TlaLibraries $originalSpecDir $originalSpecModule)
+$externalModules = @(Get-TlaModuleFiles $originalSpecDir $originalSpecModule | ForEach-Object { $_.FullName })
 $name = [IO.Path]::GetFileNameWithoutExtension($originalConfigPath)
 $outFile = Join-Path $outDirPath "$name.out"
 $defaultStampPath = Get-TlcProfileStampPath $outDirPath $name
@@ -99,6 +103,10 @@ function Get-EffectiveInputs([string]$spec, [string]$config) {
     $modules = [ordered]@{}
     foreach ($module in Get-ChildItem -LiteralPath (Split-Path -Parent $spec) -File -Filter '*.tla' | Sort-Object Name) {
         $modules[$module.Name] = (Get-FileHash -LiteralPath $module.FullName -Algorithm SHA256).Hash
+    }
+    foreach ($module in $externalModules) {
+        $key = [IO.Path]::GetRelativePath($repoRoot, $module).Replace('\', '/')
+        $modules[$key] = (Get-FileHash -LiteralPath $module -Algorithm SHA256).Hash
     }
     return [ordered]@{
         spec = (Get-FileHash -LiteralPath $spec -Algorithm SHA256).Hash
@@ -117,12 +125,13 @@ function Get-PortablePath([string]$path) {
 $specRel = Get-PortablePath $originalSpecPath
 $configRel = Get-PortablePath $originalConfigPath
 $configSha256 = (Get-FileHash -LiteralPath $originalConfigPath -Algorithm SHA256).Hash
-$modelFingerprint = Get-ModelFingerprint $repoRoot (Split-Path -Parent $originalSpecPath) @(
+$modelFingerprint = Get-ModelFingerprint $repoRoot (Split-Path -Parent $originalSpecPath) (@(
     $PSCommandPath
     (Join-Path $PSScriptRoot 'lib/Tlc.ps1')
+    (Join-Path $PSScriptRoot 'lib/TlaModules.ps1')
     (Join-Path $PSScriptRoot 'gen-split-next.ps1')
     (Join-Path $PSScriptRoot 'tlc-profile-summary.ps1')
-)
+) + $externalModules)
 $tlcSha256 = (Get-FileHash -LiteralPath $Jar -Algorithm SHA256).Hash
 $javaVersion = (& java -version 2>&1 | Select-Object -First 1).ToString()
 $jdkMajor = if ($javaVersion -match 'version\s+"(?<major>\d+)') { [int]$Matches.major } else { $null }
@@ -379,6 +388,7 @@ if ($Fp -ge 0) {
 
 $jvm = @('-XX:+UseParallelGC')
 if ($HeapGB -gt 0) { $jvm += "-Xmx$($HeapGB)g" }
+if ($tlcLibraries.Count -gt 0) { $jvm += "-DTLA-Library=$($tlcLibraries -join [IO.Path]::PathSeparator)" }
 if ($FingerprintGB -gt 0) {
     $jvm += "-XX:MaxDirectMemorySize=$($FingerprintGB)g"
     $jvm += '-Dtlc2.tool.fp.FPSet.impl=tlc2.tool.fp.OffHeapDiskFPSet'

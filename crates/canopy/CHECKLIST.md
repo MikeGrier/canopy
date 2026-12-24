@@ -30,12 +30,13 @@ Each item here names the event it waits on; it joins a milestone once that event
 
 - [x] **G-5** -- Migrated all three logs to Acadia's checksummed record log. -> [completed 2026-12-23](COMPLETED-CHECKLIST.md#g-5)
 
-- [ ] **G-6** (was acadia's `TG-5`) -- Decide whether canopy's models consume acadia's contracts
-  (the durability contract and the record log, see
-  [DESIGN-NOTES.md](../acadia/DESIGN-NOTES.md#acadia-states-a-durability-contract)) instead of
-  restating fsync and crash semantics themselves, as the publication models do today. Raised in
-  acadia's [DESIGN-SESSION-2026-12-22-what-the-models-establish.md](../acadia/design-sessions/DESIGN-SESSION-2026-12-22-what-the-models-establish.md).
-  Waits on the rationalization of canopy's models beginning.
+- [x] **G-6** -- Rationalized Canopy durability against Acadia and kept the transaction-only baselines separate. -> [completed 2026-12-23](COMPLETED-CHECKLIST.md#g-6)
+
+- [x] **G-6.1** -- Reconciled publication behavior: retain unlogged publication on this branch. -> [completed 2026-12-23](COMPLETED-CHECKLIST.md#g-61)
+
+- [x] **G-6.2** -- Built a separate Canopy composition over three Acadia record-log instances. -> [completed 2026-12-23](COMPLETED-CHECKLIST.md#g-62)
+
+- [x] **G-6.3** -- Added G-6 controls and witnesses and recorded the decision to keep the baselines separate. -> [completed 2026-12-23](COMPLETED-CHECKLIST.md#g-63)
 
 - [ ] **G-7** -- Run canopy's crash and recovery tests under the crash outcomes `MemFs` can now
   produce ([DESIGN-NOTES.md](../acadia/DESIGN-NOTES.md#memfs-produces-every-permitted-crash-outcome)):
