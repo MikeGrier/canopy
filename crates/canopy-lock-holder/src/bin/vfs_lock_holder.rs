@@ -2,7 +2,7 @@
 
 //! Test fixture: a process that takes one lock over `OsFs` and holds it until it is killed.
 //!
-//! Usage: `vfs-lock-holder <path> <shared|exclusive> <file|OFFSET+LEN> [wait]`. With `wait` it
+//! Usage: `vfs-lock-holder <path> <shared|exclusive> [wait]`. With `wait` it
 //! takes the lock with `Vfs::lock`, waiting for it, and otherwise with `Vfs::try_lock`. On
 //! success it prints one line -- `locked` -- and then blocks reading stdin; the parent is
 //! expected to kill it, and it also exits when stdin reaches end-of-file, so it cannot outlive
@@ -13,7 +13,7 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
-use acadia::{LockMode, LockSpan, OsFs, Vfs};
+use acadia::{LockMode, OsFs, Vfs};
 
 /// The handshake the parent waits for before asserting anything.
 const READY: &str = "locked";
@@ -24,17 +24,6 @@ fn parse_mode(text: &str) -> Option<LockMode> {
         "exclusive" => Some(LockMode::Exclusive),
         _ => None,
     }
-}
-
-fn parse_span(text: &str) -> Option<LockSpan> {
-    if text == "file" {
-        return Some(LockSpan::File);
-    }
-    let (offset, len) = text.split_once('+')?;
-    Some(LockSpan::Range {
-        offset: offset.parse().ok()?,
-        len: len.parse().ok()?,
-    })
 }
 
 /// Everything the holder reports: the handshake to `out`, failures to `err`.
@@ -62,26 +51,26 @@ fn main() -> ExitCode {
         err: std::io::stderr(),
     };
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let (path, mode, span, wait) = match args.as_slice() {
-        [path, mode, span] => (path, mode, span, false),
-        [path, mode, span, wait] if wait == "wait" => (path, mode, span, true),
+    let (path, mode, wait) = match args.as_slice() {
+        [path, mode] => (path, mode, false),
+        [path, mode, wait] if wait == "wait" => (path, mode, true),
         _ => {
             return report.fail(format_args!(
-                "usage: vfs-lock-holder <path> <shared|exclusive> <file|OFFSET+LEN> [wait]"
+                "usage: vfs-lock-holder <path> <shared|exclusive> [wait]"
             ));
         }
     };
-    let (Some(mode), Some(span)) = (parse_mode(mode), parse_span(span)) else {
-        return report.fail(format_args!("unrecognised mode {mode:?} or span {span:?}"));
+    let Some(mode) = parse_mode(mode) else {
+        return report.fail(format_args!("unrecognised mode {mode:?}"));
     };
 
     // Bound and never dropped: holding the guard is the entire job, and the parent kills this
     // process rather than letting it unwind.
     let fs = OsFs::new();
     let taken = if wait {
-        fs.lock(Path::new(path), mode, span)
+        fs.lock(Path::new(path), mode)
     } else {
-        fs.try_lock(Path::new(path), mode, span)
+        fs.try_lock(Path::new(path), mode)
     };
     let _held = match taken {
         Ok(held) => held,

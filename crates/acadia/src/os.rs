@@ -20,8 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::{
-    DirEntry, FileType, LockMode, LockSpan, Metadata, Vfs, VfsError, VfsErrorKind, VfsLock,
-    VfsResult,
+    DirEntry, FileType, LockMode, Metadata, Vfs, VfsError, VfsErrorKind, VfsLock, VfsResult,
 };
 
 #[cfg(not(any(unix, windows)))]
@@ -217,7 +216,7 @@ fn open_exclusive(path: &Path) -> io::Result<fs::File> {
 
 /// A held [`OsFs::try_lock`] lock: a handle of its own, so the lock's holder is this guard.
 #[derive(Debug)]
-struct OsRangeLock {
+struct OsFileLock {
     file: fs::File,
     #[cfg(windows)]
     start: u64,
@@ -225,9 +224,9 @@ struct OsRangeLock {
     len: u64,
 }
 
-impl VfsLock for OsRangeLock {}
+impl VfsLock for OsFileLock {}
 
-impl Drop for OsRangeLock {
+impl Drop for OsFileLock {
     fn drop(&mut self) {
         // Windows releases a closed handle's locks only when the system gets to it, so a
         // successor taking the lock straight after the drop could still be refused.
@@ -349,6 +348,10 @@ fn lock_range(file: &fs::File, mode: LockMode, start: u64, len: u64, wait: bool)
 
 /// Takes a whole-file `flock` on `file`, waiting for a conflicting holder if `wait`, for a Unix
 /// without open-file-description locks.
+///
+/// Blocking `flock` waiters are not uniformly woken when a release makes room for several
+/// compatible shared holders. Polling non-blocking acquisition makes grantability, rather than
+/// one queued wake, the rule every waiter observes.
 #[cfg(all(unix, not(target_os = "linux")))]
 fn lock_whole_file(file: &fs::File, mode: LockMode, wait: bool) -> io::Result<()> {
     use std::os::unix::io::AsRawFd;
@@ -357,53 +360,45 @@ fn lock_whole_file(file: &fs::File, mode: LockMode, wait: bool) -> io::Result<()
         LockMode::Shared => libc::LOCK_SH,
         LockMode::Exclusive => libc::LOCK_EX,
     };
-    if !wait {
-        operation |= libc::LOCK_NB;
-    }
+    operation |= libc::LOCK_NB;
     loop {
         // SAFETY: the descriptor is open for the call.
         if unsafe { libc::flock(file.as_raw_fd(), operation) } == 0 {
             return Ok(());
         }
         let error = io::Error::last_os_error();
-        if error.kind() != io::ErrorKind::Interrupted {
+        if error.kind() == io::ErrorKind::Interrupted {
+            continue;
+        }
+        if !wait || !is_contention(&error) {
             return Err(error);
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "a waiting whole-file lock polls for grantability because flock does not wake every shared waiter"
+        )]
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
 }
 
-/// Locks `span` of `file`, which is open for reading and writing, waiting for a conflicting
+/// Locks all of `file`, which is open for reading and writing, waiting for a conflicting
 /// holder if `wait`.
-fn lock_span(file: &fs::File, mode: LockMode, span: LockSpan, wait: bool) -> io::Result<()> {
-    let (start, end) = span
-        .bounds()
-        .expect("the span was validated before the file was opened");
+fn lock_file(file: &fs::File, mode: LockMode, wait: bool) -> io::Result<()> {
     #[cfg(windows)]
     {
-        lock_range(file, mode, start, end - start, wait)
+        lock_range(file, mode, 0, u64::MAX, wait)
     }
     #[cfg(target_os = "linux")]
     {
-        let len = match span {
-            LockSpan::File => 0,
-            LockSpan::Range { .. } => end - start,
-        };
-        lock_range(file, mode, start, len, wait)
+        lock_range(file, mode, 0, 0, wait)
     }
     #[cfg(all(unix, not(target_os = "linux")))]
     {
-        let _ = (start, end);
-        match span {
-            LockSpan::File => lock_whole_file(file, mode, wait),
-            LockSpan::Range { .. } => Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "byte-range locks need open-file-description locks, which this Unix lacks",
-            )),
-        }
+        lock_whole_file(file, mode, wait)
     }
 }
 
-/// Whether `e`, from taking a lock, means another holder has the span.
+/// Whether `e`, from taking a lock, means another holder has the file.
 fn is_lock_contention(e: &io::Error) -> bool {
     #[cfg(target_os = "linux")]
     {
@@ -416,23 +411,14 @@ fn is_lock_contention(e: &io::Error) -> bool {
     }
 }
 
-/// Opens the file at `path` on a handle of its own and locks `span` of it, waiting for a
+/// Opens the file at `path` on a handle of its own and locks all of it, waiting for a
 /// conflicting holder if `wait`.
-fn take_span_lock(
+fn take_file_lock(
     path: &Path,
     op: &'static str,
     mode: LockMode,
-    span: LockSpan,
     wait: bool,
 ) -> VfsResult<Box<dyn VfsLock>> {
-    let Some((start, end)) = span.bounds() else {
-        return Err(VfsError::new(
-            VfsErrorKind::InvalidInput,
-            op,
-            "a range must be non-empty and end at or before LockSpan::MAX_END",
-        )
-        .with_path(path));
-    };
     let file = OpenOptions::new()
         .read(true)
         .write(true)
@@ -440,18 +426,14 @@ fn take_span_lock(
         .truncate(false)
         .open(path)
         .map_err(|e| err(op, path, &e))?;
-    match lock_span(&file, mode, span, wait) {
-        Ok(()) => {
-            #[cfg(not(windows))]
-            let _ = (start, end);
-            Ok(Box::new(OsRangeLock {
-                file,
-                #[cfg(windows)]
-                start,
-                #[cfg(windows)]
-                len: end - start,
-            }))
-        }
+    match lock_file(&file, mode, wait) {
+        Ok(()) => Ok(Box::new(OsFileLock {
+            file,
+            #[cfg(windows)]
+            start: 0,
+            #[cfg(windows)]
+            len: u64::MAX,
+        })),
         Err(e) if is_lock_contention(&e) => {
             Err(VfsError::new(VfsErrorKind::Locked, op, e.to_string()).with_path(path))
         }
@@ -665,12 +647,12 @@ impl Vfs for OsFs {
         }
     }
 
-    fn try_lock(&self, path: &Path, mode: LockMode, span: LockSpan) -> VfsResult<Box<dyn VfsLock>> {
-        take_span_lock(path, "try_lock", mode, span, false)
+    fn try_lock(&self, path: &Path, mode: LockMode) -> VfsResult<Box<dyn VfsLock>> {
+        take_file_lock(path, "try_lock", mode, false)
     }
 
-    fn lock(&self, path: &Path, mode: LockMode, span: LockSpan) -> VfsResult<Box<dyn VfsLock>> {
-        take_span_lock(path, "lock", mode, span, true)
+    fn lock(&self, path: &Path, mode: LockMode) -> VfsResult<Box<dyn VfsLock>> {
+        take_file_lock(path, "lock", mode, true)
     }
 
     fn publish_new(&self, path: &Path, contents: &[u8]) -> VfsResult<()> {

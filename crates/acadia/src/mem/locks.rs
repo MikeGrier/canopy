@@ -1,6 +1,6 @@
 // Copyright (c) Michael Grier.
 
-//! The locks of a [`MemFs`]: which holder has which bytes of which file, in which mode, and the
+//! The whole-file locks of a [`MemFs`]: which holder owns each file, in which mode, and the
 //! simulated processes those holders belong to.
 //!
 //! The table is never locked while the tree is: an operation that checks it takes what it needs
@@ -39,64 +39,43 @@ struct LockTable {
     last_process: u64,
 }
 
-/// One holder's lock on `[start, end)` of a file.
+/// One holder's whole-file lock.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Hold {
     id: u64,
     process: u64,
     mode: LockMode,
-    start: u64,
-    end: u64,
 }
 
 impl LockTable {
-    fn excludes(&self, parts: &[OsString], mode: LockMode, start: u64, end: u64) -> bool {
+    fn excludes(&self, parts: &[OsString], mode: LockMode) -> bool {
         self.holds
             .get(parts)
-            .is_some_and(|holds| holds.iter().any(|hold| hold.excludes(mode, start, end)))
+            .is_some_and(|holds| holds.iter().any(|hold| hold.excludes(mode)))
     }
 }
 
 impl Hold {
-    fn overlaps(&self, start: u64, end: u64) -> bool {
-        self.start < end && start < self.end
+    /// Whether a lock of `mode` may not be held alongside this one.
+    fn excludes(&self, mode: LockMode) -> bool {
+        self.mode == LockMode::Exclusive || mode == LockMode::Exclusive
     }
 
-    /// Whether a lock of `mode` on `[start, end)` may not be held alongside this one.
-    fn excludes(&self, mode: LockMode, start: u64, end: u64) -> bool {
-        self.overlaps(start, end)
-            && (self.mode == LockMode::Exclusive || mode == LockMode::Exclusive)
-    }
-
-    /// Whether this hold refuses `access` to `[start, end)`, as a Windows lock refuses every
-    /// handle but its own: an exclusive lock refuses reads and writes, a shared one writes.
-    fn refuses(&self, access: Access, start: u64, end: u64) -> bool {
-        self.overlaps(start, end) && (access == Access::Write || self.mode == LockMode::Exclusive)
+    /// Whether this hold refuses `access`, as a Windows lock refuses every handle but its own.
+    fn refuses(&self, access: Access) -> bool {
+        access == Access::Write || self.mode == LockMode::Exclusive
     }
 }
 
-/// The holds on one file, taken before an operation reads the tree so that it can check the
-/// bytes it touches once it knows them.
+/// The holds on one file, taken before an operation reads the tree.
 #[derive(Debug, Default)]
 pub(super) struct Holds(Vec<Hold>);
 
 impl Holds {
-    /// Refuses `access` to `[start, end)` with [`VfsErrorKind::Locked`] if a hold covers it.
-    pub(super) fn check(
-        &self,
-        access: Access,
-        start: u64,
-        end: u64,
-        op: &'static str,
-        path: &Path,
-    ) -> VfsResult<()> {
-        if self.0.iter().any(|hold| hold.refuses(access, start, end)) {
-            return Err(err(
-                VfsErrorKind::Locked,
-                op,
-                path,
-                "a lock covers these bytes",
-            ));
+    /// Refuses `access` with [`VfsErrorKind::Locked`] if a whole-file hold excludes it.
+    pub(super) fn check(&self, access: Access, op: &'static str, path: &Path) -> VfsResult<()> {
+        if self.0.iter().any(|hold| hold.refuses(access)) {
+            return Err(err(VfsErrorKind::Locked, op, path, "the file is locked"));
         }
         Ok(())
     }
@@ -176,34 +155,25 @@ impl MemFs {
         Holds(self.table().holds.get(parts).cloned().unwrap_or_default())
     }
 
-    /// Takes a lock of `mode` on `span` of the file at `path`, creating the file if absent, and
-    /// waiting while another hold conflicts if `wait`.
+    /// Takes a whole-file lock of `mode` at `path`, creating the file if absent, and waiting
+    /// while another hold conflicts if `wait`.
     pub(super) fn take_lock(
         &self,
         path: &Path,
         op: &'static str,
         mode: LockMode,
-        span: LockSpan,
         wait: bool,
     ) -> VfsResult<Box<dyn VfsLock>> {
         let parts = split_path(path, op)?;
-        let Some((start, end)) = span.bounds() else {
-            return Err(err(
-                VfsErrorKind::InvalidInput,
-                op,
-                path,
-                "a range must be non-empty and end at or before LockSpan::MAX_END",
-            ));
-        };
         let mut table = self.table();
-        while wait && table.excludes(&parts, mode, start, end) {
+        while wait && table.excludes(&parts, mode) {
             table = self
                 .locks
                 .released
                 .wait(table)
                 .unwrap_or_else(PoisonError::into_inner);
         }
-        if table.excludes(&parts, mode, start, end) {
+        if table.excludes(&parts, mode) {
             return Err(err(
                 VfsErrorKind::Locked,
                 op,
@@ -218,8 +188,6 @@ impl MemFs {
             id,
             process: self.process,
             mode,
-            start,
-            end,
         });
         Ok(Box::new(MemHold {
             shared: Arc::clone(&self.locks),

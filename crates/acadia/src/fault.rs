@@ -63,9 +63,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use crate::{
-    DirEntry, LockMode, LockSpan, Metadata, Vfs, VfsError, VfsErrorKind, VfsLock, VfsResult,
-};
+use crate::{DirEntry, LockMode, Metadata, Vfs, VfsError, VfsErrorKind, VfsLock, VfsResult};
 
 /// Which [`Vfs`] operation a [`FaultPolicy`] rule intercepts.
 ///
@@ -812,19 +810,19 @@ impl<V: Vfs> Vfs for FaultyFs<V> {
     }
 
     // Forwarded explicitly for the same reason as `lock_exclusive`.
-    fn try_lock(&self, path: &Path, mode: LockMode, span: LockSpan) -> VfsResult<Box<dyn VfsLock>> {
+    fn try_lock(&self, path: &Path, mode: LockMode) -> VfsResult<Box<dyn VfsLock>> {
         match self.check(FaultOp::TryLock, path) {
             Some(Fault::Fail(kind)) => Err(fault_err(kind, "try_lock", path)),
-            _ => self.inner.try_lock(path, mode, span),
+            _ => self.inner.try_lock(path, mode),
         }
     }
 
     // Forwarded explicitly for the same reason as `lock_exclusive`. A failure is reported
     // before any wait.
-    fn lock(&self, path: &Path, mode: LockMode, span: LockSpan) -> VfsResult<Box<dyn VfsLock>> {
+    fn lock(&self, path: &Path, mode: LockMode) -> VfsResult<Box<dyn VfsLock>> {
         match self.check(FaultOp::Lock, path) {
             Some(Fault::Fail(kind)) => Err(fault_err(kind, "lock", path)),
-            _ => self.inner.lock(path, mode, span),
+            _ => self.inner.lock(path, mode),
         }
     }
 

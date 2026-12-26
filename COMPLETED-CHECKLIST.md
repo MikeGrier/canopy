@@ -267,3 +267,32 @@ formal model, queued as `FM-2.1`/`FM-2.2` in [crates/canopy/CHECKLIST.md](crates
 - [x] <a id="swap-type-annotations"></a><a id="fix-2"></a>**FIX-2** -- Add staged-swap type information and pass Apalache typechecking.
 - [x] <a id="aborted-shards"></a><a id="fix-3"></a>**FIX-3** -- Remove the five aborted pair-gate shards from the model branch.
 - [x] <a id="audience-tags"></a><a id="fix-4"></a>**FIX-4** -- Tag the two checked properties and pass the audience-tag gate.
+
+## Moved 2026-12-26 -- Whole-file locking contract (M3)
+
+### <a id="wfl-1"></a>WFL-1 -- Make Acadia's public lock API whole-file only. *(completed 2026-12-26 18:31:03 -05:00)*
+
+`LockSpan` was removed from the `Vfs` surface, and `try_lock` and `lock` now take only a
+path and mode. `OsFs`, `MemFs`, `FaultyFs`, the lock-holder fixture, and test targets now
+share one whole-file contract; byte-range mechanics remain private to platform
+implementations where a primitive requires them.
+
+### <a id="wfl-2"></a>WFL-2 -- Strengthen Acadia's unit tests around the whole-file contract. *(completed 2026-12-26 18:31:03 -05:00)*
+
+Range-specific assertions were replaced by shared/exclusive, release, waiting, process,
+failure, and mandatory-data-access cases over whole files. Read-root fixtures now canonicalize
+the temporary parent, so macOS symlinked temp paths reach the capability root without being
+mistaken for links beneath it.
+
+### <a id="wfl-3"></a>WFL-3 -- Reduce the cross-process lock fixture and integration suite to whole-file requests. *(completed 2026-12-26 18:31:03 -05:00)*
+
+The holder protocol now requests a whole-file lock by path and mode, with an optional wait.
+The integration suite covers live, dead, waiting, shared, exclusive, and malformed requests
+without exposing sub-file lock coordinates.
+
+### <a id="wfl-4"></a>WFL-4 -- Record the whole-file boundary and platform implementation autonomy. *(completed 2026-12-26 18:31:03 -05:00)*
+
+[crates/acadia/DESIGN-NOTES.md](crates/acadia/DESIGN-NOTES.md) records that whole-file
+locking is the portable `Vfs` and formal-model contract, while platform-private range
+primitives may optimize that operation. Public documentation and the lock-holder guide no
+longer describe range locks as a caller-visible capability.
