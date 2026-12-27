@@ -65,7 +65,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::{
-    DirEntry, LockMode, LockSpan, Metadata, Vfs, VfsError, VfsErrorKind, VfsLock, VfsResult,
+    DirEntry, LockMode, Metadata, Vfs, VfsError, VfsErrorKind, VfsLock, VfsResult,
     validate_path_components,
 };
 
@@ -982,19 +982,19 @@ impl<V: Vfs> Vfs for FaultyFs<V> {
     }
 
     // Forwarded explicitly for the same reason as `lock_exclusive`.
-    fn try_lock(&self, path: &Path, mode: LockMode, span: LockSpan) -> VfsResult<Box<dyn VfsLock>> {
+    fn try_lock(&self, path: &Path, mode: LockMode) -> VfsResult<Box<dyn VfsLock>> {
         match self.check(FaultOp::TryLock, path)? {
             Some(Fault::Fail(kind)) => Err(fault_err(*kind, "try_lock", path)),
-            _ => self.inner.try_lock(path, mode, span),
+            _ => self.inner.try_lock(path, mode),
         }
     }
 
     // Forwarded explicitly for the same reason as `lock_exclusive`. A failure is reported
     // before any wait.
-    fn lock(&self, path: &Path, mode: LockMode, span: LockSpan) -> VfsResult<Box<dyn VfsLock>> {
+    fn lock(&self, path: &Path, mode: LockMode) -> VfsResult<Box<dyn VfsLock>> {
         match self.check(FaultOp::Lock, path)? {
             Some(Fault::Fail(kind)) => Err(fault_err(*kind, "lock", path)),
-            _ => self.inner.lock(path, mode, span),
+            _ => self.inner.lock(path, mode),
         }
     }
 
@@ -1002,24 +1002,18 @@ impl<V: Vfs> Vfs for FaultyFs<V> {
         &self,
         path: &Path,
         mode: LockMode,
-        span: LockSpan,
         deadline: std::time::Instant,
     ) -> VfsResult<Box<dyn VfsLock>> {
         match self.check(FaultOp::LockUntil, path)? {
             Some(Fault::Fail(kind)) => Err(fault_err(*kind, "lock_until", path)),
-            _ => self.inner.lock_until(path, mode, span, deadline),
+            _ => self.inner.lock_until(path, mode, deadline),
         }
     }
 
-    fn lock_existing(
-        &self,
-        path: &Path,
-        mode: LockMode,
-        span: LockSpan,
-    ) -> VfsResult<Box<dyn VfsLock>> {
+    fn lock_existing(&self, path: &Path, mode: LockMode) -> VfsResult<Box<dyn VfsLock>> {
         match self.check(FaultOp::Lock, path)? {
             Some(Fault::Fail(kind)) => Err(fault_err(*kind, "lock_existing", path)),
-            _ => self.inner.lock_existing(path, mode, span),
+            _ => self.inner.lock_existing(path, mode),
         }
     }
 

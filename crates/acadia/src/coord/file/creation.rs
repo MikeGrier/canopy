@@ -12,7 +12,7 @@ use crate::coord::{
     ArtifactMaker, CoordError, CoordResult, Created, Creation, CreationNonce, CreationPlan,
     RESERVED_PREFIX, Waiting,
 };
-use crate::{FileType, LockMode, LockSpan, VfsErrorKind};
+use crate::{FileType, LockMode, VfsErrorKind};
 
 use super::reservation::Reservation;
 use super::{FileCoordination, HoldId};
@@ -60,7 +60,7 @@ impl Drop for Kept<'_> {
 
 impl FileCoordination {
     fn keep(&self, path: &Path, mode: LockMode) -> CoordResult<Kept<'_>> {
-        let id = self.take_lock(path, mode, LockSpan::File, Waiting::Wait)?;
+        let id = self.take_lock(path, mode, Waiting::Wait)?;
         Ok(Kept {
             participant: self,
             id,
@@ -68,7 +68,7 @@ impl FileCoordination {
     }
 
     fn keep_existing(&self, path: &Path, mode: LockMode) -> CoordResult<Kept<'_>> {
-        let id = self.take_existing_lock(path, mode, LockSpan::File)?;
+        let id = self.take_existing_lock(path, mode)?;
         Ok(Kept {
             participant: self,
             id,

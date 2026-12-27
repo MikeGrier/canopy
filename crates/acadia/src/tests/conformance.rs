@@ -5,7 +5,7 @@
 //! durability model.
 
 use super::*;
-use crate::{LockMode, LockSpan};
+use crate::LockMode;
 use std::ffi::OsString;
 
 // ---------------------------------------------------------------------------
@@ -905,25 +905,16 @@ fn the_default_implementation_reports_unsupported() {
         .lock_until(
             Path::new("/d/.lock"),
             LockMode::Exclusive,
-            LockSpan::File,
             std::time::Instant::now(),
         )
         .expect_err("the default offers no bounded lock waits");
     assert_eq!(refused.kind(), VfsErrorKind::Unsupported);
     let refused = Bare
-        .try_lock(
-            Path::new("/d/x.lock"),
-            crate::LockMode::Shared,
-            crate::LockSpan::File,
-        )
+        .try_lock(Path::new("/d/x.lock"), crate::LockMode::Shared)
         .expect_err("the default offers no locks");
     assert_eq!(refused.kind(), VfsErrorKind::Unsupported);
     let refused = Bare
-        .lock(
-            Path::new("/d/x.lock"),
-            crate::LockMode::Exclusive,
-            crate::LockSpan::File,
-        )
+        .lock(Path::new("/d/x.lock"), crate::LockMode::Exclusive)
         .expect_err("the default offers no waiting locks");
     assert_eq!(refused.kind(), VfsErrorKind::Unsupported);
     let refused = Bare

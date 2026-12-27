@@ -42,8 +42,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::{
-    DirEntry, FileType, LockMode, LockSpan, Metadata, Vfs, VfsError, VfsErrorKind, VfsLock,
-    VfsResult, validate_path_components,
+    DirEntry, FileType, LockMode, Metadata, Vfs, VfsError, VfsErrorKind, VfsLock, VfsResult,
+    validate_path_components,
 };
 
 mod copy;

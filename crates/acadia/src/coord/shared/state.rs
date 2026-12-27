@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use crate::coord::{CoordError, CoordResult, Trust, Untrusted};
-use crate::{LockMode, LockSpan, Vfs, VfsError, VfsErrorKind, VfsLock};
+use crate::{LockMode, Vfs, VfsError, VfsErrorKind, VfsLock};
 
 mod exclusion;
 #[cfg(any(test, feature = "test-support"))]
@@ -321,7 +321,7 @@ impl SharedState {
             vfs.fsync(root)?;
             // Made here, so the wait below opens the lock and changes nothing.
             if !vfs.exists(&setup)? {
-                match vfs.try_lock(&setup, LockMode::Exclusive, LockSpan::File) {
+                match vfs.try_lock(&setup, LockMode::Exclusive) {
                     Ok(_) => {}
                     Err(error) if error.kind() == VfsErrorKind::Locked => {}
                     Err(error) => return Err(error.into()),
@@ -329,13 +329,9 @@ impl SharedState {
                 vfs.fsync(&directory)?;
             }
         }
-        let _setup = vfs.lock(&setup, LockMode::Exclusive, LockSpan::File)?;
+        let _setup = vfs.lock(&setup, LockMode::Exclusive)?;
         let _opening = gate.map(OpenGate::enter).transpose()?;
-        let last = match vfs.try_lock(
-            &directory.join("live.lock"),
-            LockMode::Exclusive,
-            LockSpan::File,
-        ) {
+        let last = match vfs.try_lock(&directory.join("live.lock"), LockMode::Exclusive) {
             Ok(held) => Some(held),
             Err(error) if error.kind() == VfsErrorKind::Locked => None,
             Err(error) => return Err(error.into()),
@@ -485,11 +481,7 @@ impl SharedState {
                 // The model's words live only as long as a participant does: decide again only if
                 // the liveness lock, probed under the setup lock still held, shows none remains.
                 drop(models);
-                return match vfs.try_lock(
-                    &directory.join("live.lock"),
-                    LockMode::Exclusive,
-                    LockSpan::File,
-                ) {
+                return match vfs.try_lock(&directory.join("live.lock"), LockMode::Exclusive) {
                     Ok(_) => Ok(None),
                     Err(error) if error.kind() == VfsErrorKind::Locked => {
                         Err(failure("the live epoch's state cannot be found"))
@@ -542,11 +534,7 @@ impl SharedState {
             return Err(failure("shared-state initialization is incomplete"));
         }
         drop(last);
-        let live = vfs.lock(
-            &directory.join("live.lock"),
-            LockMode::Shared,
-            LockSpan::File,
-        )?;
+        let live = vfs.lock(&directory.join("live.lock"), LockMode::Shared)?;
         let state = Self {
             release: Arc::default(),
             vfs,

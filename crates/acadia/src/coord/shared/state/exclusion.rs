@@ -65,9 +65,9 @@ impl SharedState {
     fn take_lock(&self, path: &Path, mode: LockMode, waiting: Waiting) -> CoordResult<Kept> {
         self.alive()?;
         let lock = match waiting {
-            Waiting::Wait => self.vfs.lock(path, mode, LockSpan::File),
-            Waiting::Until(deadline) => self.vfs.lock_until(path, mode, LockSpan::File, deadline),
-            Waiting::Never => self.vfs.try_lock(path, mode, LockSpan::File),
+            Waiting::Wait => self.vfs.lock(path, mode),
+            Waiting::Until(deadline) => self.vfs.lock_until(path, mode, deadline),
+            Waiting::Never => self.vfs.try_lock(path, mode),
         }
         .map_err(coord_lock_error)?;
         self.alive()?;

@@ -27,7 +27,7 @@ pub(super) fn copy(fs: &MemFs, from: &Path, to: &Path) -> VfsResult<u64> {
         .map(Vec::as_slice)
         .unwrap_or_default();
     let len = bytes.len() as u64;
-    holds.check(source, Access::Read, 0, len, "copy_file", from)?;
+    holds.check(source, Access::Read, "copy_file", from)?;
 
     let to_parts = split_path(to, "copy_file")?;
     let (name, parents) = to_parts.split_last().expect("split_path names an entry");
@@ -53,8 +53,7 @@ pub(super) fn copy(fs: &MemFs, from: &Path, to: &Path) -> VfsResult<u64> {
         None => None,
     };
     if let Some(id) = target {
-        let old_len = guard.live_data.get(&id).map_or(0, Vec::len) as u64;
-        holds.check(id, Access::Write, 0, old_len.max(len), "copy_file", to)?;
+        holds.check(id, Access::Write, "copy_file", to)?;
     }
 
     // The copy and its event are one tree transition. No reader or competing writer can

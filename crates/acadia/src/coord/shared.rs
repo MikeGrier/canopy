@@ -17,7 +17,7 @@ use super::{
     Notice, RecoveryDiscovery, RecoveryNeed, Registry, RestartRecognition, Trust, Waiting,
     WriterExclusion,
 };
-use crate::{LockMode, LockSpan, Vfs, VfsLock};
+use crate::{LockMode, Vfs, VfsLock};
 
 #[cfg(test)]
 mod tests;

@@ -4,15 +4,12 @@
 //!
 //! Every name directly beneath the root begins with
 //! [`RESERVED_PREFIX`](crate::coord::RESERVED_PREFIX). A lock file holds no data
-//! and a data file is never locked, because what a read or write does to bytes inside a span
-//! another holder has locked is the platform's ([`Vfs::try_lock`](crate::Vfs::try_lock)).
+//! and a data file is never locked.
 //!
-//! Changing any name or span is a change to the state's format: participants of two builds that
+//! Changing any lock name is a change to the state's format: participants of two builds that
 //! disagree on it do not exclude each other.
 
 use std::path::{Path, PathBuf};
-
-use crate::LockSpan;
 
 /// Names directly beneath the root.
 mod root {
@@ -60,24 +57,14 @@ mod state {
     pub const EXCLUSION_LOCK: &str = "exclusion.lock";
     /// The admission gate, the whole file.
     pub const GATE_LOCK: &str = "gate.lock";
-    /// The attachment tiers, one byte each.
-    pub const TIERS_LOCK: &str = "tiers.lock";
-    /// The registry's claim and liveness locks, a pair of bytes per entry.
-    pub const REGISTRY_LOCK: &str = "registry.lock";
-}
-
-/// The positions of the locks within a lock file.
-mod spans {
-    /// The reader tier's byte in the tiers lock file.
-    pub const READER_TIER: u64 = 0;
-    /// The writer tier's byte in the tiers lock file.
-    pub const WRITER_TIER: u64 = 1;
-    /// Bytes per registry entry: its claim lock, then its liveness lock.
-    pub const REGISTRY_STRIDE: u64 = 2;
-    /// The claim lock's offset within an entry's bytes.
-    pub const CLAIM: u64 = 0;
-    /// The liveness lock's offset within an entry's bytes.
-    pub const LIVENESS: u64 = 1;
+    /// The reader attachment tier.
+    pub const READER_TIER_LOCK: &str = "reader-tier.lock";
+    /// The writer attachment tier.
+    pub const WRITER_TIER_LOCK: &str = "writer-tier.lock";
+    /// Prefix for a registry entry's claim lock.
+    pub const REGISTRY_CLAIM_PREFIX: &str = "registry-claim.";
+    /// Prefix for a registry entry's liveness lock.
+    pub const REGISTRY_LIVENESS_PREFIX: &str = "registry-live.";
 }
 
 /// How many entries the registry has. A participant that finds all of them held attaches
@@ -195,42 +182,37 @@ impl Layout {
         self.state(state::GATE_LOCK)
     }
 
-    pub(crate) fn tiers_lock(&self) -> PathBuf {
-        self.state(state::TIERS_LOCK)
+    pub(crate) fn reader_tier_lock(&self) -> PathBuf {
+        self.state(state::READER_TIER_LOCK)
     }
 
-    pub(crate) fn registry_lock(&self) -> PathBuf {
-        self.state(state::REGISTRY_LOCK)
+    pub(crate) fn writer_tier_lock(&self) -> PathBuf {
+        self.state(state::WRITER_TIER_LOCK)
     }
 
-    pub(crate) fn reader_tier() -> LockSpan {
-        byte(spans::READER_TIER)
+    pub(crate) fn claim_lock(&self, entry: usize) -> PathBuf {
+        self.state(&format!("{}{entry}.lock", state::REGISTRY_CLAIM_PREFIX))
     }
 
-    pub(crate) fn writer_tier() -> LockSpan {
-        byte(spans::WRITER_TIER)
+    pub(crate) fn liveness_lock(&self, entry: usize) -> PathBuf {
+        self.state(&format!("{}{entry}.lock", state::REGISTRY_LIVENESS_PREFIX))
     }
 
-    /// Registry entry `entry`'s claim lock, in the registry lock file.
-    pub(crate) fn claim(entry: usize) -> LockSpan {
-        byte(entry as u64 * spans::REGISTRY_STRIDE + spans::CLAIM)
-    }
-
-    /// Registry entry `entry`'s liveness lock, in the registry lock file.
-    pub(crate) fn liveness(entry: usize) -> LockSpan {
-        byte(entry as u64 * spans::REGISTRY_STRIDE + spans::LIVENESS)
-    }
-
-    /// Every lock file, each locked whole or in the spans above.
+    /// Every lock file.
     #[cfg(test)]
     pub(crate) fn lock_files(&self) -> Vec<PathBuf> {
-        vec![
+        let mut files = vec![
             self.creation_lock(),
             self.exclusion_lock(),
             self.gate_lock(),
-            self.tiers_lock(),
-            self.registry_lock(),
-        ]
+            self.reader_tier_lock(),
+            self.writer_tier_lock(),
+        ];
+        for entry in 0..REGISTRY_ENTRIES {
+            files.push(self.claim_lock(entry));
+            files.push(self.liveness_lock(entry));
+        }
+        files
     }
 
     /// Every data file and directory, none ever locked.
@@ -250,8 +232,4 @@ impl Layout {
         files.extend((0..REGISTRY_ENTRIES).map(|entry| self.registry_entry(entry)));
         files
     }
-}
-
-fn byte(offset: u64) -> LockSpan {
-    LockSpan::Range { offset, len: 1 }
 }

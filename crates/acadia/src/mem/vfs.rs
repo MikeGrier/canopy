@@ -42,7 +42,7 @@ impl Vfs for MemFs {
                     .get(id)
                     .map(Vec::as_slice)
                     .unwrap_or_default();
-                holds.check(*id, Access::Read, 0, bytes.len() as u64, "read", path)?;
+                holds.check(*id, Access::Read, "read", path)?;
                 Ok(bytes.to_vec())
             }
             Node::Dir(_) => Err(err(
@@ -71,7 +71,7 @@ impl Vfs for MemFs {
                     .unwrap_or(usize::MAX)
                     .min(bytes.len());
                 let end = start.saturating_add(len).min(bytes.len());
-                holds.check(*id, Access::Read, start as u64, end as u64, "read_at", path)?;
+                holds.check(*id, Access::Read, "read_at", path)?;
                 Ok(bytes[start..end].to_vec())
             }
             Node::Dir(_) => Err(err(
@@ -113,9 +113,7 @@ impl Vfs for MemFs {
             )),
             Some(Node::File(id)) => {
                 let id = *id;
-                let old_len = live_data.get(&id).map_or(0, Vec::len);
-                let touched = old_len.max(contents.len()) as u64;
-                holds.check(id, Access::Write, 0, touched, "write", path)?;
+                holds.check(id, Access::Write, "write", path)?;
                 pending.insert(id, super::crash::Pending::Whole);
                 live_data.insert(id, contents.to_vec());
                 #[cfg(feature = "model-trace")]
@@ -174,9 +172,7 @@ impl Vfs for MemFs {
             Some(Node::File(id)) => {
                 let id = *id;
                 let bytes = live_data.entry(id).or_default();
-                let old_len = bytes.len() as u64;
-                let new_len = old_len + contents.len() as u64;
-                holds.check(id, Access::Write, old_len, new_len, "append", path)?;
+                holds.check(id, Access::Write, "append", path)?;
                 pending.entry(id).or_insert_with(|| {
                     super::crash::Pending::Append(
                         durable_data.get(&id).cloned().unwrap_or_default(),
@@ -241,10 +237,9 @@ impl Vfs for MemFs {
             )),
             Some(Node::File(id)) => {
                 let id = *id;
+                holds.check(id, Access::Write, "truncate", path)?;
                 pending.insert(id, super::crash::Pending::Whole);
                 let bytes = live_data.entry(id).or_default();
-                let (low, high) = (bytes.len().min(new_len), bytes.len().max(new_len));
-                holds.check(id, Access::Write, low as u64, high as u64, "truncate", path)?;
                 bytes
                     .try_reserve(new_len.saturating_sub(bytes.len()))
                     .map_err(|_| {
@@ -597,44 +592,30 @@ impl Vfs for MemFs {
             path,
             "lock_exclusive",
             LockMode::Exclusive,
-            LockSpan::File,
             LockWait::Never,
             true,
         )
     }
 
-    fn try_lock(&self, path: &Path, mode: LockMode, span: LockSpan) -> VfsResult<Box<dyn VfsLock>> {
-        self.take_lock(path, "try_lock", mode, span, LockWait::Never, true)
+    fn try_lock(&self, path: &Path, mode: LockMode) -> VfsResult<Box<dyn VfsLock>> {
+        self.take_lock(path, "try_lock", mode, LockWait::Never, true)
     }
 
-    fn lock(&self, path: &Path, mode: LockMode, span: LockSpan) -> VfsResult<Box<dyn VfsLock>> {
-        self.take_lock(path, "lock", mode, span, LockWait::Wait, true)
+    fn lock(&self, path: &Path, mode: LockMode) -> VfsResult<Box<dyn VfsLock>> {
+        self.take_lock(path, "lock", mode, LockWait::Wait, true)
     }
 
     fn lock_until(
         &self,
         path: &Path,
         mode: LockMode,
-        span: LockSpan,
         deadline: std::time::Instant,
     ) -> VfsResult<Box<dyn VfsLock>> {
-        self.take_lock(
-            path,
-            "lock_until",
-            mode,
-            span,
-            LockWait::Until(deadline),
-            true,
-        )
+        self.take_lock(path, "lock_until", mode, LockWait::Until(deadline), true)
     }
 
-    fn lock_existing(
-        &self,
-        path: &Path,
-        mode: LockMode,
-        span: LockSpan,
-    ) -> VfsResult<Box<dyn VfsLock>> {
-        self.take_lock(path, "lock_existing", mode, span, LockWait::Wait, false)
+    fn lock_existing(&self, path: &Path, mode: LockMode) -> VfsResult<Box<dyn VfsLock>> {
+        self.take_lock(path, "lock_existing", mode, LockWait::Wait, false)
     }
 
     fn publish_new(&self, path: &Path, contents: &[u8]) -> VfsResult<()> {

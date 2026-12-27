@@ -26,7 +26,7 @@ use crate::coord::{
     ModificationCount, ReaderSafety, Registration, Registry, RestartRecognition, Trust, Waiting,
     WriterExclusion,
 };
-use crate::{LockMode, LockSpan, OsFs};
+use crate::{LockMode, OsFs};
 
 /// The variable naming what a helper does; its absence means the test is not running as one.
 const ACTION: &str = "ACADIA_COORD_HELPER_ACTION";
@@ -286,7 +286,7 @@ fn helper_process() {
     };
     if let Some(lock) = lock {
         participant
-            .take_lock(&lock, LockMode::Exclusive, LockSpan::File, Waiting::Never)
+            .take_lock(&lock, LockMode::Exclusive, Waiting::Never)
             .expect("the helper takes the lock");
     }
     println!("{READY}");
@@ -308,12 +308,12 @@ fn a_lock_held_in_another_process_is_released_by_its_death() {
             dir.path(),
         );
         assert!(matches!(
-            participant.take_lock(&lock, LockMode::Exclusive, LockSpan::File, Waiting::Never),
+            participant.take_lock(&lock, LockMode::Exclusive, Waiting::Never),
             Err(CoordError::WouldWait)
         ));
         helper.kill();
         participant
-            .take_lock(&lock, LockMode::Exclusive, LockSpan::File, Waiting::Wait)
+            .take_lock(&lock, LockMode::Exclusive, Waiting::Wait)
             .expect("let in once the holder is dead");
     }
 }
@@ -332,7 +332,6 @@ fn creation_exclusions_of_two_implementations_in_two_processes_do_not_exclude_ea
     mine.take_lock(
         &mine.layout().creation_lock(),
         LockMode::Exclusive,
-        LockSpan::File,
         Waiting::Never,
     )
     .expect("the alternate's creation exclusion is free");
@@ -341,7 +340,6 @@ fn creation_exclusions_of_two_implementations_in_two_processes_do_not_exclude_ea
         same.take_lock(
             &same.layout().creation_lock(),
             LockMode::Exclusive,
-            LockSpan::File,
             Waiting::Never
         ),
         Err(CoordError::WouldWait)

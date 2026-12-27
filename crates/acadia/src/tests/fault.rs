@@ -5,7 +5,7 @@
 //! schedule, and the D107 surface (matchers, gates, observation).
 
 use super::*;
-use crate::{LockMode, LockSpan};
+use crate::LockMode;
 
 // ---------------------------------------------------------------------------
 // Fault injection -- every mode surfaces as the expected typed error, over the
@@ -902,7 +902,6 @@ fn an_unacquirable_bounded_lock_is_injectable() {
         .lock_until(
             Path::new("/data/.lock"),
             LockMode::Exclusive,
-            LockSpan::File,
             std::time::Instant::now(),
         )
         .expect_err("the injected fault ends the bounded wait");
@@ -930,7 +929,6 @@ fn the_decorator_forwards_locking_to_its_backend() {
         .lock_until(
             Path::new("/data/.lock"),
             LockMode::Exclusive,
-            LockSpan::File,
             std::time::Instant::now() + std::time::Duration::from_secs(1),
         )
         .expect("the wrapped MemFs implements bounded waits");

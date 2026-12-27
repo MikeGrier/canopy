@@ -374,8 +374,7 @@ fn exhausted_generations_leave_no_hold_or_new_ownership_record() {
                 .vfs()
                 .try_lock(
                     &holder.layout().exclusion_lock(),
-                    crate::LockMode::Exclusive,
-                    crate::LockSpan::File
+                    crate::LockMode::Exclusive
                 )
                 .is_ok()
         );

@@ -161,7 +161,6 @@ fn an_incremental_conversion_can_be_cancelled_before_it_obtains_the_gate() {
                 .take_lock(
                     &other.layout().gate_lock(),
                     crate::LockMode::Exclusive,
-                    crate::LockSpan::File,
                     Waiting::Never,
                 )
                 .unwrap();
@@ -178,15 +177,10 @@ fn would_wait<T: std::fmt::Debug>(outcome: Result<T, CoordError>) -> bool {
     matches!(outcome, Err(CoordError::WouldWait))
 }
 
-/// Whether `observer` could take `span` of `lock` in `mode` without waiting; a take that succeeds
+/// Whether `observer` could take `lock` in `mode` without waiting; a take that succeeds
 /// is released at once.
-fn is_free(
-    observer: &FileCoordination,
-    lock: &Path,
-    mode: crate::LockMode,
-    span: crate::LockSpan,
-) -> bool {
-    match observer.take_lock(lock, mode, span, Waiting::Never) {
+fn is_free(observer: &FileCoordination, lock: &Path, mode: crate::LockMode) -> bool {
+    match observer.take_lock(lock, mode, Waiting::Never) {
         Ok(hold) => {
             drop(observer.release_lock(hold));
             true
@@ -248,12 +242,7 @@ fn an_attachment_holds_the_gate_only_while_it_attaches() {
         let other = participant(implementation, backend);
         let gate = other.layout().gate_lock();
         other
-            .take_lock(
-                &gate,
-                crate::LockMode::Exclusive,
-                crate::LockSpan::File,
-                Waiting::Never,
-            )
+            .take_lock(&gate, crate::LockMode::Exclusive, Waiting::Never)
             .unwrap_or_else(|error| panic!("{}: the gate is free: {error}", backend.name()));
     });
 }
@@ -269,7 +258,6 @@ fn only_a_reader_unsafe_upgrade_keeps_the_gate() {
             let gate = other.take_lock(
                 &other.layout().gate_lock(),
                 crate::LockMode::Shared,
-                crate::LockSpan::File,
                 Waiting::Never,
             );
             assert_eq!(would_wait(gate), kept, "{}: {safety:?}", backend.name());
@@ -409,12 +397,7 @@ fn a_writer_arriving_while_an_upgrade_waits_for_readers_waits_at_the_gate() {
             ReaderSafety::Unsafe,
         );
         eventually("the upgrader holds the gate", || {
-            !is_free(
-                &observer,
-                &gate,
-                crate::LockMode::Shared,
-                crate::LockSpan::File,
-            )
+            !is_free(&observer, &gate, crate::LockMode::Shared)
         });
         let writer = participant(implementation, backend);
         let (attached, attaching) = mpsc::channel();
@@ -451,7 +434,7 @@ fn a_writer_waiting_inside_the_gate_and_an_unsafe_upgrade_do_not_deadlock() {
     on_every_implementation("coord-upgrade-no-deadlock", &|implementation, backend| {
         let observer = participant(implementation, backend);
         let gate = observer.layout().gate_lock();
-        let tiers = observer.layout().tiers_lock();
+        let tiers = observer.layout().reader_tier_lock();
         let safe = attach(&participant(implementation, backend), Access::Write)
             .upgrade(ReaderSafety::Safe, Waiting::Never)
             .expect("upgrade");
@@ -461,12 +444,7 @@ fn a_writer_waiting_inside_the_gate_and_an_unsafe_upgrade_do_not_deadlock() {
             let _ = attached.send(writer.attach(Access::Write, Waiting::Wait));
         });
         eventually("the writer holds the reader tier", || {
-            !is_free(
-                &observer,
-                &tiers,
-                crate::LockMode::Exclusive,
-                crate::coord::file::layout::Layout::reader_tier(),
-            )
+            !is_free(&observer, &tiers, crate::LockMode::Exclusive)
         });
         assert!(
             recv_timeout(&attaching, Duration::ZERO).is_err(),
@@ -477,12 +455,7 @@ fn a_writer_waiting_inside_the_gate_and_an_unsafe_upgrade_do_not_deadlock() {
             ReaderSafety::Unsafe,
         );
         eventually("the upgrader holds the gate", || {
-            !is_free(
-                &observer,
-                &gate,
-                crate::LockMode::Shared,
-                crate::LockSpan::File,
-            )
+            !is_free(&observer, &gate, crate::LockMode::Shared)
         });
         drop(safe);
         let writer = recv_timeout(&attaching, LONG)

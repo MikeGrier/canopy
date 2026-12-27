@@ -5,12 +5,11 @@ use super::*;
 fn wait_for_unix_observation(
     path: &Path,
     mode: LockMode,
-    span: LockSpan,
     predicate: impl Fn(crate::os::UnixWaitObservation) -> bool,
 ) -> crate::os::UnixWaitObservation {
     let deadline = Instant::now() + GRANTED;
     loop {
-        if let Some(observation) = crate::os::observe_bounded_wait(path, mode, span)
+        if let Some(observation) = crate::os::observe_bounded_wait(path, mode)
             && predicate(observation)
         {
             return observation;
@@ -23,10 +22,10 @@ fn wait_for_unix_observation(
     }
 }
 
-fn unix_bounded_wait_ended(path: &Path, mode: LockMode, span: LockSpan) {
+fn unix_bounded_wait_ended(path: &Path, mode: LockMode) {
     let deadline = Instant::now() + GRANTED;
     loop {
-        if crate::os::observe_bounded_wait(path, mode, span)
+        if crate::os::observe_bounded_wait(path, mode)
             .is_none_or(|observation| !observation.worker_running)
         {
             return;
@@ -41,36 +40,20 @@ fn bounded_free_lock_is_granted() {
     on_os("bounded-unix-free", &|fs, root| {
         let path = root.join("free.lock");
         drop(
-            fs.lock_until(&path, EXCLUSIVE, LockSpan::File, Instant::now() + GRANTED)
+            fs.lock_until(&path, EXCLUSIVE, Instant::now() + GRANTED)
                 .expect("a free lock is granted by the queue's worker"),
         );
     });
 }
 
 #[test]
-fn an_elapsed_deadline_and_an_invalid_span_do_not_wait() {
+fn an_elapsed_deadline_does_not_wait() {
     on_os("bounded-unix-immediate-refusal", &|fs, root| {
         let path = root.join("refusal.lock");
-        let holder = fs
-            .try_lock(&path, EXCLUSIVE, LockSpan::File)
-            .expect("holder");
+        let holder = fs.try_lock(&path, EXCLUSIVE).expect("holder");
         assert_kind(
-            fs.lock_until(
-                &path,
-                EXCLUSIVE,
-                LockSpan::File,
-                Instant::now() - Duration::from_secs(1),
-            ),
+            fs.lock_until(&path, EXCLUSIVE, Instant::now() - Duration::from_secs(1)),
             VfsErrorKind::TimedOut,
-        );
-        assert_kind(
-            fs.lock_until(
-                &path,
-                EXCLUSIVE,
-                range(0, 0),
-                Instant::now() - Duration::from_secs(1),
-            ),
-            VfsErrorKind::InvalidInput,
         );
         drop(holder);
     });
@@ -80,12 +63,10 @@ fn an_elapsed_deadline_and_an_invalid_span_do_not_wait() {
 fn one_worker_handles_waiters_that_arrive_after_a_timeout() {
     on_os("bounded-unix-one-worker", &|fs, root| {
         let path = root.join("one-worker.lock");
-        let holder = fs
-            .try_lock(&path, EXCLUSIVE, LockSpan::File)
-            .expect("holder");
+        let holder = fs.try_lock(&path, EXCLUSIVE).expect("holder");
         let caller = std::thread::current().id();
         let (worker_tx, worker_rx) = mpsc::channel();
-        crate::os::before_next_kernel_lock_wait(&path, EXCLUSIVE, LockSpan::File, move || {
+        crate::os::before_next_kernel_lock_wait(&path, EXCLUSIVE, move || {
             let _ = worker_tx.send(std::thread::current().id());
         });
         std::thread::scope(|scope| {
@@ -94,7 +75,6 @@ fn one_worker_handles_waiters_that_arrive_after_a_timeout() {
                 fs,
                 &path,
                 EXCLUSIVE,
-                LockSpan::File,
                 Instant::now() + Duration::from_millis(150),
             );
             let worker =
@@ -103,24 +83,16 @@ fn one_worker_handles_waiters_that_arrive_after_a_timeout() {
                 worker, caller,
                 "the caller does not attempt the kernel lock itself"
             );
-            let first_observation =
-                wait_for_unix_observation(&path, EXCLUSIVE, LockSpan::File, |observation| {
-                    observation.worker_running && observation.waiters == 1
-                });
+            let first_observation = wait_for_unix_observation(&path, EXCLUSIVE, |observation| {
+                observation.worker_running && observation.waiters == 1
+            });
             assert_kind(
                 test_timers::mpsc::recv_timeout(&first, GRANTED).expect("first times out"),
                 VfsErrorKind::TimedOut,
             );
             let generation = first_observation.generation;
-            let second = bounded_waiter(
-                scope,
-                fs,
-                &path,
-                EXCLUSIVE,
-                LockSpan::File,
-                Instant::now() + GRANTED,
-            );
-            let next = wait_for_unix_observation(&path, EXCLUSIVE, LockSpan::File, |observation| {
+            let second = bounded_waiter(scope, fs, &path, EXCLUSIVE, Instant::now() + GRANTED);
+            let next = wait_for_unix_observation(&path, EXCLUSIVE, |observation| {
                 observation.worker_running && observation.waiters == 1
             });
             assert_eq!(
@@ -141,36 +113,20 @@ fn one_worker_handles_waiters_that_arrive_after_a_timeout() {
 fn the_first_scheduled_waiter_claims_a_grant() {
     on_os("bounded-unix-unordered-claim", &|fs, root| {
         let path = root.join("claim.lock");
-        let held = fs
-            .try_lock(&path, EXCLUSIVE, LockSpan::File)
-            .expect("holder");
+        let held = fs.try_lock(&path, EXCLUSIVE).expect("holder");
         let (entered_tx, entered_rx) = mpsc::channel();
         let (resume_tx, resume_rx) = mpsc::channel::<()>();
         let resume = std::sync::Mutex::new(resume_rx);
-        crate::os::before_next_bounded_claim(&path, EXCLUSIVE, LockSpan::File, move || {
+        crate::os::before_next_bounded_claim(&path, EXCLUSIVE, move || {
             let _ = entered_tx.send(());
             let _ = resume.lock().unwrap().recv();
         });
         std::thread::scope(|scope| {
-            let first = bounded_waiter(
-                scope,
-                fs,
-                &path,
-                EXCLUSIVE,
-                LockSpan::File,
-                Instant::now() + GRANTED,
-            );
+            let first = bounded_waiter(scope, fs, &path, EXCLUSIVE, Instant::now() + GRANTED);
             assert_still_waiting_result(&first);
             drop(held);
             test_timers::mpsc::recv_timeout(&entered_rx, GRANTED).expect("first reaches claim");
-            let second = bounded_waiter(
-                scope,
-                fs,
-                &path,
-                EXCLUSIVE,
-                LockSpan::File,
-                Instant::now() + GRANTED,
-            );
+            let second = bounded_waiter(scope, fs, &path, EXCLUSIVE, Instant::now() + GRANTED);
             let second_guard = test_timers::mpsc::recv_timeout(&second, GRANTED)
                 .expect("second ends")
                 .expect("a scheduled waiter claims");
@@ -190,13 +146,11 @@ fn the_first_scheduled_waiter_claims_a_grant() {
 fn a_grant_before_the_deadline_is_kept_after_it() {
     on_os("bounded-unix-grant-race", &|fs, root| {
         let path = root.join("grant-race.lock");
-        let held = fs
-            .try_lock(&path, EXCLUSIVE, LockSpan::File)
-            .expect("holder");
+        let held = fs.try_lock(&path, EXCLUSIVE).expect("holder");
         let (entered_tx, entered_rx) = mpsc::channel();
         let (resume_tx, resume_rx) = mpsc::channel::<()>();
         let resume = std::sync::Mutex::new(resume_rx);
-        crate::os::before_next_bounded_claim(&path, EXCLUSIVE, LockSpan::File, move || {
+        crate::os::before_next_bounded_claim(&path, EXCLUSIVE, move || {
             let _ = entered_tx.send(());
             let _ = resume.lock().unwrap().recv();
         });
@@ -206,7 +160,6 @@ fn a_grant_before_the_deadline_is_kept_after_it() {
                 fs,
                 &path,
                 EXCLUSIVE,
-                LockSpan::File,
                 Instant::now() + Duration::from_millis(200),
             );
             drop(held);
@@ -226,16 +179,13 @@ fn a_grant_before_the_deadline_is_kept_after_it() {
 fn an_unclaimed_grant_is_released_and_the_worker_ends() {
     on_os("bounded-unix-unclaimed", &|fs, root| {
         let path = root.join("unclaimed.lock");
-        let holder = fs
-            .try_lock(&path, EXCLUSIVE, LockSpan::File)
-            .expect("holder");
+        let holder = fs.try_lock(&path, EXCLUSIVE).expect("holder");
         std::thread::scope(|scope| {
             let waiter = bounded_waiter(
                 scope,
                 fs,
                 &path,
                 EXCLUSIVE,
-                LockSpan::File,
                 Instant::now() + Duration::from_millis(50),
             );
             assert_kind(
@@ -244,15 +194,15 @@ fn an_unclaimed_grant_is_released_and_the_worker_ends() {
             );
             drop(holder);
         });
-        unix_bounded_wait_ended(&path, EXCLUSIVE, LockSpan::File);
+        unix_bounded_wait_ended(&path, EXCLUSIVE);
         drop(
-            fs.try_lock(&path, EXCLUSIVE, LockSpan::File)
+            fs.try_lock(&path, EXCLUSIVE)
                 .expect("the late grant was released"),
         );
     });
 }
 
-#[cfg(feature = "model-trace")]
+#[cfg(all(target_os = "linux", feature = "model-trace"))]
 #[test]
 fn a_native_stray_is_observed_before_a_refusal_and_released_afterward() {
     use crate::model_trace::LockAction;
@@ -260,11 +210,11 @@ fn a_native_stray_is_observed_before_a_refusal_and_released_afterward() {
     on_os("bounded-unix-traced-stray", &|fs, root| {
         let path = root.join("stray.lock");
         let trace = crate::OsFs::new().trace_locks(&path).unwrap();
-        let holder = fs.try_lock(&path, EXCLUSIVE, LockSpan::File).unwrap();
+        let holder = fs.try_lock(&path, EXCLUSIVE).unwrap();
         let (stray_tx, stray_rx) = mpsc::channel();
         let (resume_tx, resume_rx) = mpsc::channel();
         let resume = std::sync::Mutex::new(resume_rx);
-        crate::os::after_next_stray(&path, EXCLUSIVE, LockSpan::File, move || {
+        crate::os::after_next_stray(&path, EXCLUSIVE, move || {
             stray_tx.send(()).unwrap();
             resume.lock().unwrap().recv().unwrap();
         });
@@ -274,7 +224,6 @@ fn a_native_stray_is_observed_before_a_refusal_and_released_afterward() {
                 fs,
                 &path,
                 EXCLUSIVE,
-                LockSpan::File,
                 Instant::now() + Duration::from_millis(100),
             );
             assert_kind(
@@ -283,13 +232,10 @@ fn a_native_stray_is_observed_before_a_refusal_and_released_afterward() {
             );
             drop(holder);
             test_timers::mpsc::recv_timeout(&stray_rx, GRANTED).unwrap();
-            assert_kind(
-                fs.try_lock(&path, SHARED, LockSpan::File),
-                VfsErrorKind::Locked,
-            );
+            assert_kind(fs.try_lock(&path, SHARED), VfsErrorKind::Locked);
             resume_tx.send(()).unwrap();
         });
-        unix_bounded_wait_ended(&path, EXCLUSIVE, LockSpan::File);
+        unix_bounded_wait_ended(&path, EXCLUSIVE);
         assert_eq!(
             trace.events().iter().map(|e| e.action).collect::<Vec<_>>(),
             vec![
@@ -309,38 +255,26 @@ fn a_native_stray_is_observed_before_a_refusal_and_released_afterward() {
 }
 
 #[test]
-fn different_ranges_have_different_workers() {
-    on_os("bounded-unix-ranges", &|fs, root| {
-        let path = root.join("ranges.lock");
-        let holder = fs
-            .try_lock(&path, EXCLUSIVE, LockSpan::File)
-            .expect("holder");
+fn different_modes_have_different_workers() {
+    on_os("bounded-unix-modes", &|fs, root| {
+        let path = root.join("modes.lock");
+        let writer_path = root.join("writer-mode.lock");
+        let holder = fs.try_lock(&path, EXCLUSIVE).expect("holder");
+        let writer_holder = fs.try_lock(&writer_path, EXCLUSIVE).expect("writer holder");
         std::thread::scope(|scope| {
-            let reader = bounded_waiter(
-                scope,
-                fs,
-                &path,
-                SHARED,
-                range(0, 1),
-                Instant::now() + GRANTED,
-            );
-            let writer = bounded_waiter(
-                scope,
-                fs,
-                &path,
-                EXCLUSIVE,
-                range(1, 1),
-                Instant::now() + GRANTED,
-            );
-            let reader_state = wait_for_unix_observation(&path, SHARED, range(0, 1), |state| {
+            let reader = bounded_waiter(scope, fs, &path, SHARED, Instant::now() + GRANTED);
+            let writer =
+                bounded_waiter(scope, fs, &writer_path, EXCLUSIVE, Instant::now() + GRANTED);
+            let reader_state = wait_for_unix_observation(&path, SHARED, |state| {
                 state.worker_running && state.waiters == 1
             });
-            let writer_state = wait_for_unix_observation(&path, EXCLUSIVE, range(1, 1), |state| {
+            let writer_state = wait_for_unix_observation(&writer_path, EXCLUSIVE, |state| {
                 state.worker_running && state.waiters == 1
             });
             assert_eq!(reader_state.generation, 1);
             assert_eq!(writer_state.generation, 1);
             drop(holder);
+            drop(writer_holder);
             drop(
                 test_timers::mpsc::recv_timeout(&reader, GRANTED)
                     .expect("reader ends")
@@ -366,7 +300,7 @@ fn bounded_lock_holder_helper() {
         return;
     };
     let _held = OsFs::new()
-        .try_lock(Path::new(&path), EXCLUSIVE, LockSpan::File)
+        .try_lock(Path::new(&path), EXCLUSIVE)
         .expect("helper holds the lock");
     println!("ready");
     std::io::stdout().flush().expect("flush readiness");
@@ -411,14 +345,7 @@ fn a_killed_holder_lets_a_bounded_waiter_in() {
 
     let fs = OsFs::new();
     std::thread::scope(|scope| {
-        let waiter = bounded_waiter(
-            scope,
-            &fs,
-            &path,
-            EXCLUSIVE,
-            LockSpan::File,
-            Instant::now() + GRANTED,
-        );
+        let waiter = bounded_waiter(scope, &fs, &path, EXCLUSIVE, Instant::now() + GRANTED);
         assert_still_waiting_result(&waiter);
         child.kill().expect("kill holder");
         child.wait().expect("reap holder");

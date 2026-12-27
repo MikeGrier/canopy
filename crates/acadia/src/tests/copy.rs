@@ -7,7 +7,7 @@
 use std::sync::atomic::AtomicUsize;
 
 use super::*;
-use crate::{COPY_CHUNK_BYTES, DirEntry, LockMode, LockSpan, Metadata};
+use crate::{COPY_CHUNK_BYTES, DirEntry, LockMode, Metadata};
 
 /// `len` bytes that differ from one position to the next, so a copy that drops, repeats or
 /// reorders a chunk cannot match.
@@ -276,15 +276,11 @@ fn mem_copy_checks_source_and_destination_locks_without_mutation() {
     let target = Path::new("/target");
     fs.write(source, b"source").unwrap();
     fs.write(target, b"old").unwrap();
-    let source_lock = fs
-        .try_lock(source, LockMode::Exclusive, LockSpan::File)
-        .unwrap();
+    let source_lock = fs.try_lock(source, LockMode::Exclusive).unwrap();
     assert_kind(fs.copy_file(source, target), VfsErrorKind::Locked);
     assert_eq!(fs.read(target).unwrap(), b"old");
     drop(source_lock);
-    let target_lock = fs
-        .try_lock(target, LockMode::Shared, LockSpan::File)
-        .unwrap();
+    let target_lock = fs.try_lock(target, LockMode::Shared).unwrap();
     assert_kind(fs.copy_file(source, target), VfsErrorKind::Locked);
     assert_eq!(fs.read(target).unwrap(), b"old");
     drop(target_lock);

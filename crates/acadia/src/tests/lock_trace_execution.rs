@@ -8,7 +8,6 @@ use std::sync::{Condvar, LazyLock, Mutex, OnceLock};
 
 use super::lock_trace_validation::{Tlc, Verdict, artifact_dir, directory};
 use crate::model_trace::{LockAction, LockEvent, LockTrace};
-use crate::{LockMode, LockSpan};
 
 static TLC: OnceLock<Option<Tlc>> = OnceLock::new();
 static NEXT_RECORD: AtomicU64 = AtomicU64::new(0);
@@ -122,10 +121,7 @@ pub(super) fn validate_events(trace: &LockTrace) -> Option<Vec<Verdict>> {
         };
         std::fs::remove_dir_all(&dir).expect("remove model trace input");
         if validation.verdict == Verdict::Rejected {
-            eprintln!(
-                "file {:?}, span {:?}: {}",
-                events[0].file, events[0].span, validation.output
-            );
+            eprintln!("file {:?}: {}", events[0].file, validation.output);
         } else {
             claim.accept();
         }
@@ -201,102 +197,7 @@ pub(super) fn partitions(events: Vec<LockEvent>) -> Vec<Vec<LockEvent>> {
     let mut result = Vec::new();
     for mut events in files.into_values() {
         events.sort_by_key(|event| event.seq);
-        let justified = justified_refusals(&events);
-        let mut spans = events
-            .iter()
-            .map(|event| event.span.bounds().expect("recorded lock span is valid"))
-            .collect::<Vec<_>>();
-        spans.sort_unstable();
-        spans.dedup();
-        let mut boundaries = spans
-            .iter()
-            .flat_map(|(start, end)| [*start, *end])
-            .collect::<Vec<_>>();
-        boundaries.sort_unstable();
-        boundaries.dedup();
-        let mut groups = Vec::<Vec<usize>>::new();
-        // Each elementary interval is one BoundedLock resource. A broad acquisition can occur
-        // in several; disjoint holders must never be placed in the same model run.
-        for boundary in boundaries.windows(2) {
-            let (start, end) = (boundary[0], boundary[1]);
-            let group = spans
-                .iter()
-                .enumerate()
-                .filter_map(|(i, (from, to))| (*from <= start && end <= *to).then_some(i))
-                .collect::<Vec<_>>();
-            if !group.is_empty() && !groups.contains(&group) {
-                groups.push(group);
-            }
-        }
-        // A subset adds no evidence and can omit the holder that justified a broad refusal.
-        let maximal = groups
-            .iter()
-            .enumerate()
-            .filter(|(i, group)| {
-                !groups.iter().enumerate().any(|(j, other)| {
-                    i != &j
-                        && group.len() < other.len()
-                        && group.iter().all(|span| other.contains(span))
-                })
-            })
-            .map(|(_, group)| group.clone())
-            .collect::<Vec<_>>();
-        for group in maximal {
-            let mut group = events
-                .iter()
-                .filter(|event| {
-                    let span = event.span.bounds().expect("recorded lock span is valid");
-                    group.iter().any(|&i| spans[i] == span)
-                })
-                .cloned()
-                .collect::<Vec<_>>();
-            group.sort_by_key(|event| event.seq);
-            let local = justified_refusals(&group);
-            group.retain(|event| {
-                !matches!(event.action, LockAction::Refuse { .. })
-                    || !justified.contains(&event.seq)
-                    || local.contains(&event.seq)
-            });
-            result.push(group);
-        }
+        result.push(events);
     }
     result
-}
-
-fn justified_refusals(events: &[LockEvent]) -> HashSet<u64> {
-    let mut modes = HashMap::new();
-    let mut held = HashMap::<u64, (LockMode, LockSpan)>::new();
-    let mut justified = HashSet::new();
-    for event in events {
-        match event.action {
-            LockAction::Request { mode } => {
-                modes.insert(event.proc, mode);
-            }
-            LockAction::Grant => {
-                if let Some(mode) = modes.get(&event.proc) {
-                    held.insert(event.proc, (*mode, event.span));
-                }
-            }
-            LockAction::Refuse { mode } => {
-                let (start, end) = event.span.bounds().expect("recorded lock span is valid");
-                if held.iter().any(|(&proc, (held_mode, span))| {
-                    let (from, to) = span.bounds().expect("recorded lock span is valid");
-                    proc != event.proc
-                        && (mode == LockMode::Exclusive || *held_mode == LockMode::Exclusive)
-                        && start < to
-                        && from < end
-                }) {
-                    justified.insert(event.seq);
-                }
-            }
-            LockAction::Release | LockAction::Die => {
-                held.remove(&event.proc);
-            }
-            LockAction::Expire
-            | LockAction::Cancel { .. }
-            | LockAction::TakeStray { .. }
-            | LockAction::ReleaseStray => {}
-        }
-    }
-    justified
 }

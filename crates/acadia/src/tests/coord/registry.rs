@@ -4,14 +4,14 @@
 //! handles, modelled in `Coordination.tla`").
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
 use super::{Backend, on_every_implementation, participant, participant_on};
 use crate::coord::file::FileCoordination;
-use crate::coord::file::layout::{Layout, REGISTRY_ENTRIES};
+use crate::coord::file::layout::REGISTRY_ENTRIES;
 use crate::coord::file::registry::decode;
 use crate::coord::{
     Access, Admission, Attachment, CoordError, Coordination, CoordinationFactory, HeldTiers,
@@ -96,8 +96,8 @@ fn a_failed_first_registration_marks_missing_membership_without_releasing_attach
                 let layout = reader.layout();
                 let failures = [
                     (FaultOp::CreateDirAll, layout.registry_dir(), When::Once),
-                    (FaultOp::TryLock, layout.registry_lock(), When::OnCall(1)),
-                    (FaultOp::TryLock, layout.registry_lock(), When::OnCall(2)),
+                    (FaultOp::TryLock, layout.claim_lock(0), When::OnCall(1)),
+                    (FaultOp::TryLock, layout.liveness_lock(0), When::OnCall(1)),
                     (FaultOp::Write, layout.registry_entry(0), When::Once),
                 ];
                 let (op, path, when) = &failures[stage];
@@ -144,9 +144,9 @@ fn a_panicking_registration_releases_its_claim() {
             mem.another_process(),
             FaultPolicy::new().inject(
                 FaultOp::TryLock,
-                layout.registry_lock(),
+                layout.liveness_lock(0),
                 Fault::observe_with(|_, _| panic!("registration stopped")),
-                When::OnCall(2),
+                When::OnCall(1),
             ),
         )),
         &root,
@@ -185,9 +185,9 @@ fn a_panicking_file_claim_survives_panicking_participant_lock_destruction() {
             mem.another_process(),
             FaultPolicy::new().inject(
                 FaultOp::TryLock,
-                layout.registry_lock(),
+                layout.liveness_lock(0),
                 Fault::observe_with(|_, _| panic!("registry claim stopped")),
-                When::OnCall(2),
+                When::OnCall(1),
             ),
         )),
         &root,
@@ -235,7 +235,7 @@ fn a_panicking_claim_destructor_does_not_return_a_registration() {
     let root = PathBuf::from(Backend::MEM_ROOT);
     let implementation = crate::coord::file::FileFactory::new();
     let participant = participant_on(&implementation, Arc::new(mem.another_process()), &root);
-    mem.panic_when_next_lock_drops(&participant.layout().registry_lock());
+    mem.panic_when_next_lock_drops(&participant.layout().claim_lock(0));
     let mut attachment = attach(&participant, Access::Read);
 
     assert!(matches!(
@@ -260,7 +260,7 @@ fn a_panicking_unregister_claim_acquisition_releases_the_attachment() {
             mem.another_process(),
             FaultPolicy::new().inject_gated(
                 FaultOp::TryLock,
-                crate::PathMatcher::exact(layout.registry_lock()),
+                crate::PathMatcher::exact(layout.claim_lock(0)),
                 Fault::observe_with(|_, _| panic!("unregister claim stopped")),
                 When::Always,
                 gate.clone(),
@@ -353,22 +353,14 @@ fn recorded(participant: &FileCoordination, index: usize) -> Option<RegistryToke
     decode(&bytes).map(|entry| entry.token)
 }
 
-/// Takes entry `index`'s registry lock at `span`, as another participant mid-way through its work.
-fn hold_registry_lock(
-    participant: &FileCoordination,
-    span: crate::LockSpan,
-) -> crate::coord::file::HoldId {
+/// Takes `path`, as another participant mid-way through registry work.
+fn hold_registry_lock(participant: &FileCoordination, path: &Path) -> crate::coord::file::HoldId {
     participant
         .vfs()
         .create_dir_all(&participant.layout().registry_dir())
         .expect("make the registry directory");
     participant
-        .take_lock(
-            &participant.layout().registry_lock(),
-            LockMode::Exclusive,
-            span,
-            Waiting::Never,
-        )
+        .take_lock(path, LockMode::Exclusive, Waiting::Never)
         .expect("the lock is free")
 }
 
@@ -443,7 +435,7 @@ fn an_update_while_the_entry_is_inspected_is_refused_and_keeps_the_payload() {
         let mut attachment = attach(&participant(implementation, backend), Access::Read);
         registered(&mut *attachment, b"before");
         let lister = participant(implementation, backend);
-        let claim = hold_registry_lock(&lister, Layout::claim(0));
+        let claim = hold_registry_lock(&lister, &lister.layout().claim_lock(0));
         assert!(matches!(
             attachment.register(b"after"),
             Err(CoordError::WouldWait)
@@ -506,8 +498,8 @@ fn a_reuser_paused_before_writing_its_token_makes_the_entry_unknown_and_not_live
         dying.abandon();
         drop(attachment);
         let reuser = participant(implementation, backend);
-        let _claim = hold_registry_lock(&reuser, Layout::claim(0));
-        let _liveness = hold_registry_lock(&reuser, Layout::liveness(0));
+        let _claim = hold_registry_lock(&reuser, &reuser.layout().claim_lock(0));
+        let _liveness = hold_registry_lock(&reuser, &reuser.layout().liveness_lock(0));
         let listing = list(&observer);
         assert!(
             !live_tokens(&listing).contains(&dead),
@@ -589,9 +581,8 @@ fn an_entry_is_cleared_while_its_tiers_are_still_held() {
                     &entry,
                     Fault::observe_with(move |_, _| {
                         let tier = checker.take_lock(
-                            &checker.layout().tiers_lock(),
+                            &checker.layout().writer_tier_lock(),
                             LockMode::Exclusive,
-                            Layout::writer_tier(),
                             Waiting::Never,
                         );
                         let refused = matches!(tier, Err(CoordError::WouldWait));
@@ -628,7 +619,7 @@ fn an_entry_is_cleared_while_its_tiers_are_still_held() {
 fn a_registrant_moves_on_from_an_entry_claimed_for_a_moment() {
     on_every_implementation("coord-reg-claimed", &|implementation, backend| {
         let observer = participant(implementation, backend);
-        let claim = hold_registry_lock(&observer, Layout::claim(0));
+        let claim = hold_registry_lock(&observer, &observer.layout().claim_lock(0));
         let mut attachment = attach(&participant(implementation, backend), Access::Read);
         let token = registered(&mut *attachment, b"moved");
         drop(observer.release_lock(claim));
@@ -672,7 +663,7 @@ fn an_owner_that_cannot_claim_its_entry_leaves_it_dead() {
         let observer = participant(implementation, backend);
         let mut attachment = attach(&participant(implementation, backend), Access::Read);
         let token = registered(&mut *attachment, b"left");
-        let claim = hold_registry_lock(&observer, Layout::claim(0));
+        let claim = hold_registry_lock(&observer, &observer.layout().claim_lock(0));
         drop(attachment);
         drop(observer.release_lock(claim));
         assert_eq!(

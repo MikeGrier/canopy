@@ -10,7 +10,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use crate::{LockMode, LockSpan};
+use crate::LockMode;
 
 pub(crate) mod durability;
 pub(crate) mod record_log;
@@ -331,8 +331,6 @@ pub struct LockEvent {
     /// The MemFs inode. It follows a rename and distinguishes independent locks.
     #[serde(with = "model_number")]
     pub file: u64,
-    /// The bytes this acquisition covers.
-    pub span: LockSpan,
     /// The stray state observed after a worker transition.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stray: Option<String>,
@@ -426,14 +424,7 @@ impl LockTrace {
         file.flush()
     }
 
-    pub(crate) fn record(
-        &self,
-        proc: u64,
-        bounded: bool,
-        file: u64,
-        span: LockSpan,
-        action: LockAction,
-    ) {
+    pub(crate) fn record(&self, proc: u64, bounded: bool, file: u64, action: LockAction) {
         let mut records = self.records();
         let seq = u64::try_from(records.events.len())
             .ok()
@@ -454,7 +445,6 @@ impl LockTrace {
             proc,
             bounded,
             file,
-            span,
             stray,
             action,
         });

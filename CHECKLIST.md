@@ -45,6 +45,7 @@ has them, since `main`'s are the later record. The final item hands off to
   `panic = "abort"` that [DESIGN-NOTES.md](crates/acadia/DESIGN-NOTES.md) "Three failures, two
   events" already requires. `main`'s `canopy` and `canopy-lock-holder` must still build and pass
   against it.
+- [x] **WFL-INT-1** -- Integrate `main`'s whole-file lock contract into the imported implementation.
 
 ## M3+ -- Import canopy from `mikegrier/coord`
 

@@ -8,8 +8,7 @@ use std::path::Path;
 use acadia::OsFs;
 use acadia::model_trace::{LockAction, LockEvent};
 use acadia::{
-    Fault, FaultOp, FaultPolicy, FaultyFs, LockMode, LockSpan, MemFs, RecordLog, Vfs, VfsErrorKind,
-    When,
+    Fault, FaultOp, FaultPolicy, FaultyFs, LockMode, MemFs, RecordLog, Vfs, VfsErrorKind, When,
 };
 
 // The unit tests exercise the pure helpers; this target runs the JVM.
@@ -33,13 +32,9 @@ fn wsl_trace_handoff() {
         let fs = MemFs::new();
         let trace = fs.trace_locks();
         let path = Path::new("wsl-handoff");
-        let held = fs
-            .try_lock(path, LockMode::Exclusive, LockSpan::File)
-            .unwrap();
+        let held = fs.try_lock(path, LockMode::Exclusive).unwrap();
         assert_eq!(
-            fs.try_lock(path, LockMode::Shared, LockSpan::File)
-                .unwrap_err()
-                .kind(),
+            fs.try_lock(path, LockMode::Shared).unwrap_err().kind(),
             VfsErrorKind::Locked
         );
         drop(held);
@@ -435,11 +430,9 @@ fn real_memfs_events_are_accepted() {
     let Some(tlc) = Tlc::for_test() else { return };
     let fs = MemFs::new();
     let trace = fs.trace_locks();
-    let held = fs
-        .try_lock(Path::new("file"), LockMode::Exclusive, LockSpan::File)
-        .unwrap();
+    let held = fs.try_lock(Path::new("file"), LockMode::Exclusive).unwrap();
     let error = fs
-        .try_lock(Path::new("file"), LockMode::Shared, LockSpan::File)
+        .try_lock(Path::new("file"), LockMode::Shared)
         .unwrap_err();
     assert_eq!(error.kind(), VfsErrorKind::Locked);
     drop(held);
@@ -462,10 +455,7 @@ fn a_rejection_after_the_dfs_prefix_is_still_checked_by_the_full_trace() {
     let fs = MemFs::new();
     let trace = fs.trace_locks();
     for _ in 0..20 {
-        drop(
-            fs.try_lock(Path::new("long"), LockMode::Exclusive, LockSpan::File)
-                .unwrap(),
-        );
+        drop(fs.try_lock(Path::new("long"), LockMode::Exclusive).unwrap());
     }
     let mut events = trace.events();
     events[39].action = LockAction::Refuse {
@@ -528,14 +518,11 @@ fn windows_native_lock_trace_validates_grant_expiry_and_cancel() {
     let fs = OsFs::new();
     let path = dir.join("native.lock");
     let trace = fs.trace_locks(&path).unwrap();
-    let holder = fs
-        .try_lock(&path, LockMode::Exclusive, LockSpan::File)
-        .unwrap();
+    let holder = fs.try_lock(&path, LockMode::Exclusive).unwrap();
     assert_eq!(
         fs.lock_until(
             &path,
             LockMode::Exclusive,
-            LockSpan::File,
             Instant::now() + Duration::from_millis(50)
         )
         .unwrap_err()
@@ -547,7 +534,6 @@ fn windows_native_lock_trace_validates_grant_expiry_and_cancel() {
         fs.lock_until(
             &path,
             LockMode::Exclusive,
-            LockSpan::File,
             Instant::now() - Duration::from_secs(1),
         )
         .unwrap(),
@@ -603,13 +589,9 @@ fn linux_os_lock_trace() {
 
     let path = dir.join("immediate");
     let trace = fs.trace_locks(&path).unwrap();
-    let held = fs
-        .try_lock(&path, LockMode::Exclusive, LockSpan::File)
-        .unwrap();
+    let held = fs.try_lock(&path, LockMode::Exclusive).unwrap();
     assert_eq!(
-        fs.try_lock(&path, LockMode::Shared, LockSpan::File)
-            .unwrap_err()
-            .kind(),
+        fs.try_lock(&path, LockMode::Shared).unwrap_err().kind(),
         VfsErrorKind::Locked
     );
     drop(held);
@@ -617,9 +599,7 @@ fn linux_os_lock_trace() {
 
     let path = dir.join("bounded");
     let trace = fs.trace_locks(&path).unwrap();
-    let held = fs
-        .try_lock(&path, LockMode::Exclusive, LockSpan::File)
-        .unwrap();
+    let held = fs.try_lock(&path, LockMode::Exclusive).unwrap();
     std::thread::scope(|scope| {
         let (done, received) = std::sync::mpsc::channel();
         let fs = &fs;
@@ -629,7 +609,6 @@ fn linux_os_lock_trace() {
                 fs.lock_until(
                     path,
                     LockMode::Exclusive,
-                    LockSpan::File,
                     Instant::now() + Duration::from_secs(5),
                 )
                 .unwrap(),
@@ -652,14 +631,11 @@ fn linux_os_lock_trace() {
 
     let path = dir.join("stray");
     let trace = fs.trace_locks(&path).unwrap();
-    let held = fs
-        .try_lock(&path, LockMode::Exclusive, LockSpan::File)
-        .unwrap();
+    let held = fs.try_lock(&path, LockMode::Exclusive).unwrap();
     assert_eq!(
         fs.lock_until(
             &path,
             LockMode::Exclusive,
-            LockSpan::File,
             Instant::now() + Duration::from_millis(100)
         )
         .unwrap_err()
@@ -717,12 +693,8 @@ fn linux_waiter_queue_trace() {
         }
     };
     let path = dir.join("claim");
-    let trace = fs
-        .trace_waiter_queue(&path, LockMode::Exclusive, LockSpan::File)
-        .unwrap();
-    let holder = fs
-        .try_lock(&path, LockMode::Exclusive, LockSpan::File)
-        .unwrap();
+    let trace = fs.trace_waiter_queue(&path, LockMode::Exclusive).unwrap();
+    let holder = fs.try_lock(&path, LockMode::Exclusive).unwrap();
     std::thread::scope(|scope| {
         let (done, received) = std::sync::mpsc::channel();
         let fs = &fs;
@@ -732,7 +704,6 @@ fn linux_waiter_queue_trace() {
                 fs.lock_until(
                     path,
                     LockMode::Exclusive,
-                    LockSpan::File,
                     Instant::now() + Duration::from_secs(5),
                 )
                 .unwrap(),
@@ -761,17 +732,12 @@ fn linux_waiter_queue_trace() {
     validate("claim", &trace);
 
     let path = dir.join("stray");
-    let trace = fs
-        .trace_waiter_queue(&path, LockMode::Exclusive, LockSpan::File)
-        .unwrap();
-    let holder = fs
-        .try_lock(&path, LockMode::Exclusive, LockSpan::File)
-        .unwrap();
+    let trace = fs.trace_waiter_queue(&path, LockMode::Exclusive).unwrap();
+    let holder = fs.try_lock(&path, LockMode::Exclusive).unwrap();
     assert_eq!(
         fs.lock_until(
             &path,
             LockMode::Exclusive,
-            LockSpan::File,
             Instant::now() + Duration::from_millis(100)
         )
         .unwrap_err()
@@ -805,12 +771,8 @@ fn linux_waiter_queue_trace() {
     validate("stray", &trace);
 
     let path = dir.join("two");
-    let trace = fs
-        .trace_waiter_queue(&path, LockMode::Exclusive, LockSpan::File)
-        .unwrap();
-    let holder = fs
-        .try_lock(&path, LockMode::Exclusive, LockSpan::File)
-        .unwrap();
+    let trace = fs.trace_waiter_queue(&path, LockMode::Exclusive).unwrap();
+    let holder = fs.try_lock(&path, LockMode::Exclusive).unwrap();
     std::thread::scope(|scope| {
         let (done, received) = std::sync::mpsc::channel();
         for delay in [5, 6] {
@@ -822,7 +784,6 @@ fn linux_waiter_queue_trace() {
                     fs.lock_until(
                         path,
                         LockMode::Exclusive,
-                        LockSpan::File,
                         Instant::now() + Duration::from_secs(delay),
                     )
                     .unwrap(),

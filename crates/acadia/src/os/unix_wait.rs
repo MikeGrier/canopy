@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Instant;
 
-use crate::{LockMode, LockSpan, VfsError, VfsErrorKind, VfsLock, VfsResult};
+use crate::{LockMode, VfsError, VfsErrorKind, VfsLock, VfsResult};
 
 use self::protocol::State;
 
@@ -19,7 +19,6 @@ use self::protocol::State;
 struct LockKey {
     path: PathBuf,
     mode: LockMode,
-    span: LockSpan,
 }
 
 type Registry = Mutex<HashMap<LockKey, Weak<WaitQueue>>>;
@@ -128,12 +127,10 @@ fn queue_for(key: LockKey) -> Arc<WaitQueue> {
 pub(super) fn trace_queue(
     path: &Path,
     mode: LockMode,
-    span: LockSpan,
 ) -> std::io::Result<crate::model_trace::WaiterQueueTrace> {
     let key = LockKey {
         path: super::trace::key(path)?,
         mode,
-        span,
     };
     let mut traces = lock(QUEUE_TRACES.get_or_init(|| Mutex::new(HashMap::new())));
     traces.retain(|_, trace| trace.strong_count() > 0);
@@ -269,7 +266,6 @@ impl WaitQueue {
             entry.record(
                 proc,
                 true,
-                self.key.span,
                 crate::model_trace::LockAction::Request {
                     mode: self.key.mode,
                 },
@@ -287,15 +283,10 @@ impl WaitQueue {
         let mut trace = lock(&self.trace);
         let proc = trace.ids.remove(&id);
         if let (Some(entry), Some(proc)) = (trace.entry.clone(), proc) {
-            entry.record(
-                proc,
-                true,
-                self.key.span,
-                crate::model_trace::LockAction::Grant,
-            );
+            entry.record(proc, true, crate::model_trace::LockAction::Grant);
             trace.stray = false;
             trace.expired = None;
-            return Box::new(entry.bounded_guard(proc, self.key.span, grant));
+            return Box::new(entry.bounded_guard(proc, grant));
         }
         grant
     }
@@ -305,18 +296,12 @@ impl WaitQueue {
         let mut trace = lock(&self.trace);
         let proc = trace.ids.remove(&id);
         if let (Some(entry), Some(proc)) = (trace.entry.clone(), proc) {
-            entry.record(
-                proc,
-                true,
-                self.key.span,
-                crate::model_trace::LockAction::Expire,
-            );
+            entry.record(proc, true, crate::model_trace::LockAction::Expire);
             trace.expired = Some(proc);
             if granted && !trace.stray {
                 entry.record(
                     proc,
                     true,
-                    self.key.span,
                     crate::model_trace::LockAction::TakeStray {
                         mode: self.key.mode,
                     },
@@ -340,7 +325,7 @@ impl WaitQueue {
             } else {
                 crate::model_trace::LockAction::ReleaseStray
             };
-            entry.record(proc, true, self.key.span, action);
+            entry.record(proc, true, action);
             trace.stray = grant;
             if !grant {
                 trace.expired = None;
@@ -356,7 +341,6 @@ impl WaitQueue {
                     .ok()
                     .unwrap_or_else(|| self.key.path.clone()),
                 mode: self.key.mode,
-                span: self.key.span,
             };
             if let Some(records) = lock(QUEUE_TRACES.get_or_init(|| Mutex::new(HashMap::new())))
                 .get(&key)
@@ -560,14 +544,8 @@ impl WaitQueue {
             }
             #[cfg(test)]
             run_before_kernel_wait_hook(&self.key);
-            let result = super::take_span_lock(
-                &self.key.path,
-                "lock_until",
-                self.key.mode,
-                self.key.span,
-                true,
-                true,
-            );
+            let result =
+                super::take_file_lock(&self.key.path, "lock_until", self.key.mode, true, true);
             match result {
                 Err(error) => {
                     let mut state = lock(&self.state);
@@ -640,24 +618,10 @@ impl WaitQueue {
     }
 }
 
-pub(super) fn lock_until(
-    path: &Path,
-    mode: LockMode,
-    span: LockSpan,
-    deadline: Instant,
-) -> VfsResult<Grant> {
-    let Some(_) = span.bounds() else {
-        return Err(VfsError::new(
-            VfsErrorKind::InvalidInput,
-            "lock_until",
-            "a range must be non-empty and end at or before LockSpan::MAX_END",
-        )
-        .with_path(path));
-    };
+pub(super) fn lock_until(path: &Path, mode: LockMode, deadline: Instant) -> VfsResult<Grant> {
     queue_for(LockKey {
         path: path.to_path_buf(),
         mode,
-        span,
     })
     .acquire(deadline)
 }
@@ -675,14 +639,12 @@ static AFTER_STRAY: OnceLock<Mutex<HashMap<LockKey, Hook>>> = OnceLock::new();
 pub(super) fn before_next_claim(
     path: &Path,
     mode: LockMode,
-    span: LockSpan,
     hook: impl Fn() + Send + Sync + 'static,
 ) {
     lock(BEFORE_CLAIM.get_or_init(|| Mutex::new(HashMap::new()))).insert(
         LockKey {
             path: path.to_path_buf(),
             mode,
-            span,
         },
         Arc::new(hook),
     );
@@ -692,14 +654,12 @@ pub(super) fn before_next_claim(
 pub(super) fn before_next_kernel_wait(
     path: &Path,
     mode: LockMode,
-    span: LockSpan,
     hook: impl Fn() + Send + Sync + 'static,
 ) {
     lock(BEFORE_KERNEL_WAIT.get_or_init(|| Mutex::new(HashMap::new()))).insert(
         LockKey {
             path: path.to_path_buf(),
             mode,
-            span,
         },
         Arc::new(hook),
     );
@@ -709,14 +669,12 @@ pub(super) fn before_next_kernel_wait(
 pub(super) fn after_next_stray(
     path: &Path,
     mode: LockMode,
-    span: LockSpan,
     hook: impl Fn() + Send + Sync + 'static,
 ) {
     lock(AFTER_STRAY.get_or_init(|| Mutex::new(HashMap::new()))).insert(
         LockKey {
             path: path.to_path_buf(),
             mode,
-            span,
         },
         Arc::new(hook),
     );
@@ -755,11 +713,10 @@ pub(crate) struct Observation {
 }
 
 #[cfg(test)]
-pub(super) fn observe(path: &Path, mode: LockMode, span: LockSpan) -> Option<Observation> {
+pub(super) fn observe(path: &Path, mode: LockMode) -> Option<Observation> {
     let key = LockKey {
         path: path.to_path_buf(),
         mode,
-        span,
     };
     let queue = lock(queues()).get(&key)?.upgrade()?;
     let state = lock(&queue.state);

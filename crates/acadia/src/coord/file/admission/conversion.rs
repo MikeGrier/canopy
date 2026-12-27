@@ -30,7 +30,7 @@ impl FileConversion {
             return Ok(true);
         }
         let path = held.participant.layout().gate_lock();
-        match held.take(&path, LockMode::Exclusive, LockSpan::File, Waiting::Never) {
+        match held.take(&path, LockMode::Exclusive, Waiting::Never) {
             Ok(gate) => {
                 self.gate = Some(gate);
                 Ok(true)
@@ -56,25 +56,16 @@ impl FileConversion {
             what: "finished conversion",
         })?;
         held.participant.alive()?;
-        let path = held.participant.layout().tiers_lock();
         if safety == ReaderSafety::Unsafe && !self.reader {
-            match held.take(
-                &path,
-                LockMode::Exclusive,
-                Layout::reader_tier(),
-                Waiting::Never,
-            ) {
+            let path = held.participant.layout().reader_tier_lock();
+            match held.take(&path, LockMode::Exclusive, Waiting::Never) {
                 Ok(_) => self.reader = true,
                 Err(CoordError::WouldWait) => return Ok(None),
                 Err(error) => return Err(error),
             }
         }
-        match held.take(
-            &path,
-            LockMode::Exclusive,
-            Layout::writer_tier(),
-            Waiting::Never,
-        ) {
+        let path = held.participant.layout().writer_tier_lock();
+        match held.take(&path, LockMode::Exclusive, Waiting::Never) {
             Ok(_) => Ok(Some(Box::new(FileUpgrade {
                 safety,
                 held: self.held.take().expect("the conversion holds its tiers"),

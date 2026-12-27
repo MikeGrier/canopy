@@ -19,7 +19,7 @@ use crate::coord::{
 };
 use crate::{LockMode, VfsErrorKind};
 
-use super::layout::{Layout, REGISTRY_ENTRIES};
+use super::layout::REGISTRY_ENTRIES;
 use super::{FileCoordination, HoldId};
 
 #[cfg(test)]
@@ -159,9 +159,8 @@ impl FileCoordination {
     /// Tries entry `index`'s claim lock: `None` if someone else holds it.
     fn try_claim(&self, index: usize) -> CoordResult<Option<Claim>> {
         match self.take_lock(
-            &self.layout().registry_lock(),
+            &self.layout().claim_lock(index),
             LockMode::Exclusive,
-            Layout::claim(index),
             Waiting::Never,
         ) {
             Ok(claim) => Ok(Some(Claim::new(self.same_participant(), claim))),
@@ -212,15 +211,13 @@ impl FileCoordination {
             return Ok(Registration::Registered(held.token));
         }
         self.vfs().create_dir_all(&layout.registry_dir())?;
-        let lock = layout.registry_lock();
         for index in 0..REGISTRY_ENTRIES {
             let Some(claim) = self.try_claim(index)? else {
                 continue;
             };
             let liveness = match self.take_lock(
-                &lock,
+                &layout.liveness_lock(index),
                 LockMode::Exclusive,
-                Layout::liveness(index),
                 Waiting::Never,
             ) {
                 Ok(liveness) => liveness,
@@ -329,9 +326,8 @@ impl FileCoordination {
     /// and reads its record only if the probe is refused.
     fn inspect(&self, index: usize) -> CoordResult<Inspected> {
         match self.take_lock(
-            &self.layout().registry_lock(),
+            &self.layout().liveness_lock(index),
             LockMode::Shared,
-            Layout::liveness(index),
             Waiting::Never,
         ) {
             Ok(probe) => {

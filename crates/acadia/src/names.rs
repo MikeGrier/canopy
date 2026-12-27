@@ -1,9 +1,7 @@
 // Copyright (c) Michael Grier.
 //! Exact UTF-8 logical component names above the native VFS namespace.
 
-use crate::{
-    DirEntry, FileType, LockMode, LockSpan, Vfs, VfsError, VfsErrorKind, VfsLock, VfsResult,
-};
+use crate::{DirEntry, FileType, LockMode, Vfs, VfsError, VfsErrorKind, VfsLock, VfsResult};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -350,7 +348,7 @@ impl<'fs> ComponentDirectory<'fs> {
             return Err(invalid("invalid resolver lock entry").with_path(&lock_path));
         }
         let lock = if acquire {
-            Some(fs.lock(&lock_path, LockMode::Exclusive, LockSpan::File)?)
+            Some(fs.lock(&lock_path, LockMode::Exclusive)?)
         } else {
             None
         };

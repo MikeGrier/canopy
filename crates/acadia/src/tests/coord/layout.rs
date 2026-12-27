@@ -7,7 +7,6 @@ use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-use crate::LockSpan;
 use crate::coord::RESERVED_PREFIX;
 use crate::coord::file::layout::{Layout, REGISTRY_ENTRIES};
 
@@ -72,28 +71,22 @@ fn every_lock_file_lies_beside_or_within_the_state() {
 }
 
 #[test]
-fn the_tiers_are_distinct_bytes() {
-    let (reader, writer) = (Layout::reader_tier(), Layout::writer_tier());
-    assert!(!overlap(reader, writer));
-}
-
-#[test]
-fn no_two_registry_locks_overlap() {
-    let spans: Vec<_> = (0..REGISTRY_ENTRIES)
-        .flat_map(|entry| [Layout::claim(entry), Layout::liveness(entry)])
-        .collect();
-    for (i, a) in spans.iter().enumerate() {
-        for b in &spans[i + 1..] {
-            assert!(!overlap(*a, *b), "{a:?} and {b:?}");
-        }
+fn the_tiers_are_distinct_files() {
+    for layout in layouts() {
+        assert_ne!(layout.reader_tier_lock(), layout.writer_tier_lock());
     }
 }
 
 #[test]
-fn every_registry_lock_is_a_valid_span() {
-    for entry in 0..REGISTRY_ENTRIES {
-        for span in [Layout::claim(entry), Layout::liveness(entry)] {
-            assert!(span.bounds().is_some(), "{span:?}");
+fn every_registry_lock_has_its_own_file() {
+    for layout in layouts() {
+        let locks: Vec<_> = (0..REGISTRY_ENTRIES)
+            .flat_map(|entry| [layout.claim_lock(entry), layout.liveness_lock(entry)])
+            .collect();
+        for (i, a) in locks.iter().enumerate() {
+            for b in &locks[i + 1..] {
+                assert_ne!(a, b);
+            }
         }
     }
 }
@@ -130,10 +123,4 @@ fn a_staged_count_is_a_name_of_its_own_beside_the_count() {
     assert_eq!(staged.parent(), layout.count().parent());
     assert!(!layout.data_files().contains(&staged));
     assert!(!layout.lock_files().contains(&staged));
-}
-
-fn overlap(a: LockSpan, b: LockSpan) -> bool {
-    let (a_start, a_end) = a.bounds().expect("valid");
-    let (b_start, b_end) = b.bounds().expect("valid");
-    a_start < b_end && b_start < a_end
 }

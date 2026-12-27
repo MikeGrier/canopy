@@ -8,8 +8,8 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
+use crate::LockMode;
 use crate::model_trace::{LockAction, LockTrace};
-use crate::{LockMode, LockSpan};
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 static TRACES: OnceLock<Mutex<HashMap<PathBuf, Weak<Entry>>>> = OnceLock::new();
@@ -24,7 +24,6 @@ pub(super) struct Entry {
 pub(super) struct Guard {
     entry: Arc<Entry>,
     proc: u64,
-    span: LockSpan,
     bounded: bool,
     #[cfg(target_os = "linux")]
     inner: Option<Box<dyn crate::VfsLock>>,
@@ -79,49 +78,47 @@ impl Entry {
             .expect("native model acquisition exhausted")
     }
 
-    pub(super) fn record(&self, proc: u64, bounded: bool, span: LockSpan, action: LockAction) {
+    pub(super) fn record(&self, proc: u64, bounded: bool, action: LockAction) {
         let _order = lock(&self.order);
-        self.sink.record(proc, bounded, 0, span, action);
+        self.sink.record(proc, bounded, 0, action);
     }
 
-    pub(super) fn request(&self, proc: u64, mode: LockMode, span: LockSpan) {
-        self.record(proc, false, span, LockAction::Request { mode });
+    pub(super) fn request(&self, proc: u64, mode: LockMode) {
+        self.record(proc, false, LockAction::Request { mode });
     }
 
     #[cfg(windows)]
-    pub(super) fn bounded_request(&self, proc: u64, mode: LockMode, span: LockSpan) {
-        self.record(proc, true, span, LockAction::Request { mode });
+    pub(super) fn bounded_request(&self, proc: u64, mode: LockMode) {
+        self.record(proc, true, LockAction::Request { mode });
     }
 
-    pub(super) fn grant(&self, proc: u64, span: LockSpan) {
-        self.record(proc, false, span, LockAction::Grant);
+    pub(super) fn grant(&self, proc: u64) {
+        self.record(proc, false, LockAction::Grant);
     }
 
     pub(super) fn immediate(
         &self,
         proc: u64,
         mode: LockMode,
-        span: LockSpan,
         action: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<()> {
         let _order = lock(&self.order);
         let result = action();
         if result.is_ok() {
             self.sink
-                .record(proc, false, 0, span, LockAction::Request { mode });
-            self.sink.record(proc, false, 0, span, LockAction::Grant);
+                .record(proc, false, 0, LockAction::Request { mode });
+            self.sink.record(proc, false, 0, LockAction::Grant);
         } else if result.as_ref().is_err_and(super::is_lock_contention) {
             self.sink
-                .record(proc, false, 0, span, LockAction::Refuse { mode });
+                .record(proc, false, 0, LockAction::Refuse { mode });
         }
         result
     }
 
-    pub(super) fn guard(self: Arc<Self>, proc: u64, span: LockSpan) -> Guard {
+    pub(super) fn guard(self: Arc<Self>, proc: u64) -> Guard {
         Guard {
             entry: self,
             proc,
-            span,
             bounded: false,
             #[cfg(target_os = "linux")]
             inner: None,
@@ -129,11 +126,10 @@ impl Entry {
     }
 
     #[cfg(windows)]
-    pub(super) fn bounded_guard(self: Arc<Self>, proc: u64, span: LockSpan) -> Guard {
+    pub(super) fn bounded_guard(self: Arc<Self>, proc: u64) -> Guard {
         Guard {
             entry: self,
             proc,
-            span,
             bounded: true,
         }
     }
@@ -142,13 +138,11 @@ impl Entry {
     pub(super) fn bounded_guard(
         self: Arc<Self>,
         proc: u64,
-        span: LockSpan,
         inner: Box<dyn crate::VfsLock>,
     ) -> Guard {
         Guard {
             entry: self,
             proc,
-            span,
             bounded: true,
             inner: Some(inner),
         }
@@ -161,7 +155,7 @@ impl Guard {
         release();
         self.entry
             .sink
-            .record(self.proc, self.bounded, 0, self.span, LockAction::Release);
+            .record(self.proc, self.bounded, 0, LockAction::Release);
     }
 }
 

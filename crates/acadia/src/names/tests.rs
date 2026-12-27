@@ -312,7 +312,8 @@ fn relative_native_parent_stays_fixed_after_working_directory_change() {
     const BASE: &str = "ACADIA_TEST_RELATIVE_NAME_BASE";
     let fs = crate::OsFs::new();
     if let Some(base) = std::env::var_os(BASE) {
-        let base = Path::new(&base);
+        let base = std::fs::canonicalize(base).unwrap();
+        let base = base.as_path();
         let first = base.join("first");
         let second = base.join("second");
         std::env::set_current_dir(&first).unwrap();
@@ -359,7 +360,7 @@ fn native_processes_share_the_guard_and_binding_table() {
         let parent = Path::new(&parent);
         match std::env::var(CHILD_MODE).unwrap().as_str() {
             "held" => assert_eq!(
-                fs.try_lock(&parent.join(LOCK), LockMode::Exclusive, LockSpan::File)
+                fs.try_lock(&parent.join(LOCK), LockMode::Exclusive)
                     .unwrap_err()
                     .kind(),
                 VfsErrorKind::Locked

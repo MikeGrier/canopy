@@ -10,8 +10,8 @@
 
 use std::sync::Arc;
 
+use crate::LockMode;
 use crate::coord::{CoordResult, Waiting};
-use crate::{LockMode, LockSpan};
 
 use super::{FileCoordination, HoldId};
 
@@ -51,7 +51,7 @@ impl FileCoordination {
         self.alive()?;
         let layout = self.layout();
         self.vfs().create_dir_all(&layout.state_dir())?;
-        let hold = self.take_lock(&layout.exclusion_lock(), mode, LockSpan::File, waiting)?;
+        let hold = self.take_lock(&layout.exclusion_lock(), mode, waiting)?;
         Ok(Exclusion {
             participant: self.same_participant(),
             hold,

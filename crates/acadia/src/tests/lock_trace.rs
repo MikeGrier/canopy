@@ -5,16 +5,10 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use crate::model_trace::{LockAction, LockEvent, LockTrace};
-use crate::{LockMode, LockSpan, MemFs, Vfs, VfsErrorKind};
+use crate::{LockMode, MemFs, Vfs, VfsErrorKind};
 
 const EXCLUSIVE: LockMode = LockMode::Exclusive;
 const SHARED: LockMode = LockMode::Shared;
-const FILE: LockSpan = LockSpan::File;
-
-fn range(offset: u64, len: u64) -> LockSpan {
-    LockSpan::Range { offset, len }
-}
-
 fn actions(trace: &LockTrace) -> Vec<(u64, LockAction)> {
     trace
         .events()
@@ -38,8 +32,8 @@ fn immediate_locks_have_distinct_acquisitions_even_on_one_process() {
     assert_eq!(trace.source(), fs.same_process().trace_locks().source());
     assert_eq!(trace.source(), fs.another_process().trace_locks().source());
     let path = Path::new("file");
-    let first = fs.try_lock(path, SHARED, FILE).unwrap();
-    let second = fs.try_lock(path, SHARED, FILE).unwrap();
+    let first = fs.try_lock(path, SHARED).unwrap();
+    let second = fs.try_lock(path, SHARED).unwrap();
     drop(first);
     drop(second);
     assert_eq!(
@@ -70,8 +64,8 @@ fn never_waiting_refusal_has_no_request_and_does_not_release_another_guard() {
     let fs = MemFs::new();
     let trace = fs.trace_locks();
     let path = Path::new("file");
-    let holder = fs.lock(path, EXCLUSIVE, FILE).unwrap();
-    let error = fs.try_lock(path, SHARED, FILE).unwrap_err();
+    let holder = fs.lock(path, EXCLUSIVE).unwrap();
+    let error = fs.try_lock(path, SHARED).unwrap_err();
     assert_eq!(error.kind(), VfsErrorKind::Locked);
     drop(holder);
     assert_eq!(
@@ -93,7 +87,6 @@ fn bounded_available_lock_is_granted_even_after_its_deadline() {
         .lock_until(
             Path::new("file"),
             SHARED,
-            FILE,
             Instant::now() - Duration::from_secs(1),
         )
         .unwrap();
@@ -118,11 +111,9 @@ fn bounded_expiry_is_recorded_once_for_past_and_future_deadlines() {
         let fs = MemFs::new();
         let trace = fs.trace_locks();
         let path = Path::new("file");
-        let held = fs.try_lock(path, EXCLUSIVE, FILE).unwrap();
+        let held = fs.try_lock(path, EXCLUSIVE).unwrap();
         assert_eq!(
-            fs.lock_until(path, SHARED, FILE, deadline)
-                .unwrap_err()
-                .kind(),
+            fs.lock_until(path, SHARED, deadline).unwrap_err().kind(),
             VfsErrorKind::TimedOut
         );
         assert_eq!(
@@ -146,13 +137,13 @@ fn wakeups_record_one_request_and_a_grant_only_when_let_in() {
     let fs = MemFs::new();
     let trace = fs.trace_locks();
     let path = Path::new("file");
-    let held = fs.try_lock(path, EXCLUSIVE, FILE).unwrap();
+    let held = fs.try_lock(path, EXCLUSIVE).unwrap();
     let waiter = fs.another_process();
     let (ready, waiting) = mpsc::channel();
     waiter.before_lock_wait(move || ready.send(()).unwrap());
     std::thread::scope(|scope| {
         let (done, granted) = mpsc::channel();
-        scope.spawn(move || done.send(waiter.lock(path, SHARED, FILE).unwrap()).unwrap());
+        scope.spawn(move || done.send(waiter.lock(path, SHARED).unwrap()).unwrap());
         receive(&waiting);
         assert_eq!(trace.events().len(), 3);
         drop(held);
@@ -177,7 +168,7 @@ fn process_end_records_held_and_waiting_acquisitions_before_their_guard_or_wakeu
     let fs = MemFs::new();
     let trace = fs.trace_locks();
     let path = Path::new("file");
-    let holder = fs.try_lock(path, EXCLUSIVE, FILE).unwrap();
+    let holder = fs.try_lock(path, EXCLUSIVE).unwrap();
     let waiter = fs.another_process();
     let (ready, waiting) = mpsc::channel();
     waiter.before_lock_wait(move || ready.send(()).unwrap());
@@ -185,7 +176,7 @@ fn process_end_records_held_and_waiting_acquisitions_before_their_guard_or_wakeu
         let (done, ended) = mpsc::channel();
         let waiter_ref = &waiter;
         scope.spawn(move || {
-            done.send(waiter_ref.lock(path, SHARED, FILE).unwrap_err())
+            done.send(waiter_ref.lock(path, SHARED).unwrap_err())
                 .unwrap()
         });
         receive(&waiting);
@@ -212,12 +203,12 @@ fn crash_records_all_live_acquisitions_and_keeps_the_sink_for_the_fresh_view() {
     let fs = MemFs::new();
     let trace = fs.trace_locks();
     let path = Path::new("file");
-    let a = fs.try_lock(path, SHARED, FILE).unwrap();
-    let b = fs.another_process().try_lock(path, SHARED, FILE).unwrap();
+    let a = fs.try_lock(path, SHARED).unwrap();
+    let b = fs.another_process().try_lock(path, SHARED).unwrap();
     let next = fs.simulate_restart();
     assert_eq!(trace.source(), next.trace_locks().source());
     drop((a, b));
-    let held = next.try_lock(path, EXCLUSIVE, FILE).unwrap();
+    let held = next.try_lock(path, EXCLUSIVE).unwrap();
     drop(held);
     assert_eq!(
         actions(&trace),
@@ -239,17 +230,14 @@ fn crash_records_all_live_acquisitions_and_keeps_the_sink_for_the_fresh_view() {
 fn attaching_to_active_locks_replays_their_prefix_once() {
     let fs = MemFs::new();
     let path = Path::new("file");
-    let held = fs.try_lock(path, EXCLUSIVE, FILE).unwrap();
+    let held = fs.try_lock(path, EXCLUSIVE).unwrap();
     let waiter = fs.another_process();
     let (ready, waiting) = mpsc::channel();
     waiter.before_lock_wait(move || ready.send(()).unwrap());
     std::thread::scope(|scope| {
         let (done, granted) = mpsc::channel();
         let waiter_ref = &waiter;
-        scope.spawn(move || {
-            done.send(waiter_ref.lock(path, SHARED, FILE).unwrap())
-                .unwrap()
-        });
+        scope.spawn(move || done.send(waiter_ref.lock(path, SHARED).unwrap()).unwrap());
         receive(&waiting);
         let trace = fs.trace_locks();
         assert_eq!(
@@ -269,19 +257,16 @@ fn attaching_to_active_locks_replays_their_prefix_once() {
 }
 
 #[test]
-fn file_identity_and_spans_are_preserved_across_rename() {
+fn file_identity_is_preserved_across_rename() {
     let fs = MemFs::new();
     let trace = fs.trace_locks();
     let old = Path::new("old");
     let new = Path::new("new");
-    let span = range(10, 20);
-    let held = fs.lock(old, EXCLUSIVE, span).unwrap();
+    let held = fs.lock(old, SHARED).unwrap();
     fs.rename(old, new).unwrap();
-    let beside = fs.lock(new, EXCLUSIVE, range(30, 1)).unwrap();
+    let beside = fs.lock(new, SHARED).unwrap();
     drop((held, beside));
     let events = trace.events();
-    assert_eq!(event(&trace, 0).span, span);
-    assert_eq!(event(&trace, 2).span, range(30, 1));
     assert!(events.iter().all(|e| e.file == events[0].file));
     assert_ne!(event(&trace, 0).proc, event(&trace, 2).proc);
 }
@@ -291,19 +276,11 @@ fn invalid_requests_are_not_model_actions() {
     let fs = MemFs::new();
     let trace = fs.trace_locks();
     assert_eq!(
-        fs.try_lock(Path::new(""), EXCLUSIVE, FILE)
-            .unwrap_err()
-            .kind(),
+        fs.try_lock(Path::new(""), EXCLUSIVE).unwrap_err().kind(),
         VfsErrorKind::InvalidInput
     );
     assert_eq!(
-        fs.lock(Path::new("file"), EXCLUSIVE, range(0, 0))
-            .unwrap_err()
-            .kind(),
-        VfsErrorKind::InvalidInput
-    );
-    assert_eq!(
-        fs.lock_existing(Path::new("missing"), SHARED, FILE)
+        fs.lock_existing(Path::new("missing"), SHARED)
             .unwrap_err()
             .kind(),
         VfsErrorKind::NotFound
@@ -315,7 +292,7 @@ fn invalid_requests_are_not_model_actions() {
 fn snapshots_are_independent_and_writing_ndjson_does_not_hold_the_sink() {
     let fs = MemFs::new();
     let trace = fs.trace_locks();
-    let held = fs.try_lock(Path::new("file"), SHARED, FILE).unwrap();
+    let held = fs.try_lock(Path::new("file"), SHARED).unwrap();
     let snapshot = trace.events();
     let mut bytes = Vec::new();
     trace.write(&mut bytes).unwrap();
@@ -347,12 +324,12 @@ fn snapshots_are_independent_and_writing_ndjson_does_not_hold_the_sink() {
 fn fork_has_an_independent_source_and_empty_trace() {
     let fs = MemFs::new();
     let trace = fs.trace_locks();
-    drop(fs.try_lock(Path::new("file"), SHARED, FILE).unwrap());
+    drop(fs.try_lock(Path::new("file"), SHARED).unwrap());
     let fork = fs.fork();
     let other = fork.trace_locks();
     assert_ne!(trace.source(), other.source());
     assert!(other.events().is_empty());
-    drop(fork.try_lock(Path::new("file"), SHARED, FILE).unwrap());
+    drop(fork.try_lock(Path::new("file"), SHARED).unwrap());
     assert_eq!(trace.events().len(), 3);
     assert_eq!(other.events().len(), 3);
     assert_eq!(event(&other, 0).proc, event(&trace, 0).proc);
@@ -365,7 +342,7 @@ fn exclusive_and_existing_locks_are_recorded_through_the_same_table() {
     let path = Path::new("file");
     let held = fs.lock_exclusive(path).unwrap();
     drop(held);
-    let held = fs.lock_existing(path, SHARED, FILE).unwrap();
+    let held = fs.lock_existing(path, SHARED).unwrap();
     drop(held);
     assert_eq!(
         actions(&trace),
@@ -391,11 +368,7 @@ fn writing_a_snapshot_releases_the_recorder_lock_and_reports_writer_errors() {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
             if !self.entered {
                 self.entered = true;
-                drop(
-                    self.fs
-                        .try_lock(Path::new("other"), EXCLUSIVE, FILE)
-                        .unwrap(),
-                );
+                drop(self.fs.try_lock(Path::new("other"), EXCLUSIVE).unwrap());
             }
             Ok(bytes.len())
         }
@@ -419,7 +392,7 @@ fn writing_a_snapshot_releases_the_recorder_lock_and_reports_writer_errors() {
 
     let fs = MemFs::new();
     let trace = fs.trace_locks();
-    drop(fs.try_lock(Path::new("first"), SHARED, FILE).unwrap());
+    drop(fs.try_lock(Path::new("first"), SHARED).unwrap());
     assert_eq!(
         trace.write(Refused).unwrap_err().kind(),
         std::io::ErrorKind::BrokenPipe

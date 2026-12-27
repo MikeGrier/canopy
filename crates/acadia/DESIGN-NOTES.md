@@ -327,6 +327,10 @@ private copy instead of being rebuilt per test.
 
 ## Locks on a file or a range of one, taken without waiting, 2026-11-12
 
+> **SUPERSEDED in part, 2026-12-26, by "Whole-file locking is the public contract" below.**
+> Public lock operations no longer accept or model byte ranges. Platform implementations may
+> use a byte range internally only to realize the whole-file contract.
+
 > **SUPERSEDED in part, 2026-11-18, by "Three failures, two events: a panic, a process ending, a
 > host restart" below.** A `MemFs` crash is a host restart: it ends every process view from before
 > it, releasing their locks, failing their waits and refusing their later operations. An abandoned
@@ -385,6 +389,34 @@ may open one store").
   id that is never reused. A crash (`simulate_crash`) loses storage and keeps locks; abandonment
   loses locks and keeps storage. Real deaths are checked by `canopy-lock-holder`'s
   `vfs-lock-holder` fixture, killed outright on both platforms.
+
+## Whole-file locking is the public contract, 2026-12-26
+
+`Vfs::try_lock` and `Vfs::lock` take a path and a `LockMode`. They lock the whole file,
+creating the file without truncating it, and never expose a byte span. This is the boundary
+the coordination model consumes: writer exclusion, the admission gate, attachment tiers and
+registry resources are distinct logical lock files, not ranges inside one shared lock file.
+The model therefore states grant and conflict behavior without naming any platform primitive.
+
+- **Platform mechanics stay below `Vfs`.** Windows realizes the whole-file operation with
+  `LockFileEx`; Linux uses an open-file-description lock whose range extends to the end of the
+  file; other Unix targets use `flock`. These mechanisms are implementation details chosen to
+  satisfy independent guards, process-death release, and shared/exclusive compatibility. A
+  consumer can replace neither the meaning of a whole-file lock nor the lock mode with
+  incidental behavior of the primitive.
+- **Sub-file locking is private when it is needed at all.** A backend may choose a byte range
+  to encode a whole-file hold. A backend-internal operation such as log addition may use
+  sub-file locking for efficiency, but it is not exposed by `Vfs`, is not a coordination
+  resource, and is not represented in the coordination model.
+- **Every wait observes current grantability.** On Unix targets without open-file-description
+  locks, blocking `flock` waiters do not consistently wake every compatible shared waiter
+  after one release. `lock` polls non-blocking `flock` acquisition there, while
+  `try_lock` returns `Locked` at once. Linux and Windows retain their blocking platform
+  primitives.
+- **Mandatory data exclusion remains platform-specific.** The contract promises holder
+  compatibility, not that every platform refuses ordinary I/O while a lock is held. Windows
+  and `MemFs` refuse reads and writes that mandatory whole-file locking excludes; Unix
+  `flock` and Linux open-file-description locks are advisory.
 
 ## Publishing a file only where nothing is, 2026-11-12
 
@@ -1739,6 +1771,10 @@ The backends:
 Rationale is in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md), "The fourth 2026-11-17 review".
 
 ## Fifth review fixes: recovery's commit point, restart repair, foreign roots and the marker under abandonment, 2026-11-18
+
+> **SUPERSEDED in part, 2026-12-26, by "Whole-file locking is the public contract".** The
+> `LockSpan` range-bound finding below no longer applies to the public or modeled contract;
+> platform-private range mechanics cannot create a range-input surface.
 
 > **Corrected in part, 2026-11-19:** The final-link rule below applies to `metadata` and
 > `exists`, not every path operation. A listing describes the link entry; on Unix `rename`

@@ -130,20 +130,17 @@ impl Default for LockTable {
 struct ActiveTrace {
     process: u64,
     file: u64,
-    span: LockSpan,
     mode: LockMode,
     bounded: bool,
     held: bool,
 }
 
-/// One holder's lock on `[start, end)` of a file.
+/// One holder's whole-file lock.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Hold {
     id: u64,
     process: u64,
     mode: LockMode,
-    start: u64,
-    end: u64,
 }
 
 impl LockTable {
@@ -163,14 +160,14 @@ impl LockTable {
         Ok(())
     }
 
-    fn excludes(&self, file: u64, mode: LockMode, start: u64, end: u64) -> bool {
+    fn excludes(&self, file: u64, mode: LockMode) -> bool {
         #[cfg(all(test, feature = "model-trace"))]
         if self.ignore_conflicts {
             return false;
         }
         self.holds
             .get(&file)
-            .is_some_and(|holds| holds.iter().any(|hold| hold.excludes(mode, start, end)))
+            .is_some_and(|holds| holds.iter().any(|hold| hold.excludes(mode)))
     }
 
     #[cfg(feature = "model-trace")]
@@ -186,17 +183,10 @@ impl LockTable {
                 proc,
                 active.bounded,
                 active.file,
-                active.span,
                 LockAction::Request { mode: active.mode },
             );
             if active.held {
-                trace.record(
-                    proc,
-                    active.bounded,
-                    active.file,
-                    active.span,
-                    LockAction::Grant,
-                );
+                trace.record(proc, active.bounded, active.file, LockAction::Grant);
             }
         }
         self.trace = Some(trace.clone());
@@ -300,27 +290,20 @@ impl LockTable {
         action: crate::model_trace::LockAction,
     ) {
         if let Some(trace) = trace {
-            trace.record(proc, active.bounded, active.file, active.span, action);
+            trace.record(proc, active.bounded, active.file, action);
         }
     }
 }
 
 impl Hold {
-    /// Whether `[start, end)` shares a byte with this hold; an empty range shares none.
-    fn overlaps(&self, start: u64, end: u64) -> bool {
-        start < end && self.start < end && start < self.end
+    /// Whether a lock of `mode` may not be held alongside this one.
+    fn excludes(&self, mode: LockMode) -> bool {
+        self.mode == LockMode::Exclusive || mode == LockMode::Exclusive
     }
 
-    /// Whether a lock of `mode` on `[start, end)` may not be held alongside this one.
-    fn excludes(&self, mode: LockMode, start: u64, end: u64) -> bool {
-        self.overlaps(start, end)
-            && (self.mode == LockMode::Exclusive || mode == LockMode::Exclusive)
-    }
-
-    /// Whether this hold refuses `access` to `[start, end)`, as a Windows lock refuses every
-    /// handle but its own: an exclusive lock refuses reads and writes, a shared one writes.
-    fn refuses(&self, access: Access, start: u64, end: u64) -> bool {
-        self.overlaps(start, end) && (access == Access::Write || self.mode == LockMode::Exclusive)
+    /// Whether this hold refuses `access`.
+    fn refuses(&self, access: Access) -> bool {
+        access == Access::Write || self.mode == LockMode::Exclusive
     }
 }
 
@@ -331,24 +314,17 @@ pub(super) struct Holds<'a> {
 }
 
 impl Holds<'_> {
-    /// Refuses `access` to `[start, end)` with [`VfsErrorKind::Locked`] if a hold covers it.
+    /// Refuses `access` with [`VfsErrorKind::Locked`] if a whole-file hold excludes it.
     pub(super) fn check(
         &self,
         file: u64,
         access: Access,
-        start: u64,
-        end: u64,
         op: &'static str,
         path: &Path,
     ) -> VfsResult<()> {
         let holds = self.table.holds.get(&file).map_or(&[][..], Vec::as_slice);
-        if holds.iter().any(|hold| hold.refuses(access, start, end)) {
-            return Err(err(
-                VfsErrorKind::Locked,
-                op,
-                path,
-                "a lock covers these bytes",
-            ));
+        if holds.iter().any(|hold| hold.refuses(access)) {
+            return Err(err(VfsErrorKind::Locked, op, path, "the file is locked"));
         }
         Ok(())
     }
@@ -521,7 +497,6 @@ impl MemFs {
         path: &Path,
         op: &'static str,
         mode: LockMode,
-        span: LockSpan,
         wait: LockWait,
         create: bool,
     ) -> VfsResult<Box<dyn VfsLock>> {
@@ -529,14 +504,6 @@ impl MemFs {
         let process = self.process.load(Ordering::Acquire);
         table.running(process, op, path)?;
         let parts = split_path(path, op)?;
-        let Some((start, end)) = span.bounds() else {
-            return Err(err(
-                VfsErrorKind::InvalidInput,
-                op,
-                path,
-                "a range must be non-empty and end at or before LockSpan::MAX_END",
-            ));
-        };
         // Opened first, as a native lock opens its handle: a waiter keeps the file it opened
         // whatever names it has by the time it is let in.
         let file = if create {
@@ -549,7 +516,6 @@ impl MemFs {
             ActiveTrace {
                 process,
                 file,
-                span,
                 mode,
                 bounded: matches!(wait, LockWait::Until(_)),
                 held: false,
@@ -558,12 +524,12 @@ impl MemFs {
             path,
         )?;
         #[cfg(feature = "model-trace")]
-        if wait == LockWait::Never && table.excludes(file, mode, start, end) {
+        if wait == LockWait::Never && table.excludes(file, mode) {
             table.trace_refuse(acquisition);
         } else {
             table.trace_request(acquisition);
         }
-        while wait != LockWait::Never && table.excludes(file, mode, start, end) {
+        while wait != LockWait::Never && table.excludes(file, mode) {
             #[cfg(test)]
             if let Some(hook) = self
                 .locks
@@ -596,7 +562,7 @@ impl MemFs {
                     #[cfg(feature = "model-trace")]
                     let mut table = table;
                     table.running(process, op, path)?;
-                    if result.timed_out() && table.excludes(file, mode, start, end) {
+                    if result.timed_out() && table.excludes(file, mode) {
                         #[cfg(feature = "model-trace")]
                         table.trace_expire(acquisition);
                         return Err(err(
@@ -620,7 +586,7 @@ impl MemFs {
                 LockWait::Never => unreachable!("a never-waiting lock is outside the wait loop"),
             };
         }
-        if table.excludes(file, mode, start, end) {
+        if table.excludes(file, mode) {
             return Err(err(
                 VfsErrorKind::Locked,
                 op,
@@ -630,13 +596,11 @@ impl MemFs {
         }
         table.last_hold += 1;
         let id = table.last_hold;
-        table.holds.entry(file).or_default().push(Hold {
-            id,
-            process,
-            mode,
-            start,
-            end,
-        });
+        table
+            .holds
+            .entry(file)
+            .or_default()
+            .push(Hold { id, process, mode });
         #[cfg(feature = "model-trace")]
         table.trace_grant(acquisition);
         #[cfg(test)]

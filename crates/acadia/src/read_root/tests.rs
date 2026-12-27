@@ -8,7 +8,8 @@ struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let path = std::env::temp_dir().join(format!(
+        let parent = fs::canonicalize(std::env::temp_dir()).unwrap();
+        let path = parent.join(format!(
             "acadia-read-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)

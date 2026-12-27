@@ -1,17 +1,16 @@
 // Copyright (c) Michael Grier.
 
-//! [`Admission`] for the file-based implementation: the gate is one lock file and the tiers are a
-//! byte each of another, all taken with [`Vfs::lock`](crate::Vfs::lock) and kept in the
+//! [`Admission`] for the file-based implementation: the gate and tiers are separate lock files,
+//! all taken with [`Vfs::lock`](crate::Vfs::lock) and kept in the
 //! participant's table of holds, so a death -- or an abandonment -- releases them all at once. An
 //! attachment's or an upgrade's registry entry is released before its tiers.
 
+use crate::LockMode;
 use crate::coord::{
     Access, Admission, Attachment, CoordResult, HeldTiers, ReaderSafety, Registrant, Registration,
     TierHold, Upgrade, Waiting,
 };
-use crate::{LockMode, LockSpan};
 
-use super::layout::Layout;
 use super::registry::Entry;
 use super::{FileCoordination, HoldId};
 
@@ -42,10 +41,9 @@ impl Held {
         &mut self,
         path: &std::path::Path,
         mode: LockMode,
-        span: LockSpan,
         waiting: Waiting,
     ) -> CoordResult<HoldId> {
-        let hold = self.participant.take_lock(path, mode, span, waiting)?;
+        let hold = self.participant.take_lock(path, mode, waiting)?;
         self.holds.push(hold);
         Ok(hold)
     }
@@ -102,26 +100,11 @@ impl FileCoordination {
         let layout = self.layout();
         self.vfs().create_dir_all(&layout.state_dir())?;
         let mut held = Held::new(self);
-        let gate = held.take(
-            &layout.gate_lock(),
-            LockMode::Shared,
-            LockSpan::File,
-            waiting,
-        )?;
-        held.take(
-            &layout.tiers_lock(),
-            LockMode::Shared,
-            Layout::reader_tier(),
-            waiting,
-        )?;
+        let gate = held.take(&layout.gate_lock(), LockMode::Shared, waiting)?;
+        held.take(&layout.reader_tier_lock(), LockMode::Shared, waiting)?;
         held.release(gate)?;
         if access == Access::Write {
-            held.take(
-                &layout.tiers_lock(),
-                LockMode::Shared,
-                Layout::writer_tier(),
-                waiting,
-            )?;
+            held.take(&layout.writer_tier_lock(), LockMode::Shared, waiting)?;
         }
         Ok(FileAttachment { access, held })
     }
@@ -167,26 +150,11 @@ impl Attachment for FileAttachment {
         participant.alive()?;
         let layout = participant.layout();
         let mut held = Held::new(&participant);
-        let gate = held.take(
-            &layout.gate_lock(),
-            LockMode::Exclusive,
-            LockSpan::File,
-            waiting,
-        )?;
+        let gate = held.take(&layout.gate_lock(), LockMode::Exclusive, waiting)?;
         if safety == ReaderSafety::Unsafe {
-            held.take(
-                &layout.tiers_lock(),
-                LockMode::Exclusive,
-                Layout::reader_tier(),
-                waiting,
-            )?;
+            held.take(&layout.reader_tier_lock(), LockMode::Exclusive, waiting)?;
         }
-        held.take(
-            &layout.tiers_lock(),
-            LockMode::Exclusive,
-            Layout::writer_tier(),
-            waiting,
-        )?;
+        held.take(&layout.writer_tier_lock(), LockMode::Exclusive, waiting)?;
         if safety == ReaderSafety::Safe {
             held.release(gate)?;
         }

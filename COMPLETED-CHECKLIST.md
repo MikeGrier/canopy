@@ -273,3 +273,32 @@ formal model, queued as `FM-2.1`/`FM-2.2` in [crates/canopy/CHECKLIST.md](crates
 - [x] <a id="crash-1"></a>**CRASH-1** -- Modeled selectable Acadia crash outcomes and their contract refinement; see [acadia's archive](crates/acadia/COMPLETED-CHECKLIST.md#mf-1-outcomes).
 - [x] <a id="crash-2"></a>**CRASH-2** -- Implemented Acadia crash policies, path rules, outcome iteration and trace selection; see [acadia's archive](crates/acadia/COMPLETED-CHECKLIST.md#mf-2-outcomes).
 - [x] <a id="crash-3"></a>**CRASH-3** -- Ran Canopy's loss and retention sweeps and exhausted small log-recovery scenarios; see [canopy's archive](crates/canopy/COMPLETED-CHECKLIST.md#g-7).
+
+## Moved 2026-12-26 -- Whole-file locking contract (M3)
+
+### <a id="wfl-1"></a>WFL-1 -- Make Acadia's public lock API whole-file only. *(completed 2026-12-26 18:31:03 -05:00)*
+
+`LockSpan` was removed from the `Vfs` surface, and `try_lock` and `lock` now take only a
+path and mode. `OsFs`, `MemFs`, `FaultyFs`, the lock-holder fixture, and test targets now
+share one whole-file contract; byte-range mechanics remain private to platform
+implementations where a primitive requires them.
+
+### <a id="wfl-2"></a>WFL-2 -- Strengthen Acadia's unit tests around the whole-file contract. *(completed 2026-12-26 18:31:03 -05:00)*
+
+Range-specific assertions were replaced by shared/exclusive, release, waiting, process,
+failure, and mandatory-data-access cases over whole files. Read-root fixtures now canonicalize
+the temporary parent, so macOS symlinked temp paths reach the capability root without being
+mistaken for links beneath it.
+
+### <a id="wfl-3"></a>WFL-3 -- Reduce the cross-process lock fixture and integration suite to whole-file requests. *(completed 2026-12-26 18:31:03 -05:00)*
+
+The holder protocol now requests a whole-file lock by path and mode, with an optional wait.
+The integration suite covers live, dead, waiting, shared, exclusive, and malformed requests
+without exposing sub-file lock coordinates.
+
+### <a id="wfl-4"></a>WFL-4 -- Record the whole-file boundary and platform implementation autonomy. *(completed 2026-12-26 18:31:03 -05:00)*
+
+[crates/acadia/DESIGN-NOTES.md](crates/acadia/DESIGN-NOTES.md) records that whole-file
+locking is the portable `Vfs` and formal-model contract, while platform-private range
+primitives may optimize that operation. Public documentation and the lock-holder guide no
+longer describe range locks as a caller-visible capability.

@@ -8,10 +8,9 @@ use std::sync::Arc;
 use super::{
     LONG, on_every_backend, on_every_implementation, participant, participant_on, returns_within,
 };
+use crate::LockMode;
 use crate::coord::file::FileFactory;
-use crate::coord::file::layout::Layout;
 use crate::coord::{CoordError, Coordination, CoordinationFactory, Waiting};
-use crate::{LockMode, LockSpan};
 
 #[test]
 fn a_participant_belongs_to_the_implementation_that_made_it() {
@@ -58,11 +57,11 @@ fn two_participants_in_one_process_exclude_each_other() {
         let second = participant_on(implementation, vfs, &root);
         let lock = first.layout().exclusion_lock();
         first
-            .take_lock(&lock, LockMode::Exclusive, LockSpan::File, Waiting::Never)
+            .take_lock(&lock, LockMode::Exclusive, Waiting::Never)
             .expect("the first takes it");
         assert!(
             matches!(
-                second.take_lock(&lock, LockMode::Exclusive, LockSpan::File, Waiting::Never),
+                second.take_lock(&lock, LockMode::Exclusive, Waiting::Never),
                 Err(CoordError::WouldWait)
             ),
             "{}",
@@ -78,11 +77,11 @@ fn a_hold_released_lets_the_next_participant_in() {
         let second = participant(implementation, backend);
         let lock = first.layout().exclusion_lock();
         let hold = first
-            .take_lock(&lock, LockMode::Exclusive, LockSpan::File, Waiting::Never)
+            .take_lock(&lock, LockMode::Exclusive, Waiting::Never)
             .expect("the first takes it");
         drop(first.release_lock(hold).expect("the hold is in the table"));
         second
-            .take_lock(&lock, LockMode::Exclusive, LockSpan::File, Waiting::Never)
+            .take_lock(&lock, LockMode::Exclusive, Waiting::Never)
             .expect("the second takes it once released");
         assert!(
             first.release_lock(hold).is_none(),
@@ -98,11 +97,11 @@ fn a_waiting_participant_is_let_in_by_a_release() {
         let second = participant(implementation, backend);
         let lock = first.layout().exclusion_lock();
         let hold = first
-            .take_lock(&lock, LockMode::Exclusive, LockSpan::File, Waiting::Never)
+            .take_lock(&lock, LockMode::Exclusive, Waiting::Never)
             .expect("the first takes it");
         let waiter = std::thread::spawn(move || {
             second
-                .take_lock(&lock, LockMode::Exclusive, LockSpan::File, Waiting::Wait)
+                .take_lock(&lock, LockMode::Exclusive, Waiting::Wait)
                 .expect("the second is let in");
         });
         drop(first.release_lock(hold));
@@ -120,12 +119,9 @@ fn abandoning_a_participant_releases_every_hold_it_has() {
         let dying = participant(implementation, backend);
         let other = participant(implementation, backend);
         let layout = dying.layout().clone();
-        for (path, span) in [
-            (layout.exclusion_lock(), LockSpan::File),
-            (layout.tiers_lock(), Layout::reader_tier()),
-        ] {
+        for path in [layout.exclusion_lock(), layout.reader_tier_lock()] {
             dying
-                .take_lock(&path, LockMode::Exclusive, span, Waiting::Never)
+                .take_lock(&path, LockMode::Exclusive, Waiting::Never)
                 .expect("held before the death");
         }
         dying.abandon();
@@ -133,15 +129,13 @@ fn abandoning_a_participant_releases_every_hold_it_has() {
             .take_lock(
                 &layout.exclusion_lock(),
                 LockMode::Exclusive,
-                LockSpan::File,
                 Waiting::Never,
             )
             .expect("exclusion released by the death");
         other
             .take_lock(
-                &layout.tiers_lock(),
+                &layout.reader_tier_lock(),
                 LockMode::Exclusive,
-                Layout::reader_tier(),
                 Waiting::Never,
             )
             .unwrap_or_else(|error| {
@@ -156,12 +150,12 @@ fn an_abandoned_participant_acts_no_more() {
         let participant = participant(implementation, backend);
         let lock = participant.layout().exclusion_lock();
         let hold = participant
-            .take_lock(&lock, LockMode::Exclusive, LockSpan::File, Waiting::Never)
+            .take_lock(&lock, LockMode::Exclusive, Waiting::Never)
             .expect("taken");
         participant.abandon();
         assert!(matches!(participant.alive(), Err(CoordError::Abandoned)));
         assert!(matches!(
-            participant.take_lock(&lock, LockMode::Exclusive, LockSpan::File, Waiting::Never),
+            participant.take_lock(&lock, LockMode::Exclusive, Waiting::Never),
             Err(CoordError::Abandoned)
         ));
         assert!(
@@ -181,18 +175,12 @@ fn abandoning_one_participant_leaves_another_in_its_process_holding() {
         let living = participant_on(implementation, vfs, &root);
         let layout = dying.layout().clone();
         living
-            .take_lock(
-                &layout.gate_lock(),
-                LockMode::Exclusive,
-                LockSpan::File,
-                Waiting::Never,
-            )
+            .take_lock(&layout.gate_lock(), LockMode::Exclusive, Waiting::Never)
             .expect("the living holds the gate");
         dying
             .take_lock(
                 &layout.exclusion_lock(),
                 LockMode::Exclusive,
-                LockSpan::File,
                 Waiting::Never,
             )
             .expect("the dying holds exclusion");
@@ -200,12 +188,7 @@ fn abandoning_one_participant_leaves_another_in_its_process_holding() {
         let third = participant(implementation, backend);
         assert!(
             matches!(
-                third.take_lock(
-                    &layout.gate_lock(),
-                    LockMode::Shared,
-                    LockSpan::File,
-                    Waiting::Never
-                ),
+                third.take_lock(&layout.gate_lock(), LockMode::Shared, Waiting::Never),
                 Err(CoordError::WouldWait)
             ),
             "{}: the living participant still holds the gate",
@@ -215,7 +198,6 @@ fn abandoning_one_participant_leaves_another_in_its_process_holding() {
             .take_lock(
                 &layout.exclusion_lock(),
                 LockMode::Exclusive,
-                LockSpan::File,
                 Waiting::Never,
             )
             .expect("the dead participant's exclusion is free");
@@ -230,7 +212,6 @@ fn creation_exclusions_of_two_implementations_do_not_exclude_each_other() {
         file.take_lock(
             &file.layout().creation_lock(),
             LockMode::Exclusive,
-            LockSpan::File,
             Waiting::Never,
         )
         .expect("the file-based creation exclusion");
@@ -238,7 +219,6 @@ fn creation_exclusions_of_two_implementations_do_not_exclude_each_other() {
             .take_lock(
                 &alternate.layout().creation_lock(),
                 LockMode::Exclusive,
-                LockSpan::File,
                 Waiting::Never,
             )
             .unwrap_or_else(|error| {
@@ -257,10 +237,10 @@ fn creation_exclusions_of_one_implementation_exclude_each_other() {
         let second = participant(implementation, backend);
         let lock = first.layout().creation_lock();
         first
-            .take_lock(&lock, LockMode::Exclusive, LockSpan::File, Waiting::Never)
+            .take_lock(&lock, LockMode::Exclusive, Waiting::Never)
             .expect("the first creator");
         assert!(matches!(
-            second.take_lock(&lock, LockMode::Exclusive, LockSpan::File, Waiting::Never),
+            second.take_lock(&lock, LockMode::Exclusive, Waiting::Never),
             Err(CoordError::WouldWait)
         ));
     });

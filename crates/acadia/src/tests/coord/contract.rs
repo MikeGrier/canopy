@@ -406,11 +406,7 @@ fn a_shared_participant_abandoned_while_its_first_use_waits_changes_nothing_afte
     mem.create_dir_all(&directory).unwrap();
     let setup = mem
         .another_process()
-        .lock(
-            &directory.join("setup.lock"),
-            crate::LockMode::Exclusive,
-            crate::LockSpan::File,
-        )
+        .lock(&directory.join("setup.lock"), crate::LockMode::Exclusive)
         .unwrap();
     let (attempt, attempted) = std::sync::mpsc::channel();
     let policy = FaultPolicy::new().inject(

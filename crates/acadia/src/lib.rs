@@ -343,7 +343,7 @@ pub(crate) fn validate_path_components(path: &Path, op: &'static str) -> VfsResu
 /// cleanup at all because its process died.
 pub trait VfsLock: Send + Sync + fmt::Debug {}
 
-/// Whether a lock taken by [`Vfs::try_lock`] admits other holders of the bytes it covers.
+/// Whether a whole-file lock taken by [`Vfs::try_lock`] admits other holders.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "model-trace", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "model-trace", serde(rename_all = "lowercase"))]
@@ -352,52 +352,6 @@ pub enum LockMode {
     Shared,
     /// One holder, alongside no other of either mode.
     Exclusive,
-}
-
-/// The bytes of a file a lock taken by [`Vfs::try_lock`] covers.
-///
-/// Two locks on one file conflict only where their spans overlap, and a span may lie wholly
-/// past the end of the file: a lock covers byte positions, not data.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "model-trace", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "model-trace", serde(tag = "kind", rename_all = "lowercase"))]
-pub enum LockSpan {
-    /// Every position the file has or could have, overlapping every range.
-    File,
-    /// `len` positions from `offset`. `len` is at least one and the range ends at or before
-    /// [`LockSpan::MAX_END`]; anything else is refused with [`VfsErrorKind::InvalidInput`].
-    Range {
-        /// The first position covered.
-        #[cfg_attr(
-            feature = "model-trace",
-            serde(with = "crate::model_trace::model_number")
-        )]
-        offset: u64,
-        /// How many positions are covered.
-        #[cfg_attr(
-            feature = "model-trace",
-            serde(with = "crate::model_trace::model_number")
-        )]
-        len: u64,
-    },
-}
-
-impl LockSpan {
-    /// The position no range may extend past: the largest file offset Linux locks can name.
-    pub const MAX_END: u64 = i64::MAX as u64;
-
-    /// The half-open positions `[start, end)` this span covers, or `None` if it is invalid.
-    /// [`LockSpan::File`] covers `[0, u64::MAX)`.
-    #[must_use]
-    pub fn bounds(self) -> Option<(u64, u64)> {
-        match self {
-            LockSpan::File => Some((0, u64::MAX)),
-            LockSpan::Range { offset, len } => {
-                let end = offset.checked_add(len)?;
-                (len > 0 && end <= LockSpan::MAX_END).then_some((offset, end))
-            }
-        }
-    }
 }
 
 /// The filesystem seam: the complete set of operations Canopy storage performs.
@@ -634,12 +588,12 @@ pub trait Vfs: Send + Sync {
         .with_path(path))
     }
 
-    /// Takes a lock of `mode` on the `span` of the regular file at `path`, creating it if absent
+    /// Takes a whole-file lock of `mode` at `path`, creating it if absent
     /// and never truncating it, and returns the guard that holds it. [`OsFs`] does not follow a
     /// final symlink or reparse point while opening the path.
     ///
-    /// The call **never waits**: a span that overlaps one another holder has in a conflicting
-    /// mode -- either of the two exclusive -- fails at once with [`VfsErrorKind::Locked`].
+    /// The call **never waits**: a conflicting holder fails it at once with
+    /// [`VfsErrorKind::Locked`].
     /// **Every guard is its own holder**, so two guards taken in one process, or on one thread,
     /// conflict exactly as guards in two processes do.
     ///
@@ -649,29 +603,17 @@ pub trait Vfs: Send + Sync {
     /// the
     /// process's exit by a moment; a successor that must not fail on that lag retries.
     ///
-    /// # A locked span holds no data
-    ///
-    /// What a read or write through the seam does to bytes inside a span another holder has
-    /// locked is the platform's: Windows refuses a read of an exclusively locked byte and a
-    /// write of any locked byte -- the holder's own included, since every seam operation opens
-    /// its own handle -- while Linux does neither. [`MemFs`] refuses as Windows does, with
-    /// [`VfsErrorKind::Locked`]. So data a caller reads or writes lives outside every span
-    /// anyone locks, and a lock that needs a place of its own takes a range past the data, or a
-    /// file of its own with [`LockSpan::File`].
-    ///
     /// # Not to be mixed with `lock_exclusive`
     ///
     /// A file is locked through this or through [`lock_exclusive`](Vfs::lock_exclusive), never
     /// both: whether the two exclude each other differs between platforms.
     ///
-    /// [`OsFs`] takes `LockFileEx` locks on Windows and open-file-description locks on Linux,
-    /// each on a handle of its own; on another Unix it takes `flock` for [`LockSpan::File`] and
-    /// reports a range as [`VfsErrorKind::Unsupported`]. An invalid span is
-    /// [`VfsErrorKind::InvalidInput`]. The default implementation reports
+    /// [`OsFs`] takes the whole file with `LockFileEx` on Windows, an open-file-description lock
+    /// on Linux, and `flock` on other Unix targets. The default implementation reports
     /// [`VfsErrorKind::Unsupported`], and **a decorator must forward this explicitly**, for the
     /// reason given at [`lock_exclusive`](Vfs::lock_exclusive).
-    fn try_lock(&self, path: &Path, mode: LockMode, span: LockSpan) -> VfsResult<Box<dyn VfsLock>> {
-        let _ = (mode, span);
+    fn try_lock(&self, path: &Path, mode: LockMode) -> VfsResult<Box<dyn VfsLock>> {
+        let _ = mode;
         Err(VfsError::new(
             VfsErrorKind::Unsupported,
             "try_lock",
@@ -680,8 +622,8 @@ pub trait Vfs: Send + Sync {
         .with_path(path))
     }
 
-    /// Takes a lock of `mode` on the `span` of the file at `path` as
-    /// [`try_lock`](Vfs::try_lock) does, but **waits** while another holder's lock conflicts,
+    /// Takes a whole-file lock of `mode` at `path` as [`try_lock`](Vfs::try_lock) does, but
+    /// **waits** while another holder's lock conflicts,
     /// and returns once it is granted.
     ///
     /// Everything [`try_lock`](Vfs::try_lock) states holds here too, and two more things:
@@ -693,12 +635,11 @@ pub trait Vfs: Send + Sync {
     ///   the same thread waits for ever, as two conflicting guards would across processes.
     ///
     /// [`OsFs`] waits in `LockFileEx` on Windows and in an open-file-description lock's wait on
-    /// Linux; on another Unix it waits in `flock` for [`LockSpan::File`] and reports a range as
-    /// [`VfsErrorKind::Unsupported`]. The default implementation reports
+    /// Linux; on another Unix it waits in `flock`. The default implementation reports
     /// [`VfsErrorKind::Unsupported`], and **a decorator must forward this explicitly**, for the
     /// reason given at [`lock_exclusive`](Vfs::lock_exclusive).
-    fn lock(&self, path: &Path, mode: LockMode, span: LockSpan) -> VfsResult<Box<dyn VfsLock>> {
-        let _ = (mode, span);
+    fn lock(&self, path: &Path, mode: LockMode) -> VfsResult<Box<dyn VfsLock>> {
+        let _ = mode;
         Err(VfsError::new(
             VfsErrorKind::Unsupported,
             "lock",
@@ -722,10 +663,9 @@ pub trait Vfs: Send + Sync {
         &self,
         path: &Path,
         mode: LockMode,
-        span: LockSpan,
         deadline: std::time::Instant,
     ) -> VfsResult<Box<dyn VfsLock>> {
-        let _ = (mode, span, deadline);
+        let _ = (mode, deadline);
         Err(VfsError::new(
             VfsErrorKind::Unsupported,
             "lock_until",
@@ -736,13 +676,8 @@ pub trait Vfs: Send + Sync {
 
     /// Waits for `mode` on an existing regular file. Unlike [`lock`](Vfs::lock), this never
     /// creates `path`; a missing final entry is [`VfsErrorKind::NotFound`].
-    fn lock_existing(
-        &self,
-        path: &Path,
-        mode: LockMode,
-        span: LockSpan,
-    ) -> VfsResult<Box<dyn VfsLock>> {
-        let _ = (mode, span);
+    fn lock_existing(&self, path: &Path, mode: LockMode) -> VfsResult<Box<dyn VfsLock>> {
+        let _ = mode;
         Err(VfsError::new(
             VfsErrorKind::Unsupported,
             "lock_existing",

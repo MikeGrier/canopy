@@ -13,10 +13,9 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use acadia::{LockMode, LockSpan, OsFs, Vfs, VfsErrorKind, VfsLock, VfsResult};
+use acadia::{LockMode, OsFs, Vfs, VfsErrorKind, VfsLock, VfsResult};
 
-/// How long to wait for the OS to release a killed holder's lock before failing. Generous,
-/// because Windows releases a dead process's byte-range locks when it gets to them.
+/// How long to wait for the OS to release a killed holder's lock before failing.
 const RELEASE_DEADLINE: Duration = Duration::from_secs(10);
 
 /// How long to wait for the child's `locked` handshake.
@@ -58,11 +57,10 @@ struct Holder {
 
 impl Holder {
     /// Spawns the fixture and returns once it reports the lock is held.
-    fn spawn(path: &Path, mode: &str, span: &str) -> Holder {
+    fn spawn(path: &Path, mode: &str) -> Holder {
         let mut child = Command::new(env!("CARGO_BIN_EXE_vfs-lock-holder"))
             .arg(path)
             .arg(mode)
-            .arg(span)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -119,8 +117,8 @@ impl Drop for Holder {
     }
 }
 
-fn try_lock(path: &Path, mode: LockMode, span: LockSpan) -> VfsResult<Box<dyn VfsLock>> {
-    OsFs::new().try_lock(path, mode, span)
+fn try_lock(path: &Path, mode: LockMode) -> VfsResult<Box<dyn VfsLock>> {
+    OsFs::new().try_lock(path, mode)
 }
 
 fn assert_locked(result: VfsResult<Box<dyn VfsLock>>) {
@@ -132,10 +130,10 @@ fn assert_locked(result: VfsResult<Box<dyn VfsLock>>) {
 
 /// Takes the lock, retrying until it is granted or [`RELEASE_DEADLINE`] passes. The retry is
 /// for the kernel's release of a dead holder's lock, not for flakiness.
-fn lock_within_deadline(path: &Path, mode: LockMode, span: LockSpan) -> Box<dyn VfsLock> {
+fn lock_within_deadline(path: &Path, mode: LockMode) -> Box<dyn VfsLock> {
     let deadline = Instant::now() + RELEASE_DEADLINE;
     loop {
-        match try_lock(path, mode, span) {
+        match try_lock(path, mode) {
             Ok(held) => return held,
             Err(e) if Instant::now() >= deadline => {
                 panic!("the dead holder's lock was never released: {e}")
@@ -152,14 +150,10 @@ fn lock_within_deadline(path: &Path, mode: LockMode, span: LockSpan) -> Box<dyn 
 fn a_live_holders_whole_file_lock_excludes_this_process() {
     let dir = TempDir::new("whole");
     let path = dir.file("x.lock");
-    let holder = Holder::spawn(&path, "exclusive", "file");
+    let holder = Holder::spawn(&path, "exclusive");
 
-    assert_locked(try_lock(&path, LockMode::Exclusive, LockSpan::File));
-    assert_locked(try_lock(
-        &path,
-        LockMode::Shared,
-        LockSpan::Range { offset: 0, len: 1 },
-    ));
+    assert_locked(try_lock(&path, LockMode::Exclusive));
+    assert_locked(try_lock(&path, LockMode::Shared));
 
     holder.kill();
 }
@@ -168,56 +162,21 @@ fn a_live_holders_whole_file_lock_excludes_this_process() {
 fn a_killed_holders_whole_file_lock_is_released() {
     let dir = TempDir::new("killed-whole");
     let path = dir.file("x.lock");
-    let holder = Holder::spawn(&path, "exclusive", "file");
-    assert_locked(try_lock(&path, LockMode::Exclusive, LockSpan::File));
+    let holder = Holder::spawn(&path, "exclusive");
+    assert_locked(try_lock(&path, LockMode::Exclusive));
 
     holder.kill();
 
-    drop(lock_within_deadline(
-        &path,
-        LockMode::Exclusive,
-        LockSpan::File,
-    ));
-}
-
-#[test]
-fn a_killed_holders_range_lock_is_released_and_covered_only_its_range() {
-    let dir = TempDir::new("killed-range");
-    let path = dir.file("ranges");
-    let held = LockSpan::Range {
-        offset: 100,
-        len: 8,
-    };
-    let holder = Holder::spawn(&path, "exclusive", "100+8");
-
-    assert_locked(try_lock(&path, LockMode::Shared, held));
-    let beside = try_lock(
-        &path,
-        LockMode::Exclusive,
-        LockSpan::Range {
-            offset: 108,
-            len: 8,
-        },
-    )
-    .expect("the range next to the holder's is free");
-
-    holder.kill();
-
-    drop(lock_within_deadline(&path, LockMode::Exclusive, held));
-    drop(beside);
+    drop(lock_within_deadline(&path, LockMode::Exclusive));
 }
 
 /// Starts a waiting `lock` on its own thread, which reports on the returned channel once the
 /// lock is granted.
-fn waiter(
-    path: &Path,
-    mode: LockMode,
-    span: LockSpan,
-) -> std::sync::mpsc::Receiver<VfsResult<Box<dyn VfsLock>>> {
+fn waiter(path: &Path, mode: LockMode) -> std::sync::mpsc::Receiver<VfsResult<Box<dyn VfsLock>>> {
     let (granted, receive) = std::sync::mpsc::channel();
     let path = path.to_path_buf();
     std::thread::spawn(move || {
-        let _ = granted.send(OsFs::new().lock(&path, mode, span));
+        let _ = granted.send(OsFs::new().lock(&path, mode));
     });
     receive
 }
@@ -234,8 +193,8 @@ fn assert_still_waiting(waiting: &std::sync::mpsc::Receiver<VfsResult<Box<dyn Vf
 fn a_waiter_is_woken_by_the_holders_death() {
     let dir = TempDir::new("wait-death");
     let path = dir.file("writer.lock");
-    let holder = Holder::spawn(&path, "exclusive", "file");
-    let waiting = waiter(&path, LockMode::Exclusive, LockSpan::File);
+    let holder = Holder::spawn(&path, "exclusive");
+    let waiting = waiter(&path, LockMode::Exclusive);
     assert_still_waiting(&waiting);
 
     holder.kill();
@@ -243,45 +202,18 @@ fn a_waiter_is_woken_by_the_holders_death() {
     let taken = test_timers::mpsc::recv_timeout(&waiting, RELEASE_DEADLINE)
         .expect("the dead holder's lock was released to the waiter")
         .expect("the waiting lock is granted");
-    assert_locked(try_lock(&path, LockMode::Shared, LockSpan::File));
+    assert_locked(try_lock(&path, LockMode::Shared));
     drop(taken);
-}
-
-#[test]
-fn a_range_waiter_is_woken_by_the_holders_death_and_a_waiter_beside_it_never_waits() {
-    let dir = TempDir::new("wait-range");
-    let path = dir.file("ranges");
-    let held = LockSpan::Range { offset: 0, len: 8 };
-    let holder = Holder::spawn(&path, "exclusive", "0+8");
-    let beside = OsFs::new()
-        .lock(
-            &path,
-            LockMode::Exclusive,
-            LockSpan::Range { offset: 8, len: 8 },
-        )
-        .expect("bytes nobody holds are granted at once");
-    let waiting = waiter(&path, LockMode::Shared, held);
-    assert_still_waiting(&waiting);
-
-    holder.kill();
-
-    drop(
-        test_timers::mpsc::recv_timeout(&waiting, RELEASE_DEADLINE)
-            .expect("the dead holder's range was released to the waiter")
-            .expect("the waiting lock is granted"),
-    );
-    drop(beside);
 }
 
 #[test]
 fn a_waiter_in_another_process_is_woken_when_this_one_lets_go() {
     let dir = TempDir::new("wait-other");
     let path = dir.file("writer.lock");
-    let held = try_lock(&path, LockMode::Exclusive, LockSpan::File).unwrap();
+    let held = try_lock(&path, LockMode::Exclusive).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_vfs-lock-holder"))
         .arg(&path)
         .arg("exclusive")
-        .arg("file")
         .arg("wait")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -306,7 +238,7 @@ fn a_waiter_in_another_process_is_woken_when_this_one_lets_go() {
         .expect("the waiting process was let in")
         .expect("read its handshake");
     assert_eq!(line.trim(), "locked");
-    assert_locked(try_lock(&path, LockMode::Shared, LockSpan::File));
+    assert_locked(try_lock(&path, LockMode::Shared));
     let holder = Holder { child, stdin: None };
     holder.kill();
 }
@@ -315,37 +247,27 @@ fn a_waiter_in_another_process_is_woken_when_this_one_lets_go() {
 fn shared_holders_in_two_processes_coexist_and_exclude_an_exclusive_one() {
     let dir = TempDir::new("shared");
     let path = dir.file("shared.lock");
-    let holder = Holder::spawn(&path, "shared", "file");
+    let holder = Holder::spawn(&path, "shared");
 
-    let shared = try_lock(&path, LockMode::Shared, LockSpan::File)
-        .expect("a second shared holder in another process");
-    assert_locked(try_lock(&path, LockMode::Exclusive, LockSpan::File));
+    let shared =
+        try_lock(&path, LockMode::Shared).expect("a second shared holder in another process");
+    assert_locked(try_lock(&path, LockMode::Exclusive));
 
     holder.kill();
-    assert_locked(try_lock(&path, LockMode::Exclusive, LockSpan::File));
+    assert_locked(try_lock(&path, LockMode::Exclusive));
     drop(shared);
-    drop(lock_within_deadline(
-        &path,
-        LockMode::Exclusive,
-        LockSpan::File,
-    ));
+    drop(lock_within_deadline(&path, LockMode::Exclusive));
 }
 
 #[test]
 fn a_lock_this_process_holds_excludes_a_holder_in_another() {
     let dir = TempDir::new("parent-holds");
     let path = dir.file("x.lock");
-    let held = try_lock(
-        &path,
-        LockMode::Exclusive,
-        LockSpan::Range { offset: 0, len: 4 },
-    )
-    .unwrap();
+    let held = try_lock(&path, LockMode::Exclusive).unwrap();
 
     let output = Command::new(env!("CARGO_BIN_EXE_vfs-lock-holder"))
         .arg(&path)
         .arg("shared")
-        .arg("2+1")
         .stdin(Stdio::null())
         .output()
         .expect("run the holder");
@@ -361,13 +283,9 @@ fn a_lock_this_process_holds_excludes_a_holder_in_another() {
 fn a_holder_whose_stdin_closes_exits_and_releases_its_lock() {
     let dir = TempDir::new("stdin");
     let path = dir.file("x.lock");
-    let holder = Holder::spawn(&path, "exclusive", "file");
+    let holder = Holder::spawn(&path, "exclusive");
     holder.close_stdin();
-    drop(lock_within_deadline(
-        &path,
-        LockMode::Exclusive,
-        LockSpan::File,
-    ));
+    drop(lock_within_deadline(&path, LockMode::Exclusive));
 }
 
 #[test]
@@ -375,9 +293,8 @@ fn a_malformed_request_is_refused_without_a_handshake() {
     let dir = TempDir::new("malformed");
     for args in [
         vec!["only-a-path"],
-        vec!["x.lock", "sideways", "file"],
-        vec!["x.lock", "shared", "not-a-span"],
-        vec!["x.lock", "shared", "5+0"],
+        vec!["x.lock", "sideways"],
+        vec!["x.lock", "shared", "not-wait"],
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_vfs-lock-holder"))
             .current_dir(&dir.path)

@@ -66,16 +66,10 @@ impl std::fmt::Debug for Entry {
 impl SharedState {
     fn registry_lock(&self, file: &str, index: usize) -> CoordResult<Kept> {
         self.alive()?;
+        let path = self.directory.join(format!("{file}.{index}"));
         let lock = self
             .vfs
-            .try_lock(
-                &self.directory.join(file),
-                LockMode::Exclusive,
-                LockSpan::Range {
-                    offset: index as u64,
-                    len: 1,
-                },
-            )
+            .try_lock(&path, LockMode::Exclusive)
             .map_err(|error| {
                 if error.kind() == VfsErrorKind::Locked {
                     CoordError::WouldWait

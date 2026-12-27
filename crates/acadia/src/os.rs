@@ -23,8 +23,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use crate::{
-    DirEntry, FileType, LockMode, LockSpan, Metadata, Vfs, VfsError, VfsErrorKind, VfsLock,
-    VfsResult, validate_path_components,
+    DirEntry, FileType, LockMode, Metadata, Vfs, VfsError, VfsErrorKind, VfsLock, VfsResult,
+    validate_path_components,
 };
 
 #[cfg(not(any(unix, windows)))]
@@ -44,42 +44,35 @@ mod unix_wait;
 pub(crate) use unix_wait::Observation as UnixWaitObservation;
 
 #[cfg(all(unix, test))]
-pub(crate) fn observe_bounded_wait(
-    path: &Path,
-    mode: LockMode,
-    span: LockSpan,
-) -> Option<UnixWaitObservation> {
-    unix_wait::observe(path, mode, span)
+pub(crate) fn observe_bounded_wait(path: &Path, mode: LockMode) -> Option<UnixWaitObservation> {
+    unix_wait::observe(path, mode)
 }
 
 #[cfg(all(unix, test))]
 pub(crate) fn before_next_bounded_claim(
     path: &Path,
     mode: LockMode,
-    span: LockSpan,
     hook: impl Fn() + Send + Sync + 'static,
 ) {
-    unix_wait::before_next_claim(path, mode, span, hook);
+    unix_wait::before_next_claim(path, mode, hook);
 }
 
 #[cfg(all(unix, test))]
 pub(crate) fn before_next_kernel_lock_wait(
     path: &Path,
     mode: LockMode,
-    span: LockSpan,
     hook: impl Fn() + Send + Sync + 'static,
 ) {
-    unix_wait::before_next_kernel_wait(path, mode, span, hook);
+    unix_wait::before_next_kernel_wait(path, mode, hook);
 }
 
 #[cfg(all(target_os = "linux", feature = "model-trace", test))]
 pub(crate) fn after_next_stray(
     path: &Path,
     mode: LockMode,
-    span: LockSpan,
     hook: impl Fn() + Send + Sync + 'static,
 ) {
-    unix_wait::after_next_stray(path, mode, span, hook);
+    unix_wait::after_next_stray(path, mode, hook);
 }
 
 /// The real filesystem: a [`Vfs`] implemented as a thin passthrough over
@@ -128,7 +121,7 @@ impl OsFs {
         durability_trace::register(root)
     }
 
-    /// Records native range-lock transitions on `path` in this process.
+    /// Records native whole-file lock transitions on `path` in this process.
     ///
     /// All `OsFs` values share the sink for this path; it is released when its caller and
     /// outstanding guards or workers are gone. The caller must keep the returned sink.
@@ -137,15 +130,14 @@ impl OsFs {
         trace::register(path)
     }
 
-    /// Records the Unix waiter queue's mechanism on one path, mode and span.
+    /// Records the Unix waiter queue's mechanism on one path and mode.
     #[cfg(all(target_os = "linux", feature = "model-trace"))]
     pub fn trace_waiter_queue(
         &self,
         path: &Path,
         mode: LockMode,
-        span: LockSpan,
     ) -> io::Result<crate::model_trace::WaiterQueueTrace> {
-        unix_wait::trace_queue(path, mode, span)
+        unix_wait::trace_queue(path, mode)
     }
 }
 
@@ -340,7 +332,7 @@ fn open_exclusive(path: &Path) -> io::Result<fs::File> {
 
 /// A held [`OsFs::try_lock`] lock: a handle of its own, so the lock's holder is this guard.
 #[derive(Debug)]
-struct OsRangeLock {
+struct OsFileLock {
     file: fs::File,
     #[cfg(all(feature = "model-trace", any(windows, target_os = "linux")))]
     trace: Option<trace::Guard>,
@@ -352,9 +344,9 @@ struct OsRangeLock {
     overlapped: bool,
 }
 
-impl VfsLock for OsRangeLock {}
+impl VfsLock for OsFileLock {}
 
-impl Drop for OsRangeLock {
+impl Drop for OsFileLock {
     fn drop(&mut self) {
         // Windows releases a closed handle's locks only when the system gets to it, so a
         // successor taking the lock straight after the drop could still be refused.
@@ -607,7 +599,6 @@ fn lock_range(file: &fs::File, mode: LockMode, start: u64, len: u64, wait: bool)
         LockMode::Exclusive => libc::F_WRLCK,
     } as libc::c_short;
     lock.l_whence = libc::SEEK_SET as libc::c_short;
-    // `LockSpan` bounds a range to `i64::MAX`, which a 64-bit `off_t` holds; a narrower one refuses.
     let offset = |value: u64| {
         libc::off_t::try_from(value).map_err(|_| {
             io::Error::new(
@@ -645,53 +636,45 @@ fn lock_whole_file(file: &fs::File, mode: LockMode, wait: bool) -> io::Result<()
         LockMode::Shared => libc::LOCK_SH,
         LockMode::Exclusive => libc::LOCK_EX,
     };
-    if !wait {
-        operation |= libc::LOCK_NB;
-    }
+    operation |= libc::LOCK_NB;
     loop {
         // SAFETY: the descriptor is open for the call.
         if unsafe { libc::flock(file.as_raw_fd(), operation) } == 0 {
             return Ok(());
         }
         let error = io::Error::last_os_error();
-        if error.kind() != io::ErrorKind::Interrupted {
+        if error.kind() == io::ErrorKind::Interrupted {
+            continue;
+        }
+        if !wait || !is_contention(&error) {
             return Err(error);
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "a waiting whole-file lock polls for grantability because flock does not wake every shared waiter"
+        )]
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
 }
 
-/// Locks `span` of `file`, which is open for reading and writing, waiting for a conflicting
+/// Locks all of `file`, which is open for reading and writing, waiting for a conflicting
 /// holder if `wait`.
-fn lock_span(file: &fs::File, mode: LockMode, span: LockSpan, wait: bool) -> io::Result<()> {
-    let (start, end) = span
-        .bounds()
-        .expect("the span was validated before the file was opened");
+fn lock_file(file: &fs::File, mode: LockMode, wait: bool) -> io::Result<()> {
     #[cfg(windows)]
     {
-        lock_range(file, mode, start, end - start, wait)
+        lock_range(file, mode, 0, u64::MAX, wait)
     }
     #[cfg(target_os = "linux")]
     {
-        let len = match span {
-            LockSpan::File => 0,
-            LockSpan::Range { .. } => end - start,
-        };
-        lock_range(file, mode, start, len, wait)
+        lock_range(file, mode, 0, 0, wait)
     }
     #[cfg(all(unix, not(target_os = "linux")))]
     {
-        let _ = (start, end);
-        match span {
-            LockSpan::File => lock_whole_file(file, mode, wait),
-            LockSpan::Range { .. } => Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "byte-range locks need open-file-description locks, which this Unix lacks",
-            )),
-        }
+        lock_whole_file(file, mode, wait)
     }
 }
 
-/// Whether `e`, from taking a lock, means another holder has the span.
+/// Whether `e`, from taking a lock, means another holder has the file.
 fn is_lock_contention(e: &io::Error) -> bool {
     #[cfg(target_os = "linux")]
     {
@@ -704,24 +687,15 @@ fn is_lock_contention(e: &io::Error) -> bool {
     }
 }
 
-/// Opens the file at `path` on a handle of its own and locks `span` of it, waiting for a
+/// Opens the file at `path` on a handle of its own and locks all of it, waiting for a
 /// conflicting holder if `wait`.
-fn take_span_lock(
+fn take_file_lock(
     path: &Path,
     op: &'static str,
     mode: LockMode,
-    span: LockSpan,
     wait: bool,
     create: bool,
 ) -> VfsResult<Box<dyn VfsLock>> {
-    let Some((start, end)) = span.bounds() else {
-        return Err(VfsError::new(
-            VfsErrorKind::InvalidInput,
-            op,
-            "a range must be non-empty and end at or before LockSpan::MAX_END",
-        )
-        .with_path(path));
-    };
     let file = open_lock_file(path, false, create, false).map_err(|e| err(op, path, &e))?;
     #[cfg(all(feature = "model-trace", any(windows, target_os = "linux")))]
     let trace = if op == "lock_until" {
@@ -733,38 +707,36 @@ fn take_span_lock(
     let acquisition = trace.as_ref().map(|trace| trace.acquisition());
     #[cfg(all(feature = "model-trace", any(windows, target_os = "linux")))]
     if wait && let Some(trace) = &trace {
-        trace.request(acquisition.expect("acquisition"), mode, span);
+        trace.request(acquisition.expect("acquisition"), mode);
     }
     #[cfg(all(feature = "model-trace", any(windows, target_os = "linux")))]
     let result = if let Some(trace) = &trace
         && !wait
     {
-        trace.immediate(acquisition.expect("acquisition"), mode, span, || {
-            lock_span(&file, mode, span, wait)
+        trace.immediate(acquisition.expect("acquisition"), mode, || {
+            lock_file(&file, mode, wait)
         })
     } else {
-        lock_span(&file, mode, span, wait)
+        lock_file(&file, mode, wait)
     };
     #[cfg(not(all(feature = "model-trace", any(windows, target_os = "linux"))))]
-    let result = lock_span(&file, mode, span, wait);
+    let result = lock_file(&file, mode, wait);
     match result {
         Ok(()) => {
-            #[cfg(not(windows))]
-            let _ = (start, end);
             #[cfg(all(feature = "model-trace", any(windows, target_os = "linux")))]
             if wait && let Some(trace) = &trace {
-                trace.grant(acquisition.expect("acquisition"), span);
+                trace.grant(acquisition.expect("acquisition"));
             }
-            Ok(Box::new(OsRangeLock {
+            Ok(Box::new(OsFileLock {
                 file,
                 #[cfg(all(feature = "model-trace", any(windows, target_os = "linux")))]
                 trace: trace
                     .zip(acquisition)
-                    .map(|(trace, proc)| trace.guard(proc, span)),
+                    .map(|(trace, proc)| trace.guard(proc)),
                 #[cfg(windows)]
-                start,
+                start: 0,
                 #[cfg(windows)]
-                len: end - start,
+                len: u64::MAX,
                 #[cfg(windows)]
                 overlapped: false,
             }))
@@ -777,42 +749,31 @@ fn take_span_lock(
 }
 
 #[cfg(windows)]
-fn take_span_lock_until(
+fn take_file_lock_until(
     path: &Path,
     mode: LockMode,
-    span: LockSpan,
     deadline: Instant,
 ) -> VfsResult<Box<dyn VfsLock>> {
-    take_span_lock_until_before_cancel(path, mode, span, deadline, |_| {})
+    take_file_lock_until_before_cancel(path, mode, deadline, |_| {})
 }
 
 #[cfg(all(windows, test))]
 pub(crate) fn lock_until_before_cancel(
     path: &Path,
     mode: LockMode,
-    span: LockSpan,
     deadline: Instant,
     before_cancel: impl FnOnce(&win_sync_sys::Event),
 ) -> VfsResult<Box<dyn VfsLock>> {
-    take_span_lock_until_before_cancel(path, mode, span, deadline, before_cancel)
+    take_file_lock_until_before_cancel(path, mode, deadline, before_cancel)
 }
 
 #[cfg(windows)]
-fn take_span_lock_until_before_cancel(
+fn take_file_lock_until_before_cancel(
     path: &Path,
     mode: LockMode,
-    span: LockSpan,
     deadline: Instant,
     before_cancel: impl FnOnce(&win_sync_sys::Event),
 ) -> VfsResult<Box<dyn VfsLock>> {
-    let Some((start, end)) = span.bounds() else {
-        return Err(VfsError::new(
-            VfsErrorKind::InvalidInput,
-            "lock_until",
-            "a range must be non-empty and end at or before LockSpan::MAX_END",
-        )
-        .with_path(path));
-    };
     let file = open_lock_file(path, false, true, true).map_err(|e| err("lock_until", path, &e))?;
     #[cfg(feature = "model-trace")]
     let trace = trace::find(path);
@@ -820,13 +781,13 @@ fn take_span_lock_until_before_cancel(
     let acquisition = trace.as_ref().map(|trace| trace.acquisition());
     #[cfg(feature = "model-trace")]
     if let Some(trace) = &trace {
-        trace.bounded_request(acquisition.expect("acquisition"), mode, span);
+        trace.bounded_request(acquisition.expect("acquisition"), mode);
     }
     let result = lock_range_until_before_cancel(
         &file,
         mode,
-        start,
-        end - start,
+        0,
+        u64::MAX,
         deadline,
         before_cancel,
         |outcome| {
@@ -841,7 +802,6 @@ fn take_span_lock_until_before_cancel(
                 trace.record(
                     acquisition.expect("acquisition"),
                     true,
-                    span,
                     LockAction::Cancel { outcome },
                 );
             }
@@ -856,18 +816,17 @@ fn take_span_lock_until_before_cancel(
                 trace.record(
                     acquisition.expect("acquisition"),
                     true,
-                    span,
                     crate::model_trace::LockAction::Grant,
                 );
             }
-            Ok(Box::new(OsRangeLock {
+            Ok(Box::new(OsFileLock {
                 file,
                 #[cfg(feature = "model-trace")]
                 trace: trace
                     .zip(acquisition)
-                    .map(|(trace, proc)| trace.bounded_guard(proc, span)),
-                start,
-                len: end - start,
+                    .map(|(trace, proc)| trace.bounded_guard(proc)),
+                start: 0,
+                len: u64::MAX,
                 overlapped: true,
             }))
         }
@@ -877,7 +836,6 @@ fn take_span_lock_until_before_cancel(
                 trace.record(
                     acquisition.expect("acquisition"),
                     true,
-                    span,
                     crate::model_trace::LockAction::Expire,
                 );
             }
@@ -1504,14 +1462,14 @@ impl Vfs for OsFs {
         }
     }
 
-    fn try_lock(&self, path: &Path, mode: LockMode, span: LockSpan) -> VfsResult<Box<dyn VfsLock>> {
+    fn try_lock(&self, path: &Path, mode: LockMode) -> VfsResult<Box<dyn VfsLock>> {
         validate_path_components(path, "try_lock")?;
-        take_span_lock(path, "try_lock", mode, span, false, true)
+        take_file_lock(path, "try_lock", mode, false, true)
     }
 
-    fn lock(&self, path: &Path, mode: LockMode, span: LockSpan) -> VfsResult<Box<dyn VfsLock>> {
+    fn lock(&self, path: &Path, mode: LockMode) -> VfsResult<Box<dyn VfsLock>> {
         validate_path_components(path, "lock")?;
-        take_span_lock(path, "lock", mode, span, true, true)
+        take_file_lock(path, "lock", mode, true, true)
     }
 
     #[cfg(windows)]
@@ -1519,11 +1477,10 @@ impl Vfs for OsFs {
         &self,
         path: &Path,
         mode: LockMode,
-        span: LockSpan,
         deadline: Instant,
     ) -> VfsResult<Box<dyn VfsLock>> {
         validate_path_components(path, "lock_until")?;
-        take_span_lock_until(path, mode, span, deadline)
+        take_file_lock_until(path, mode, deadline)
     }
 
     #[cfg(unix)]
@@ -1531,21 +1488,15 @@ impl Vfs for OsFs {
         &self,
         path: &Path,
         mode: LockMode,
-        span: LockSpan,
         deadline: std::time::Instant,
     ) -> VfsResult<Box<dyn VfsLock>> {
         validate_path_components(path, "lock_until")?;
-        unix_wait::lock_until(path, mode, span, deadline)
+        unix_wait::lock_until(path, mode, deadline)
     }
 
-    fn lock_existing(
-        &self,
-        path: &Path,
-        mode: LockMode,
-        span: LockSpan,
-    ) -> VfsResult<Box<dyn VfsLock>> {
+    fn lock_existing(&self, path: &Path, mode: LockMode) -> VfsResult<Box<dyn VfsLock>> {
         validate_path_components(path, "lock_existing")?;
-        take_span_lock(path, "lock_existing", mode, span, true, false)
+        take_file_lock(path, "lock_existing", mode, true, false)
     }
 
     fn publish_new(&self, path: &Path, contents: &[u8]) -> VfsResult<()> {
@@ -1604,7 +1555,50 @@ fn boot_identity() -> VfsResult<Vec<u8>> {
     Ok(boot_id.to_le_bytes().to_vec())
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
+/// The kernel boot time, represented as the same fixed-width pair on every Apple target.
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos"))]
+fn boot_identity() -> VfsResult<Vec<u8>> {
+    // SAFETY: `sysctl` writes one `timeval` when the buffer and length describe it.
+    let mut value: libc::timeval = unsafe { std::mem::zeroed() };
+    let mut length = std::mem::size_of_val(&value);
+    let mut name = [libc::CTL_KERN, libc::KERN_BOOTTIME];
+    let result = unsafe {
+        libc::sysctl(
+            name.as_mut_ptr(),
+            name.len() as u32,
+            (&mut value as *mut libc::timeval).cast(),
+            &mut length,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if result != 0 {
+        return Err(err(
+            "boot_identity",
+            Path::new(""),
+            &io::Error::last_os_error(),
+        ));
+    }
+    if length != std::mem::size_of::<libc::timeval>() {
+        return Err(VfsError::new(
+            VfsErrorKind::Other,
+            "boot_identity",
+            "the kernel returned an incomplete boot time",
+        ));
+    }
+    let mut identity = Vec::with_capacity(16);
+    identity.extend_from_slice(&(value.tv_sec as i64).to_le_bytes());
+    identity.extend_from_slice(&(value.tv_usec as i64).to_le_bytes());
+    Ok(identity)
+}
+
+#[cfg(not(any(
+    target_os = "linux",
+    windows,
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos"
+)))]
 fn boot_identity() -> VfsResult<Vec<u8>> {
     Err(VfsError::new(
         VfsErrorKind::Unsupported,

@@ -138,9 +138,9 @@ impl SharedParticipant {
     ) -> CoordResult<CreationHold> {
         self.alive()?;
         let lock = if existing {
-            self.inner.vfs.lock_existing(path, mode, LockSpan::File)?
+            self.inner.vfs.lock_existing(path, mode)?
         } else {
-            self.inner.vfs.lock(path, mode, LockSpan::File)?
+            self.inner.vfs.lock(path, mode)?
         };
         let mut owned = self.inner.lock(&self.inner.creation)?;
         self.alive()?;

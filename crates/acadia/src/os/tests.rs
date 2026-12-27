@@ -305,7 +305,7 @@ fn metadata_follows_a_link_and_a_listing_names_it() {
 }
 
 /// A Unix entry that cannot cross the UTF-8 VFS contract makes the listing a typed refusal.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[test]
 fn a_non_utf8_directory_entry_refuses_a_listing() {
     use std::os::unix::ffi::OsStringExt;

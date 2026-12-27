@@ -17,7 +17,7 @@ use crate::coord::Waiting;
 use crate::coord::file::FileFactory;
 use crate::coord::file::reservation::Reservation;
 use crate::coord::{CoordError, Coordination, CoordinationFactory, Created};
-use crate::{Fault, FaultOp, FaultPolicy, FaultyFs, LockMode, LockSpan, Vfs, When};
+use crate::{Fault, FaultOp, FaultPolicy, FaultyFs, LockMode, Vfs, When};
 
 const INPUTS: &[u8] = b"migration: store identity unchanged";
 const OTHER_INPUTS: &[u8] = b"migration: another identity";
@@ -269,7 +269,6 @@ fn a_reservation_published_while_a_reserver_waits_refuses_it() {
             .take_lock(
                 &holder.layout().creation_lock(),
                 LockMode::Exclusive,
-                LockSpan::File,
                 Waiting::Never,
             )
             .expect("the exclusion is free");
@@ -318,7 +317,6 @@ fn a_reserver_that_waited_resumes_the_reservation_the_holder_made() {
             .take_lock(
                 &holder.layout().creation_lock(),
                 LockMode::Exclusive,
-                LockSpan::File,
                 Waiting::Never,
             )
             .expect("the exclusion is free");

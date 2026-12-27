@@ -383,11 +383,7 @@ fn abandoning_managed_creation_releases_the_resolver_lock() {
             test_timers::mpsc::recv_timeout(&entered_rx, std::time::Duration::from_secs(5))
                 .unwrap();
             participant.abandon();
-            let acquired = fs.try_lock(
-                &root.join(".names.lock"),
-                crate::LockMode::Exclusive,
-                crate::LockSpan::File,
-            );
+            let acquired = fs.try_lock(&root.join(".names.lock"), crate::LockMode::Exclusive);
             assert!(acquired.is_ok(), "{acquired:?}");
             drop(acquired.unwrap());
             let replacement_fs = backend.process();

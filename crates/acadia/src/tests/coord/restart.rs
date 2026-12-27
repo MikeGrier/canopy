@@ -7,11 +7,17 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use super::{Backend, implementations, on_every_implementation, participant, participant_on};
+#[cfg(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    windows
+))]
+use crate::OsFs;
 use crate::coord::file::restart::Standing;
 use crate::coord::{CoordError, Coordination, RestartRecognition, Trust, Untrusted};
-use crate::{
-    Fault, FaultOp, FaultPolicy, FaultyFs, MemFs, OsFs, PathMatcher, Vfs, VfsErrorKind, When,
-};
+use crate::{Fault, FaultOp, FaultPolicy, FaultyFs, MemFs, PathMatcher, Vfs, VfsErrorKind, When};
 
 fn untrusted(why: Untrusted) -> Trust {
     Trust::Untrusted(why)
@@ -257,7 +263,13 @@ fn a_fault_decorator_forwards_the_boot_identity() {
     );
 }
 
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    windows
+))]
 #[test]
 fn the_operating_system_names_this_boot_the_same_way_every_time() {
     let first = OsFs::new().boot_identity().expect("an identity");

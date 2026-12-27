@@ -476,11 +476,7 @@ fn last_process_death_requires_a_new_untrusted_epoch() {
     child.0.wait().unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
     loop {
-        match fs.try_lock(
-            &root.join(DIRECTORY).join("live.lock"),
-            LockMode::Exclusive,
-            LockSpan::File,
-        ) {
+        match fs.try_lock(&root.join(DIRECTORY).join("live.lock"), LockMode::Exclusive) {
             Ok(probe) => {
                 drop(probe);
                 break;

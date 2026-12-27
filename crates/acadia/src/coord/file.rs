@@ -20,7 +20,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
-use crate::{LockMode, LockSpan, Vfs, VfsErrorKind, VfsLock, VfsResult};
+use crate::{LockMode, Vfs, VfsErrorKind, VfsLock, VfsResult};
 
 use super::error::coord_lock_error;
 use super::{
@@ -271,26 +271,22 @@ impl FileCoordination {
         Ok(())
     }
 
-    /// Takes a lock of `mode` on `span` of `path`, waiting as `waiting` allows, and keeps it in
+    /// Takes a lock of `mode` on `path`, waiting as `waiting` allows, and keeps it in
     /// the table of holds.
     pub(crate) fn take_lock(
         &self,
         path: &Path,
         mode: LockMode,
-        span: LockSpan,
         waiting: Waiting,
     ) -> CoordResult<HoldId> {
         self.alive()?;
         let lock = match waiting {
-            Waiting::Wait => self.vfs.lock(path, mode, span)?,
+            Waiting::Wait => self.vfs.lock(path, mode)?,
             Waiting::Until(deadline) => self
                 .vfs
-                .lock_until(path, mode, span, deadline)
+                .lock_until(path, mode, deadline)
                 .map_err(coord_lock_error)?,
-            Waiting::Never => self
-                .vfs
-                .try_lock(path, mode, span)
-                .map_err(coord_lock_error)?,
+            Waiting::Never => self.vfs.try_lock(path, mode).map_err(coord_lock_error)?,
         };
         let mut table = self.holds.table()?;
         if self.holds.is_abandoned() {
@@ -304,14 +300,9 @@ impl FileCoordination {
         Ok(HoldId(id))
     }
 
-    pub(crate) fn take_existing_lock(
-        &self,
-        path: &Path,
-        mode: LockMode,
-        span: LockSpan,
-    ) -> CoordResult<HoldId> {
+    pub(crate) fn take_existing_lock(&self, path: &Path, mode: LockMode) -> CoordResult<HoldId> {
         self.alive()?;
-        let lock = self.vfs.lock_existing(path, mode, span).map_err(|error| {
+        let lock = self.vfs.lock_existing(path, mode).map_err(|error| {
             if error.kind() == VfsErrorKind::ProcessEnded {
                 CoordError::Abandoned
             } else {
