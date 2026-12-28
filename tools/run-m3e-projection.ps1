@@ -12,6 +12,7 @@ param(
     [int]$HeapGB = 12,
     [double]$TimeLimitMinutes = 240,
     [switch]$List,
+    [switch]$PrepareOnly,
     [switch]$Push
 )
 
@@ -72,6 +73,10 @@ if ($job.Model -eq 'MemFsDurabilityTrace') {
 }
 $common += @('SPECIFICATION TraceSpec', 'POSTCONDITION TraceAccepted', 'CHECK_DEADLOCK FALSE')
 [IO.File]::WriteAllText($config, (($common -join "`n") + "`n"), [Text.UTF8Encoding]::new($false))
+if ($PrepareOnly) {
+    Write-Output "prepared worker=$Worker events=$count paths=$((Get-Content $prefix -TotalCount 1 | ConvertFrom-Json).paths.Count) config=$config"
+    exit 0
+}
 
 $spec = Join-Path $repo "crates\acadia\spec\$($job.Model).tla"
 $log = Join-Path $result 'tlc.log'
