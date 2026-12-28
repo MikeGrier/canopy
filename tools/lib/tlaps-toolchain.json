@@ -1,0 +1,24 @@
+{
+  "version": "1.6.0-pre",
+  "commit": "b02ff33",
+  "asset": "tlapm-1.6.0-pre-x86_64-linux-gnu.tar.gz",
+  "url": "https://github.com/tlaplus/tlapm/releases/download/1.6.0-pre/tlapm-1.6.0-pre-x86_64-linux-gnu.tar.gz",
+  "sha256": "ad8a2d44cc23f606ec7503448390fa0a26fbfa7a5c4d32c85fa71d78af2d01e8",
+  "wslPath": "$HOME/.local/lib/tlaps/1.6.0-pre/tlapm/bin/tlapm",
+  "specs": [
+    "crates/acadia/spec/VfsDurabilityCrashTheorems.tla",
+    "crates/acadia/spec/VfsDurabilityTypeTheorems.tla",
+    "crates/acadia/spec/VfsDurabilityTheorems.tla",
+    "crates/acadia/spec/VfsDurabilitySyncTheorems.tla",
+    "crates/acadia/spec/VfsDurabilityPublicationTheorems.tla",
+    "crates/acadia/spec/VfsDurabilityAppendTheorems.tla",
+    "crates/acadia/spec/VfsDurabilityRenameTheorems.tla",
+    "crates/acadia/spec/RecordLogTheorems.tla",
+    "crates/acadia/spec/RecordLogRecursionTheorems.tla",
+    "crates/acadia/spec/RecordLogParserTheorems.tla",
+    "crates/acadia/spec/RecordLogInstanceTheorems.tla",
+    "crates/acadia/spec/RecordLogVfsTheorems.tla",
+    "crates/acadia/spec/RecordLogShapeTheorems.tla",
+    "crates/acadia/spec/RecordLogClientTheorems.tla"
+  ]
+}

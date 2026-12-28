@@ -13,7 +13,9 @@
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS
+    \* @type: Set(Int);
     Procs,
+    \* @type: Set(Int);
     Bounded
 
 ASSUME Procs # {} /\ Bounded \subseteq Procs
@@ -23,13 +25,18 @@ None == "none"
 States == {"idle", "waiting", "held", "finished", "timedout", "refused", "dead"}
 
 VARIABLES
+    \* @type: Int -> Str;
     pc,
+    \* @type: Int -> Str;
     modes,
+    \* @type: Str;
     stray,
+    \* @type: Int -> Str;
     acquisition
 
 vars == <<pc, modes, stray, acquisition>>
 
+\* @type: (Int -> a, Int, a) => Int -> a;
 Set(f, p, value) == [f EXCEPT ![p] = value]
 Held(p) == pc[p] = "held"
 Holders == {p \in Procs : Held(p)}

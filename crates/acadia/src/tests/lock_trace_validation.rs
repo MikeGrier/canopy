@@ -503,7 +503,7 @@ pub(super) fn configuration(trace: &Path) -> Result<String, String> {
     configuration_for(Model::BoundedLock, trace)
 }
 
-fn configuration_for(model: Model, trace: &Path) -> Result<String, String> {
+pub(super) fn configuration_for(model: Model, trace: &Path) -> Result<String, String> {
     let path = trace
         .to_str()
         .ok_or_else(|| format!("TLC trace path is not UTF-8: {}", trace.display()))?;
@@ -524,7 +524,7 @@ fn configuration_for(model: Model, trace: &Path) -> Result<String, String> {
         Model::RecordLog => return record_log_configuration(trace),
     };
     let properties = if model == Model::VfsDurability {
-        "PROPERTIES\n    SyncedFileSurvives\n    RenameAtomic\n    AppendKeepsSyncedPrefix\n    TruncateKnownPrefix\n    PublicationBytesDurable\n"
+        "PROPERTIES\n    SyncedFileSurvives\n    RenameAtomic\n    SyncedRenameSurvives\n    AppendKeepsSyncedPrefix\n    TruncateKnownPrefix\n    PublicationBytesDurable\n"
     } else {
         ""
     };
@@ -619,7 +619,7 @@ fn record_log_configuration(trace: &Path) -> Result<String, String> {
         .collect::<Vec<_>>()
         .join(", ");
     Ok(format!(
-        "CONSTANTS\n    TraceFile = \"{path}\"\n    MaxRecords = {}\n    PathId = 1\n    Fault = \"none\"\n    Payloads = {{{payloads}}}\n    ChecksumData = {{{data}}}\n    ValueSequences <- TraceTornSequences\n    EncodedValues = {{{values}}}\nSPECIFICATION TraceSpec\nPOSTCONDITION TraceAccepted\nPROPERTIES\n    CrashPrefix\n    TornTailRecognized\n    OpenCutsTorn\n    OpenNamesFile\n    ClearDurable\nCHECK_DEADLOCK FALSE\n",
+        "CONSTANTS\n    TraceFile = \"{path}\"\n    MaxRecords = {}\n    PathId = 1\n    Fault = \"none\"\n    Payloads = {{{payloads}}}\n    ChecksumData = {{{data}}}\n    ValueSequences <- TraceTornSequences\n    EncodedStrings = {{{values}}}\n    EncodedValues <- TraceEncodedValues\n    Token <- TraceToken\nSPECIFICATION TraceSpec\nPOSTCONDITION TraceAccepted\nPROPERTIES\n    CrashPrefix\n    TornTailRecognized\n    OpenCutsTorn\n    OpenNamesFile\n    ClearDurable\nCHECK_DEADLOCK FALSE\n",
         count + 1
     ))
 }

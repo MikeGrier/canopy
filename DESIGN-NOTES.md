@@ -43,3 +43,13 @@ cancellation that leaves the default pool unable to dispatch. Writing those call
 duplicate that argument and lose its fixes. An event the pool should watch is a `win-sync-sys`
 `Event`, from the same repository, which a wait takes without `unsafe` because it is known to be
 an event and never a mutex; acadia's `EventSignal` holds one for that reason.
+
+## A probe may edit a module that its harness extends, 2026-12-27
+
+A rule is sometimes stated in one module and checked only by a harness that extends it: the
+durability contract's `Move` states how a moved directory carries its descendants, and only the
+rename harness's tree configurations move a directory with a child. A mutant of such a rule names
+the module its edit is in with `Module`, under the harness's probe directory, and runs in the
+harness's configuration. Its `Old` text is matched in that module alone, so the mutants of the
+spec's own chain are unaffected, and the scratch copy holds the edited module in place of the
+unchanged one. Without `Module`, edits stay in the spec and its same-prefix modules, as before.

@@ -64,6 +64,44 @@ below name it unchanged.
   v0.63.0 release digest). Run it with the same pinned JDK 25 as TLC. Changing either the pinned
   version or digest is a deliberate toolchain change, never a silent upgrade.
 
+- TLAPS **1.6.0-pre**, commit `b02ff33`, is installed in WSL Ubuntu at
+  `$HOME/.local/lib/tlaps/1.6.0-pre/tlapm/bin/tlapm`. The Linux x86_64 asset is
+  `tlapm-1.6.0-pre-x86_64-linux-gnu.tar.gz`; its SHA-256 is
+  `ad8a2d44cc23f606ec7503448390fa0a26fbfa7a5c4d32c85fa71d78af2d01e8`.
+  The release tag is rolling, so pin both the asset digest and the `--version` commit.
+  [tools/run-tlaps.ps1](../../tools/run-tlaps.ps1) verifies the commit, runs with `--strict`,
+  and can install or restore the verified asset with `-Install`. Its pin is in
+  [tools/lib/tlaps-toolchain.json](../../tools/lib/tlaps-toolchain.json). The optional WSL
+  `cvc5` backend is Ubuntu package `1.3.2-1build1`; select it with `-Solver cvc5`.
+
+  Traps in this TLAPS version, each of which costs a confusing failure:
+
+  - The SMT backend mistranslates the escaped string literal `"\n"`, so any obligation that
+    mentions it fails as a backend error. Name it through a definition kept opaque
+    (`NL == "\n"` in [RecordLogRecursionTheorems.tla](../../crates/acadia/spec/RecordLogRecursionTheorems.tla))
+    and prove the few facts about the literal itself with Zenon.
+  - With `SequenceTheorems` and the induction modules (`NaturalsInduction`, `WellFoundedInduction`)
+    both in scope, `FiniteNatInductiveDef` cannot be applied: its conclusion operator is renamed in
+    the obligation. Prove recursion lemmas in a module that does not extend `SequenceTheorems`, and
+    extend that module where they are used.
+  - A hidden definition carries no type for SMT. A step that does arithmetic on one must cite the
+    fact that types it (`m \in Nat`), or even `x <= y => ~(x > y)` fails.
+  - SMT rarely finds an instantiation for a lemma whose bound variables occur only in equalities
+    (`Len(a) = m`); state such lemmas over the terms themselves (`Len(a)`), or instantiate with Zenon.
+  - No backend supports a set comprehension over two bound variables, `{e : x \in S, y \in T}`.
+    Write it as `UNION {{e : x \in S} : y \in T}`, which is the same set.
+  - SMT cannot show that the brace literals `"{"` and `"}"` are strings, though it tells them apart
+    from other literals; such facts come from an assumption, cited through Zenon.
+  - An instantiated module's operators keep the instance prefix when expanded: `Walk` under
+    `Vfs == INSTANCE VfsDurability` uses `Vfs!Cardinality`, which must be equated with `Cardinality`
+    (Zenon, `DEF Vfs!Cardinality, Cardinality`) before facts about the latter apply.
+  - Only named assumptions can be cited; name any assumption a proof needs.
+  - Two instances of one module with identical substitutions are unrelated to the provers: `Vfs!X`
+    and `VA!X` are equal only after both are expanded down to shared terms (`DEF Vfs!X, VA!X, ...`).
+  - A theorem of an instantiated module holds only under that instance's assumptions, and TLAPS
+    makes the user prove them: cite a theorem stating them in the instance's own names (`VA!...`)
+    beside every `VA!` theorem, or the step fails with the theorem listed but unusable.
+
 **Run a spec** with [tools/run-tlc.ps1](../../tools/run-tlc.ps1):
 
 ```powershell
@@ -104,6 +142,11 @@ a breadth-first run and proves nothing; it requires a time limit and refuses `-P
 liveness. A time-limited run writes its output to the log only and prints the tail when it ends.
 Breadth-first search finds shallow defects that simulation can miss for half an hour, and
 simulation reaches depths breadth-first never will, so a hunt runs both.
+
+Stopping the shell that runs `run-tlc.ps1` does not stop TLC: its `java` process keeps running, and
+an unbounded run left that way saturates the host (it has starved WSL until its VM could not start).
+Bound a run with `-TimeLimitMinutes` rather than stopping it, and if one must be stopped, find its
+`java` process by the configuration on its command line and stop that process by id.
 
 `-Profile` runs a publication configuration through the generated action-split relation. The
 runner passes the `SharedPublication.tla` beside the requested spec to the generator, so an
@@ -311,7 +354,8 @@ changes. A full probe run belongs with the full sweep.
 The mutants of a spec are data: `<spec dir>/probes/<Name>/*.psd1`, one file per subject, each
 mutant a name, a base configuration, the one property that must fail and an `Old`/`New` text
 edit. [tools/run-probes.ps1](../../tools/run-probes.ps1) runs them, `-Parallel` at a time, and its
-header describes every field:
+header describes every field. A rule stated in one module but checked only by a harness that extends
+it is probed under the harness, with `Module` naming the module the edit is in:
 
 ```powershell
 pwsh tools/run-probes.ps1 -Spec crates/canopy/spec/<Name>.tla -Check

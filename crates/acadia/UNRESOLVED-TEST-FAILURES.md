@@ -14,3 +14,14 @@ The affected tests are `tests::conformance::mem_an_unnamed_chain_is_lost_from_it
 `tests::mem_model::mem_model_moved_directory_does_not_name_its_unnamed_child`,
 `tests::mem_model::mem_model_carried_snapshots_and_unnamed_children`, and
 `tests::mem_model::mem_model_normal_write_sync_and_removal_traces`.
+
+## 2026-12-27 16:31:12 -05:00 -- Notify waits time out under a loaded feature-enabled run
+
+In the feature-enabled Acadia suite (`--features model-trace,test-support`), two notify tests failed
+on a ten-second wall-clock wait while the suite's TLC trace validations were running alongside them:
+`coord::shared::state::exclusion::notify::tests::dropping_notices_inside_a_selected_batch_does_not_cancel_its_rings`
+(the `started` receive in `src/tests.rs` returned `Timeout`) and
+`coord::shared::state::exclusion::notify::tests::a_panicking_retired_vfs_does_not_stop_the_poller`
+("the shared poller stopped: Timeout"). Both passed when rerun on their own. The waits are real-time
+bounds, so host load alone can exceed them; whether a slow poller start is also involved is not
+established.

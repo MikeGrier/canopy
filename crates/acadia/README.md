@@ -198,6 +198,153 @@ parallelism (default `4`). The module is built externally from upstream source, 
 The build may report BTF generation skipped because WSL does not ship `vmlinux`; it preserves the
 running kernel's BTF module-layout option, so the module struct still matches.
 
+### Inductive proof harness
+
+Run the finite arbitrary-state harnesses and exact action-obligation checks with:
+
+```powershell
+pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/VfsDurabilityProof.tla -Tier item -FailFast
+pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/RecordLogProof.tla -Tier item -FailFast
+```
+
+[VfsDurabilityProof.tla](spec/VfsDurabilityProof.tla) and [RecordLogProof.tla](spec/RecordLogProof.tla)
+separate initiation from one-step consecution over arbitrary states. Their controls must violate the
+baseline invariant; their obligations configurations check the extracted action consequents beside
+the named client properties on the exact models. The record-log baseline omits frame append to keep
+its domain small; the framing proof adds frame values and stronger invariants. The Vfs three-path
+obligations configuration is milestone-tier; run it explicitly with
+`pwsh tools/run-tlc.ps1 -Spec crates/acadia/spec/VfsDurabilityProof.tla -Config crates/acadia/spec/VfsDurabilityProof-Obligations.cfg`.
+
+The truncate proof calibrates that harness with a local arbitrary domain: one file at a time,
+known and torn values, and all cuts from zero through extension. Its mutant retains the tail after
+a strict interior cut; its witnesses require zero, boundary, interior and extension cases.
+
+```powershell
+pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/VfsDurabilityTruncateProof.tla -FailFast
+pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/VfsDurabilityTruncateCheck.tla -FailFast
+pwsh tools/run-apalache.ps1 -Spec crates/acadia/spec/VfsDurabilityTruncateApalache.tla -Command check -Init TruncateArbitraryInit -Next TruncateProofNext -Invariant TruncateProofInvariant -Length 1 -Config crates/acadia/spec/VfsDurabilityTruncateApalache-Three.cfg -HeapGB 4
+```
+
+The synced-file proof checks settled live data, durable data and parent names separately. Its
+arbitrary domain includes a child whose parent name is not durable, and the existing
+`file-sync-skips-data` control must violate both the invariant and the named theorem.
+
+```powershell
+pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/VfsDurabilitySyncProof.tla -FailFast
+pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/VfsDurabilitySyncCheck.tla -FailFast
+pwsh tools/run-apalache.ps1 -Spec crates/acadia/spec/VfsDurabilitySyncApalache.tla -Command check -Init SyncArbitraryInit -Next SyncApalacheNext -Invariant SyncInvariant -Length 1 -Config crates/acadia/spec/VfsDurabilitySyncApalache.cfg -HeapGB 4
+```
+
+The publication proof separates a surviving target name from independent staging leftovers. It
+checks the existing `publish-skips-data` control and explicitly witnesses the new name, the old
+durable name, and a staging sibling surviving while the target is absent.
+
+```powershell
+pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/VfsDurabilityPublicationProof.tla -FailFast
+pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/VfsDurabilityPublicationCheck.tla -FailFast
+pwsh tools/run-apalache.ps1 -Spec crates/acadia/spec/VfsDurabilityPublicationApalache.tla -Command check -Init PublicationStagingInit -Next PublicationCrashNext -Invariant PublicationProofInvariant -Length 1 -Config crates/acadia/spec/VfsDurabilityPublicationApalache-Staging.cfg -HeapGB 4
+```
+
+The append proof checks the synced prefix and the bound on an indeterminate tail. It includes known,
+partial and torn crash outcomes, a synced torn prefix, and the existing `append-loses-prefix`
+control. The arbitrary domain checks the full exact next relation; Apalache uses a targeted append
+driver and explicit crash states.
+
+```powershell
+pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/VfsDurabilityAppendProof.tla -FailFast
+pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/VfsDurabilityAppendCheck.tla -FailFast
+pwsh tools/run-apalache.ps1 -Spec crates/acadia/spec/VfsDurabilityAppendApalache.tla -Command check -Init AppendArbitraryInit -Next AppendFileStep -Invariant AppendProofInvariant -Length 1 -Config crates/acadia/spec/VfsDurabilityAppendApalache-Three.cfg -HeapGB 4
+```
+
+The rename proof checks ordinary file moves, directory-root pairs and descendant pairs separately.
+It also checks that an empty append preserves `rename-write`, file sync settles it to `rename`, and
+parent sync installs the recorded data. The existing destination-mixing control must fail.
+
+```powershell
+pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/VfsDurabilityRenameProof.tla -FailFast
+pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/VfsDurabilityRenameInteraction.tla -FailFast
+pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/VfsDurabilityRenameCheck.tla -FailFast
+```
+
+The record-log framing proof distinguishes complete frames, every proper prefix, a failing final
+checksum, a failing middle checksum and a legacy frame. It checks `TornTailRecognized` on the exact
+recursive parser; the finite Apalache projection checks the same framing lemma and its checksum
+control. Trace configurations supply encoded record histories as `Seq(Str)` and a token primitive;
+exhaustive configurations leave token evaluation disabled.
+
+```powershell
+pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/RecordLogFramingProof.tla -FailFast
+pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/RecordLogApalacheCheck.tla -FailFast
+pwsh tools/run-apalache.ps1 -Spec crates/acadia/spec/RecordLog.tla -Command typecheck -HeapGB 4
+pwsh tools/run-apalache.ps1 -Spec crates/acadia/spec/RecordLogApalache.tla -Command check -Init Init -Next ApalacheStep -Invariant FramingLemma -Length 0 -Config crates/acadia/spec/RecordLogApalache-Framing.cfg -HeapGB 4
+```
+
+The crash-prefix proof checks acknowledged records, attempted history and the durable prefix across
+arbitrary states. It separately checks the Vfs append theorem and post-crash framing, and witnesses
+synced-only, complete-unacknowledged and torn crash outcomes. The `append-without-sync` control
+must violate both the invariant and the named theorem.
+
+```powershell
+pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/RecordLogCrashProof.tla -FailFast
+pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/RecordLogCrashCheck.tla -FailFast
+pwsh tools/run-apalache.ps1 -Spec crates/acadia/spec/RecordLogCrashApalache.tla -Command check -Init ProofLaterInit -Next ProofCrashStep -Invariant ProofInvariant -Length 1 -Config crates/acadia/spec/RecordLogCrashApalache-Crash.cfg -HeapGB 4
+pwsh tools/run-apalache.ps1 -Spec crates/acadia/spec/RecordLogCrashApalache.tla -Command check -Init BoundedArbitraryInit -Next ProofSyncStep -Invariant BoundedSyncInvariant -Length 1 -Config crates/acadia/spec/RecordLogCrashApalache-BoundedArbitrary.cfg -HeapGB 4
+```
+
+### Proof scale sweep
+
+Run [run-acadia-proof-scale.ps1](../../tools/run-acadia-proof-scale.ps1) to generate and check
+the proof projections at increasing sizes. The Vfs levels use 3 paths/3 bytes, 5 paths/8 bytes,
+and 8 paths/16 bytes; record-log levels use 1, 2 and 3 records (11, 22 and 33 bytes). The
+interaction case checks all four steps. The sweep retains each case's exact TLC comparison and
+can also run the existing negative controls and baseline comparisons.
+
+```powershell
+pwsh tools/run-acadia-proof-scale.ps1 -Mode scale -Levels '1,2,3' -TlcScale
+pwsh tools/run-acadia-proof-scale.ps1 -Mode tlc -TlcTimeoutSeconds 600
+pwsh tools/run-acadia-proof-scale.ps1 -Mode tlcscale -Levels 3 -Filter 'sync,append'
+pwsh tools/run-acadia-proof-scale.ps1 -Mode scale -Levels 3 -Filter 'framing,crash' -TlcScale
+```
+
+`-List` prints the cases, `-FailFast` stops on the first failure, and `-Report` selects the JSON
+report path. Generated configurations and per-case logs stay under `.scratch/acadia-proof-scale/`.
+Apalache timeouts and TLC timeouts are recorded as such, never as passes; higher levels for that
+case are skipped after a timeout so the remaining projections can still run.
+
+### Bounded-lock proof
+
+[BoundedLock.tla](spec/BoundedLock.tla) is finite and typed, so
+[BoundedLockProof.tla](spec/BoundedLockProof.tla) uses that exact model directly in Apalache.
+The arbitrary TLC domain has three processes, two bounded; the scale configurations use eight
+and sixteen processes, with four and eight bounded. The proof checks holder compatibility,
+timeout action consequents, and the spent owner versus pending acquisition of a stray hold.
+The negative controls must fail.
+
+```powershell
+pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/BoundedLockProof.tla -Tier item -FailFast
+pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/BoundedLockProofCheck.tla -FailFast
+pwsh tools/run-apalache.ps1 -Spec crates/acadia/spec/BoundedLockProof.tla -Command check -Init ProofArbitraryInit -Next ProofNext -Invariant ProofInvariant -Length 1 -Config crates/acadia/spec/BoundedLockProof-Scale.cfg -HeapGB 4
+pwsh tools/run-apalache.ps1 -Spec crates/acadia/spec/BoundedLockProof.tla -Command check -Init ProofArbitraryInit -Next ProofNext -Invariant ProofInvariant -Length 1 -Config crates/acadia/spec/BoundedLockProof-Scale-16.cfg -HeapGB 4
+```
+
+The broad scale configurations are evidence-tier for TLC; use Apalache for those sizes. The
+fixed timeout and negative-control configurations remain item-tier and are checked by TLC too.
+
+### TLAPS proofs
+
+[run-tlaps.ps1](../../tools/run-tlaps.ps1) runs the pinned TLAPS release under WSL Ubuntu with
+`--strict`; any unproved obligation fails the command. It verifies the pinned commit before running
+and can restore the verified asset with `-Install`. The proof modules are listed in
+[tlaps-toolchain.json](../../tools/lib/tlaps-toolchain.json).
+An open proof stays in the default strict run, so the gate fails until it is finished; what the
+modules prove is in [DESIGN-NOTES.md](DESIGN-NOTES.md#tlaps-proof-gate-and-supported-recursion).
+
+```powershell
+pwsh tools/run-tlaps.ps1 -List
+pwsh tools/run-tlaps.ps1
+pwsh tools/check-run-tlaps.ps1
+```
+
 ## Example
 
 ```rust
@@ -283,3 +430,30 @@ Rust 1.98.
 ## License
 
 MIT
+
+### Apalache durability projections
+
+[VfsDurabilityApalache.tla](spec/VfsDurabilityApalache.tla) and
+[RecordLogApalache.tla](spec/RecordLogApalache.tla) are separate finite projections; the exact
+contracts remain the TLC oracle. The Vfs projection supplies an ancestor closure and zero padding,
+and enumerates crash choices over a finite node domain. The record-log projection bounds framing and
+parsing to three records and uses the explicit frame and legacy line lengths. Its Apalache action
+check drives `Open` separately from the full next relation, which TLC cross-checks against the exact
+model. The Vfs TLC comparison checks the full next relation for one and two paths; three-path
+configurations compare non-crash actions and per-path crash choices. The record projection's full
+next relation is not an Apalache gate: inlining its Vfs crash choices exhausted the checker heap
+in the frame-valued configuration.
+
+```powershell
+pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/VfsDurabilityApalacheCheck.tla -FailFast
+pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/RecordLogApalacheCheck.tla -FailFast
+pwsh tools/run-apalache.ps1 -Spec crates/acadia/spec/VfsDurabilityApalache.tla -Command typecheck -HeapGB 4
+pwsh tools/run-apalache.ps1 -Spec crates/acadia/spec/VfsDurabilityApalache.tla -Command check -Init Init -Next Next -Invariant TypeOK -Length 1 -Config crates/acadia/spec/VfsDurabilityApalache.cfg -HeapGB 4
+pwsh tools/run-apalache.ps1 -Spec crates/acadia/spec/RecordLogApalache.tla -Command typecheck -HeapGB 4
+pwsh tools/run-apalache.ps1 -Spec crates/acadia/spec/RecordLogApalache.tla -Command check -Init Init -Next ApalacheStep -Invariant BoundedInvariant -Length 1 -Config crates/acadia/spec/RecordLogApalache.cfg -HeapGB 4
+pwsh tools/run-apalache.ps1 -Spec crates/acadia/spec/RecordLogApalache.tla -Command check -Init Init -Next ApalacheStep -Invariant FramingInvariant -Length 0 -Config crates/acadia/spec/RecordLogApalache.cfg -HeapGB 4
+```
+
+The `-Control` configurations are negative controls: use the corresponding `BoundedMutant` and
+expect Apalache exit `12`. The exact record-log typing gaps remain separate work; the projection
+is typed and checked independently.

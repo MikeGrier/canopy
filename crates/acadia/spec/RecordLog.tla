@@ -22,69 +22,80 @@ CONSTANTS
     \* Exhaustive byte sequences; trace configurations instead supply encoded histories.
     \* @type: Set(Seq(Str));
     ValueSequences,
-    \* @type: Set(Str);
-    EncodedValues
+    \* Concrete frame byte sequences; the trace adapter decodes index histories.
+    \* @type: Set(Seq(Str));
+    EncodedValues,
+    \* @type: (Int) => Str;
+    Token(_)
 
 LogPaths == {PathId}
 LogPath == PathId
 LogParents == [p \in LogPaths |-> 0]
+\* @type: Set({from: Int, to: Int, pairs: Set({old: Int, new: Int})});
+LogMoves == {move \in {[from |-> PathId, to |-> PathId,
+    pairs |-> {[old |-> PathId, new |-> PathId]}]} : FALSE}
+\* @type: Set(Int);
+LogStaging == {p \in LogPaths : FALSE}
 DefaultPayloads == {"A", "B"}
 Hex == {"0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
         "a", "b", "c", "d", "e", "f"}
 
-ASSUME MaxRecords \in Nat /\ MaxRecords > 0
-ASSUME PathId \in Nat \ {0}
+ASSUME MaxRecordsPositive == MaxRecords \in Nat /\ MaxRecords > 0
+ASSUME PathIdPositive == PathId \in Nat \ {0}
 ASSUME Fault \in {"none", "append-without-sync", "checksum-accepts-torn", "legacy", "corrupt"}
 ASSUME Payloads # {}
+\* A payload is one string token and never the line terminator, so frames parse back to it.
+ASSUME PayloadsAreTokens == Payloads \subseteq STRING /\ "\n" \notin Payloads
+\* True of the language; stated because the proof backends cannot read these literals.
+ASSUME UnreadableLiteralsAreStrings == {"\n", "{", "}"} \subseteq STRING
+\* The log holds at most MaxRecords frames of eleven tokens, so no configured value is longer.
+ASSUME ConfiguredValuesFitTheLog ==
+    \A v \in ValueSequences \cup EncodedValues : v \in Seq(STRING) /\ Len(v) <= 11 * MaxRecords
 
+\* @type: (Str) => Seq(Str);
 Checksum(payload) ==
     IF payload = "A" THEN <<"e", "1", "6", "d", "c", "d", "e", "e">>
     ELSE IF payload = "B" THEN <<"f", "2", "3", "d", "3", "e", "1", "a">>
     ELSE IF payload = "C" THEN <<"0", "0", "5", "6", "b", "d", "1", "9">>
     ELSE <<"c", "0", "0", "0", "0", "0", "0", "0">>
+\* @type: (Str) => Seq(Str);
 Line(payload) == Checksum(payload) \o <<" ", payload>>
+\* @type: (Str) => Seq(Str);
 Frame(payload) == Line(payload) \o <<"\n">>
+\* @type: Seq(Str);
 ZeroLine == <<"0", "0", "0", "0", "0", "0", "0", "0", " ", "A">>
 ZeroFrame == ZeroLine \o <<"\n">>
+\* @type: Seq(Str);
 LegacyFrame == <<"{", "o", "l", "d", "}", "\n">>
 
-RECURSIVE Framed(_, _)
+\* Recursive functions keep the parser importable by TLAPS.
+\* @type: (Seq(Str)) => Seq(Str);
+Frames(records) ==
+    LET frames[k \in 0..Len(records)] ==
+        IF k = 0 THEN <<>> ELSE frames[k - 1] \o Frame(records[k])
+    IN frames[Len(records)]
+
+\* @type: (Int, Seq(Str)) => Set(Seq(Str));
 Framed(n, bytes) ==
-    IF n = 0 THEN {bytes}
-    ELSE {bytes} \cup UNION {Framed(n - 1, bytes \o Frame(payload)) : payload \in Payloads}
+    IF n <= 0 THEN {bytes}
+    ELSE LET framed[k \in 0..n] ==
+                IF k = 0 THEN {bytes}
+                ELSE framed[k - 1] \cup UNION {{v \o Frame(p) : v \in framed[k - 1]} : p \in Payloads}
+         IN framed[n]
+\* @type: (Seq(Str)) => Set(Seq(Str));
 Prefixes(bytes) == {IF n = 0 THEN <<>> ELSE SubSeq(bytes, 1, n) : n \in 0..Len(bytes)}
+\* @type: Set(Seq(Str));
 DefaultValueSequences == IF EncodedValues # {} THEN {} ELSE
     UNION {Prefixes(bytes) : bytes \in Framed(MaxRecords, <<>>)}
 
+\* @type: (Str) => Int;
 Digit(c) ==
     CASE c = "0" -> 0 [] c = "1" -> 1 [] c = "2" -> 2 [] c = "3" -> 3 [] c = "4" -> 4
       [] c = "5" -> 5 [] c = "6" -> 6 [] c = "7" -> 7 [] c = "8" -> 8 [] c = "9" -> 9
-RECURSIVE Number(_)
-Number(value) == IF Len(value) = 0 THEN 0 ELSE IF Len(value) = 1 THEN Digit(value)
-    ELSE Number(SubSeq(value, 1, Len(value) - 1)) * 10 + Digit(SubSeq(value, Len(value), Len(value)))
-DigitString(n) ==
-    CASE n = 0 -> "0" [] n = 1 -> "1" [] n = 2 -> "2" [] n = 3 -> "3" [] n = 4 -> "4"
-      [] n = 5 -> "5" [] n = 6 -> "6" [] n = 7 -> "7" [] n = 8 -> "8" [] n = 9 -> "9"
-RECURSIVE NumberString(_)
-NumberString(n) == IF n < 10 THEN DigitString(n)
-    ELSE NumberString(n \div 10) \o DigitString(n % 10)
-Token(index) == "P" \o NumberString(index)
+\* @type: (Int) => Str;
+UnusedToken(index) == CHOOSE token \in {s \in {"P"} : FALSE} : TRUE
 
-RECURSIVE DecodeAt(_, _, _, _)
-DecodeAt(value, pos, current, records) ==
-    IF pos > Len(value) THEN IF current = 0 THEN records ELSE Append(records, Token(current))
-    ELSE LET c == SubSeq(value, pos, pos)
-         IN IF c = "~" THEN
-                IF current = 0 THEN DecodeAt(value, pos + 1, 0, records)
-                ELSE DecodeAt(value, pos + 1, 0, Append(records, Token(current)))
-            ELSE DecodeAt(value, pos + 1, current * 10 + Digit(c), records)
-Decode(value) == DecodeAt(value, 1, 0, <<>>)
-
-RECURSIVE Frames(_)
-Frames(records) ==
-    IF Len(records) = 0 THEN <<>>
-    ELSE Frame(Head(records)) \o Frames(Tail(records))
-
+\* @type: Set(Seq(Str));
 LogValues == {<<>>, <<"0">>} \cup
     (IF Fault = "checksum-accepts-torn" THEN {ZeroFrame}
      ELSE IF Fault = "legacy" THEN {LegacyFrame}
@@ -92,7 +103,7 @@ LogValues == {<<>>, <<"0">>} \cup
      ELSE {}) \cup
     ValueSequences \cup
     (IF ValueSequences = {} /\ EncodedValues = {} THEN DefaultValueSequences ELSE {}) \cup
-    UNION {Prefixes(Frames(Decode(value))) : value \in EncodedValues}
+    UNION {Prefixes(value) : value \in EncodedValues}
 
 VARIABLES
     \* @type: Int -> {kind: Str, value: Seq(Str), tail: Bool, limit: Int};
@@ -121,40 +132,53 @@ VARIABLES
 
 Vfs == INSTANCE VfsDurability WITH
     Paths <- LogPaths, Values <- LogValues, ParentTable <- LogParents,
-    Moves <- {}, Staging <- {}, NoStaleData <- TRUE, Control <- "none",
+    Moves <- LogMoves, Staging <- LogStaging, NoStaleData <- TRUE, Control <- "none",
     live <- vfsLive, durable <- vfsDurable, synced <- vfsSynced,
     pending <- vfsPending, same <- vfsSame, staging <- vfsStaging
 
 vfsVars == <<vfsLive, vfsDurable, vfsSynced, vfsPending, vfsSame, vfsStaging>>
 vars == <<vfsVars, history, acknowledged, opened, phase, observed>>
 
+\* @type: (Seq(Str), Str, Int) => {records: Seq(Str), status: Str, cut: Int};
 Result(records, status, cut) == [records |-> records, status |-> status, cut |-> cut]
+\* @type: {records: Seq(Str), status: Str, cut: Int};
 EmptyRead == Result(<<>>, "ok", 0)
+\* @type: (Seq(Str), Seq(Str)) => Bool;
 Prefix(prefix, value) == Vfs!Prefix(prefix, value)
 
+\* @type: (Seq(Str), Bool) => Bool;
 ChecksumOK(line, acceptTorn) ==
     (\E payload \in Payloads : line = Line(payload))
     \/ (acceptTorn /\ line = ZeroLine)
 
+\* @type: (Seq(Str)) => Bool;
 ChecksumStart(line) == line # <<>> /\ line[1] \in Hex
+\* @type: (Seq(Str)) => Str;
 PayloadOf(line) == line[10]
 
-RECURSIVE Lines(_, _, _, _)
+\* @type: (Seq(Str), Int, Seq(Str), Bool) => {records: Seq(Str), status: Str, cut: Int};
 Lines(bytes, pos, records, acceptTorn) ==
     IF pos > Len(bytes) THEN Result(records, "ok", pos - 1)
-    ELSE LET ends == {i \in pos..Len(bytes) : bytes[i] = "\n"}
-         IN IF ends = {} THEN
-                LET line == SubSeq(bytes, pos, Len(bytes))
-                IN IF pos = 1 /\ ~ChecksumStart(line) THEN Result(records, "legacy", 0)
-                   ELSE Result(records, "torn", pos - 1)
-            ELSE LET end == CHOOSE i \in ends : \A j \in ends : i <= j
-                     line == SubSeq(bytes, pos, end - 1)
-                 IN IF pos = 1 /\ ~ChecksumStart(line) THEN Result(records, "legacy", 0)
-                    ELSE IF ChecksumOK(line, acceptTorn) THEN
-                         Lines(bytes, end + 1, Append(records, PayloadOf(line)), acceptTorn)
-                    ELSE IF end = Len(bytes) THEN Result(records, "torn", pos - 1)
-                    ELSE Result(records, "corrupt", pos - 1)
+    ELSE LET
+                \* @type: () => (Int -> {records: Seq(Str), status: Str, cut: Int});
+                parse[k \in pos..Len(bytes) + 1] ==
+                IF k > Len(bytes) THEN Result(<<>>, "ok", Len(bytes))
+                ELSE LET ends == {i \in k..Len(bytes) : bytes[i] = "\n"}
+                     IN IF ends = {} THEN
+                            LET line == SubSeq(bytes, k, Len(bytes))
+                            IN IF k = 1 /\ ~ChecksumStart(line) THEN Result(<<>>, "legacy", 0)
+                               ELSE Result(<<>>, "torn", k - 1)
+                        ELSE LET end == CHOOSE i \in ends : \A j \in ends : i <= j
+                                 line == SubSeq(bytes, k, end - 1)
+                             IN IF k = 1 /\ ~ChecksumStart(line) THEN Result(<<>>, "legacy", 0)
+                                ELSE IF ChecksumOK(line, acceptTorn) THEN
+                                    Result(<<PayloadOf(line)>> \o parse[end + 1].records,
+                                           parse[end + 1].status, parse[end + 1].cut)
+                                ELSE IF end = Len(bytes) THEN Result(<<>>, "torn", k - 1)
+                                ELSE Result(<<>>, "corrupt", k - 1)
+         IN Result(records \o parse[pos].records, parse[pos].status, parse[pos].cut)
 
+\* @type: ({kind: Str, value: Seq(Str), tail: Bool, limit: Int}, Bool) => {records: Seq(Str), status: Str, cut: Int};
 ReadData(data, acceptTorn) ==
     IF data.kind \in {"absent", "none"} THEN EmptyRead
     ELSE LET known == Lines(data.value, 1, <<>>, acceptTorn)
@@ -162,9 +186,22 @@ ReadData(data, acceptTorn) ==
             ELSE IF acceptTorn THEN Result(Append(known.records, "A"), "ok", Len(data.value))
             ELSE Result(known.records, "torn", known.cut)
 
+\* @type: ({kind: Str, value: Seq(Str), tail: Bool, limit: Int}) => {records: Seq(Str), status: Str, cut: Int};
 Read(node) == ReadData(node, Fault = "checksum-accepts-torn")
+\* A torn file is stated on its frames, never through the reader it is used to check: after k
+\* valid frames comes one final line that is not a frame, unless it is a first line without a
+\* checksum, which is a legacy file.
+\* @type: (Seq(Str), Int) => Bool;
+TornAfter(v, k) ==
+    /\ 11 * k < Len(v)
+    /\ \A j \in 1..k : \E p \in Payloads : SubSeq(v, 11 * (j - 1) + 1, 11 * j) = Frame(p)
+    /\ \A i \in (11 * k + 1)..(Len(v) - 1) : v[i] # "\n"
+    /\ \A p \in Payloads : SubSeq(v, 11 * k + 1, Len(v)) # Frame(p)
+    /\ ~(k = 0 /\ v[1] \notin Hex)
+\* @type: ({kind: Str, value: Seq(Str), tail: Bool, limit: Int}) => Bool;
 RawTorn(node) == node.kind = "file" /\
-    (IF node.tail /\ node.limit > 0 THEN TRUE ELSE ReadData(node, FALSE).status = "torn")
+    \/ node.tail /\ node.limit > 0
+    \/ \E k \in 0..(Len(node.value) \div 11) : TornAfter(node.value, k)
 Current == Read(vfsLive[LogPath])
 DurableRecords == Read(vfsSynced[LogPath]).records
 
@@ -280,31 +317,41 @@ TypeOK ==
     /\ observed.status \in {"ok", "torn", "corrupt", "legacy"}
     /\ observed.cut \in 0..Vfs!MaxLen
 
+\* The state and action consequents are exposed separately for induction.
+\* Named temporal bodies stay explicit so TLC reports the client property on violations.
+CrashPrefixStep ==
+    LET after == Read(vfsLive'[LogPath])
+    IN /\ Prefix(DurableRecords, after.records)
+       /\ Prefix(acknowledged, after.records)
+       /\ Prefix(after.records, history)
+       /\ after.status \in {"ok", "torn"}
+       /\ (RawTorn(vfsLive'[LogPath]) => after.status = "torn")
+
 \* Audience: client. A crash leaves synced records and a prefix of later records; a final torn record is recognised.
 \* Shows through: a crash preserves acknowledged appends and never presents a torn line as complete.
-CrashPrefix ==
-    [][Crash =>
-        LET after == Read(vfsLive'[LogPath])
-        IN /\ Prefix(DurableRecords, after.records)
-           /\ Prefix(acknowledged, after.records)
-           /\ Prefix(after.records, history)
-           /\ after.status \in {"ok", "torn"}
-           /\ (RawTorn(vfsLive'[LogPath]) => after.status = "torn")
-    ]_vars
+CrashPrefix == [][Crash => CrashPrefixStep]_vars
+
+TornTailState == RawTorn(vfsLive[LogPath]) => Current.status = "torn"
 
 \* Audience: client. A final failing checksum or incomplete line is torn, never a complete record.
 \* Shows through: a torn final line is reported as torn and is cut only at its start on open.
-TornTailRecognized ==
-    [] (RawTorn(vfsLive[LogPath]) => Current.status = "torn")
+TornTailRecognized == [] (RawTorn(vfsLive[LogPath]) => Current.status = "torn")
+
+OpenCutStep ==
+    (Open /\ observed'.status = "torn") =>
+        vfsLive'[LogPath] = Vfs!File(Vfs!Known(
+            IF observed'.cut = 0 THEN <<>> ELSE SubSeq(vfsLive[LogPath].value, 1, observed'.cut)))
+SyncCutStep == SyncCut => vfsSynced'[LogPath] = Vfs!Known(vfsLive'[LogPath].value)
 
 \* Audience: client. Opening cuts a torn tail and syncs the cut before it returns.
 \* Shows through: a cut starts at the first byte of the torn line and its sync makes the prefix durable.
-OpenCutsTorn ==
-    [][ /\ (Open /\ observed'.status = "torn") =>
-            vfsLive'[LogPath] = Vfs!File(Vfs!Known(
-                IF observed'.cut = 0 THEN <<>> ELSE SubSeq(vfsLive[LogPath].value, 1, observed'.cut)))
-        /\ SyncCut => vfsSynced'[LogPath] = Vfs!Known(vfsLive'[LogPath].value)
-    ]_vars
+OpenCutsTorn == [][OpenCutStep /\ SyncCutStep]_vars
+
+SyncCreateStep ==
+    SyncCreate =>
+        /\ vfsLive'[LogPath] = Vfs!File(Vfs!Known(<<>>))
+        /\ vfsDurable'[LogPath] = vfsLive'[LogPath]
+        /\ vfsSame'[LogPath]
 
 \* Audience: client. Opening a missing log durably names the file it creates.
 \* Shows through: a successful open leaves the empty file and its name synced.
@@ -314,6 +361,13 @@ OpenNamesFile ==
         /\ vfsDurable'[LogPath] = vfsLive'[LogPath]
         /\ vfsSame'[LogPath]
     ]_vars
+
+SyncClearStep ==
+    SyncClear =>
+        /\ vfsLive'[LogPath] = Vfs!File(Vfs!Known(<<>>))
+        /\ vfsSynced'[LogPath] = Vfs!Known(<<>>)
+        /\ vfsDurable'[LogPath] = vfsLive'[LogPath]
+        /\ acknowledged' = <<>>
 
 \* Audience: client. Clear durably empties the log.
 \* Shows through: clear's sync leaves an empty named file and no acknowledged records.

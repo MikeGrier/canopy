@@ -172,6 +172,25 @@ fn vfs_durability_replay_dispatches_accepted_and_rejected_contract_traces() {
 }
 
 #[test]
+fn record_log_configuration_supplies_typed_histories_and_token_encoding() {
+    let dir = artifact_dir().unwrap();
+    let file = dir.join("typed-histories.ndjson");
+    std::fs::write(
+        &file,
+        concat!(
+            "{\"model\":\"RecordLog\",\"event\":\"Append\",\"payload\":\"A\",\"checksum\":\"e16dcdee\",\"index\":1}\n",
+            "{\"model\":\"RecordLog\",\"event\":\"Append\",\"payload\":\"B\",\"checksum\":\"f23d3e1a\",\"index\":12}\n"
+        ),
+    )
+    .unwrap();
+    let config = runner::configuration_for(runner::Model::RecordLog, &file).unwrap();
+    assert!(config.contains("Token <- TraceToken"));
+    assert!(config.contains("EncodedValues <- TraceEncodedValues"));
+    assert!(config.contains("EncodedStrings = {\"~1\", \"~12\", \"~1~12\"}"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn record_log_memfs_operations_replay_against_the_record_contract() {
     let Some(tlc) = Tlc::for_test() else { return };
     let fs = MemFs::new();

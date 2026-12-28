@@ -1647,3 +1647,319 @@ The general scenarios separately exercised externally supplied torn tails.
 
 Milestone items: [OV-1.1](#ov-11), [OV-1.2](#ov-12), [OV-1.3](#ov-13), [OV-1.4](#ov-14),
 [OV-2](#ov-2), [OV-3](#ov-3), and [OV-4](#ov-4).
+
+## Moved 2026-12-24 -- Arbitrary-state durability proof harnesses
+
+### <a id="pv-11"></a>PV-1.1 -- Added finite arbitrary-state TLC harnesses and action consequents. *(completed 2026-12-24 16:29:51 -05:00)*
+
+[VfsDurabilityProof.tla](spec/VfsDurabilityProof.tla) and [RecordLogProof.tla](spec/RecordLogProof.tla)
+initialize every state in finite baseline domains, check one exact transition separately from
+initiation, and require a mutant enabled only by an arbitrary state to violate the invariant. The
+exact specs expose action and state consequents without changing their named temporal properties;
+obligations configurations check both forms together. The record-log baseline excludes frame append
+to bound its domain; later proof items add frame values. The Vfs three-path obligations configuration
+is milestone-tier, while the two-path item configuration stays fast. The decision is in
+[DESIGN-NOTES.md](DESIGN-NOTES.md#durability-proof-harnesses-separate-arbitrary-states).
+
+## Moved 2026-12-24 -- Finite Apalache durability projections
+
+### <a id="pv-12"></a>PV-1.2 -- Added finite Apalache projections and exact TLC cross-checks. *(completed 2026-12-24 20:34:35 -05:00)*
+
+[VfsDurabilityApalache.tla](spec/VfsDurabilityApalache.tla) supplies an ancestor closure and zero
+padding and enumerates crash choices without recursion. [RecordLogApalache.tla](spec/RecordLogApalache.tla)
+projects up to three records and uses fixed frame and legacy boundaries. The exact models remain
+unchanged; their recursive behavior and the full record next relation remain the TLC oracle.
+[VfsDurabilityApalacheCheck.tla](spec/VfsDurabilityApalacheCheck.tla) and
+[RecordLogApalacheCheck.tla](spec/RecordLogApalacheCheck.tla) compare finite helpers and action
+relations, with separate negative controls. The largest TLC comparisons exercised three Vfs paths
+(depth two, moves and staging) and three records with one payload; Apalache checked one Vfs path
+and one record, with a separate framing check. The full record next relation is not an Apalache
+gate: inlining its Vfs crash choices exhausted the checker heap in a frame-valued configuration.
+The exact record-log typing gaps remain scheduled separately. The decision is in
+[DESIGN-NOTES.md](DESIGN-NOTES.md#finite-durability-projections-keep-the-exact-models-as-oracles).
+
+Verify: `pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/VfsDurabilityApalacheCheck.tla -FailFast`;
+`pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/RecordLogApalacheCheck.tla -FailFast`;
+`pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/VfsDurabilityApalache.tla -Filter '*Control*' -FailFast`;
+`pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/RecordLogApalache.tla -Filter '*Control*' -FailFast`.
+
+## Moved 2026-12-24 -- Truncate proof harness and tail-retaining mutant
+
+### <a id="pv-13"></a>PV-1.3 -- Prove-checked `TruncateKnownPrefix` with arbitrary torn states and a tail-retaining mutant. *(completed 2026-12-24 21:29:09 -05:00)*
+
+[VfsDurabilityTruncateProof.tla](spec/VfsDurabilityTruncateProof.tla) checks initiation, arbitrary
+known and torn states, and one-step consecution for every cut from zero through extension. It
+records the requested cut and original known prefix, so the post-state theorem can distinguish a
+strict interior cut from a valid extension. The mutant retains the tail on an interior cut while
+preserving the local invariant; the theorem rejects it. Separate witnesses require zero, known
+boundary, strict interior and torn-extension cases. The exact named temporal property is checked
+from model initiation. [VfsDurabilityTruncateApalache.tla](spec/VfsDurabilityTruncateApalache.tla)
+checks the same harness at three independent root paths and byte lengths through three;
+[VfsDurabilityTruncateCheck.tla](spec/VfsDurabilityTruncateCheck.tla) cross-checks the harnesses.
+The decision is in [DESIGN-NOTES.md](DESIGN-NOTES.md#truncate-proof-records-the-requested-cut).
+
+Verify: `pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/VfsDurabilityTruncateProof.tla -FailFast`;
+`pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/VfsDurabilityTruncateCheck.tla -FailFast`;
+`pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/VfsDurabilityTruncateApalache.tla -FailFast`.
+
+## Moved 2026-12-24 -- Synced-file invariant and parent-name facts
+
+### <a id="pv-14"></a>PV-1.4 -- Added the synced-file invariant, parent/data facts and skipped-data controls. *(completed 2026-12-24 22:04:07 -05:00)*
+
+[VfsDurabilitySyncProof.tla](spec/VfsDurabilitySyncProof.tla) separates settled live data, durable
+file data and durable parent names. Its finite arbitrary domain selects one target, live ancestor
+directories, independently durable ancestor names, and finite file, data, pending and sameness
+choices. It checks initiation and one exact next step, including crash, plus the named theorem from
+model initiation. The existing `file-sync-skips-data` control violates both the invariant and the
+named theorem; witnesses cover root and nested sync, a settled child without a durable parent name,
+and parent sync installing child data and name together.
+
+[VfsDurabilitySyncApalache.tla](spec/VfsDurabilitySyncApalache.tla) checks the facts with file and
+directory sync drivers plus a dedicated crash check; [VfsDurabilitySyncCheck.tla](spec/VfsDurabilitySyncCheck.tla)
+compares the harnesses. The largest exact arbitrary instance has three paths at depth two; Apalache
+checks two paths with distinct A and B values. The decision is in
+[DESIGN-NOTES.md](DESIGN-NOTES.md#synced-file-proof-separates-data-and-parent-names).
+
+Verify: `pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/VfsDurabilitySyncProof.tla -FailFast`;
+`pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/VfsDurabilitySyncCheck.tla -FailFast`;
+`pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/VfsDurabilitySyncApalache.tla -FailFast`.
+
+## Moved 2026-12-24 -- Publication invariant and staging-leftover distinction
+
+### <a id="pv-15"></a>PV-1.5 -- Added the publication invariant, skipped-data control and staging-leftover distinction. *(completed 2026-12-24 22:35:35 -05:00)*
+
+[VfsDurabilityPublicationProof.tla](spec/VfsDurabilityPublicationProof.tla) checks initiation,
+arbitrary one-step consecution and the named publication theorem. A pending publication must have
+known live data recorded for crash selection, and staging paths cannot themselves be publication
+targets. The recorded crash consequent permits the old durable name but requires any different
+surviving target to have the published bytes. Separate witnesses require the new name, the old
+name, a staging sibling surviving while the target is absent, and publication populating that sibling.
+The existing `publish-skips-data` control violates both the invariant and the named theorem.
+
+[VfsDurabilityPublicationApalache.tla](spec/VfsDurabilityPublicationApalache.tla) checks the same
+facts and crash outcomes; [VfsDurabilityPublicationCheck.tla](spec/VfsDurabilityPublicationCheck.tla)
+compares the harnesses under TLC. The largest checked instance has three paths, including a staging
+sibling, and distinct A and B values. The decision is in
+[DESIGN-NOTES.md](DESIGN-NOTES.md#publication-proof-separates-target-names-and-staging-leftovers).
+
+Verify: `pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/VfsDurabilityPublicationProof.tla -FailFast`;
+`pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/VfsDurabilityPublicationCheck.tla -FailFast`;
+`pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/VfsDurabilityPublicationApalache.tla -FailFast`.
+
+## Moved 2026-12-24 -- Append synced-prefix and tail-bound proof
+
+### <a id="pv-16"></a>PV-1.6 -- Added append prefix and tail-bound invariants with the skipped-prefix control. *(completed 2026-12-24 23:04:44 -05:00)*
+
+[VfsDurabilityAppendProof.tla](spec/VfsDurabilityAppendProof.tla) checks initiation, arbitrary
+one-step consecution and the named theorem. It records the pre-crash live and synced data so the
+post-state consequent can bound a torn result by the current tail limit or the known suffix length.
+The invariant also requires pending appends to retain a live file and synced prefix, and requires
+states that can enter append to have stable synced and durable data. The existing
+`append-loses-prefix` control violates both the named theorem and the recorded crash consequent.
+
+Witnesses require synced-only, partial, full and torn crash outcomes; the torn witness pins the
+bound to two bytes in the three-byte known case. A synced torn prefix is checked separately.
+[VfsDurabilityAppendApalache.tla](spec/VfsDurabilityAppendApalache.tla) checks targeted append and
+crash drivers; [VfsDurabilityAppendCheck.tla](spec/VfsDurabilityAppendCheck.tla) compares them to
+the exact harness. The largest checked instance has three paths at depth two and byte lengths
+through three. The decision is in
+[DESIGN-NOTES.md](DESIGN-NOTES.md#append-proof-bounds-the-indeterminate-tail).
+
+Verify: `pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/VfsDurabilityAppendProof.tla -FailFast`;
+`pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/VfsDurabilityAppendCheck.tla -FailFast`;
+`pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/VfsDurabilityAppendApalache.tla -FailFast`.
+
+## Moved 2026-12-25 -- Rename pair and rename-write interaction proofs
+
+### <a id="pv-17"></a>PV-1.7 -- Added rename pair and rename-write interaction proofs with the mixing control. *(completed 2026-12-25 00:03:57 -05:00)*
+
+[VfsDurabilityRenameProof.tla](spec/VfsDurabilityRenameProof.tla) checks ordinary file moves,
+directory-root pairs and descendant pairs separately. It records the selected source and destination
+and requires the whole source node at the destination plus source removal. The existing
+`rename-mixes-destination` control violates the selected-pair consequent and the named theorem.
+[VfsDurabilityRenameApalache.tla](spec/VfsDurabilityRenameApalache.tla) checks the same root and
+descendant drivers; [VfsDurabilityRenameCheck.tla](spec/VfsDurabilityRenameCheck.tla) compares them.
+
+[VfsDurabilityRenameInteraction.tla](spec/VfsDurabilityRenameInteraction.tla) separately checks that
+an empty append preserves `rename-write`, file sync settles it to `rename`, parent sync installs the
+recorded data, and crash retains it. Its marker-clearing mutant fails. The Apalache interaction
+checks all four steps and the mutant; [VfsDurabilityRenameInteractionCheck.tla](spec/VfsDurabilityRenameInteractionCheck.tla)
+compares the sequence. The largest move has five paths and a descendant pair. The decision is in
+[DESIGN-NOTES.md](DESIGN-NOTES.md#rename-proof-preserves-every-move-pair).
+
+Verify: `pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/VfsDurabilityRenameProof.tla -FailFast`;
+`pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/VfsDurabilityRenameInteraction.tla -FailFast`;
+`pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/VfsDurabilityRenameCheck.tla -FailFast`;
+`pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/VfsDurabilityRenameInteractionCheck.tla -FailFast`.
+
+## Moved 2026-12-25 -- Exact record-log typing and framing lemma
+
+### <a id="pv-18"></a>PV-1.8 -- Finished exact record-log typing and added the framing/checksum lemma. *(completed 2026-12-25 01:15:47 -05:00)*
+
+[RecordLog.tla](spec/RecordLog.tla) typechecks with Snowcat; encoded histories are `Seq(Str)` and
+`Token` is a typed operator constant. [RecordLogTrace.tla](spec/RecordLogTrace.tla) converts trace
+strings to character sequences and retains arbitrary P-index token encoding; exhaustive configs
+disable token evaluation. [RecordLogFramingProof.tla](spec/RecordLogFramingProof.tla) checks
+complete frames, proper prefixes, final and middle checksum failures, legacy framing and an
+abstract torn tail. The `checksum-accepts-torn` control fails, and distinct witnesses require a
+partial frame and an invalid final checksum. The largest checked instance has two records and
+22 bytes; [RecordLogApalache.tla](spec/RecordLogApalache.tla) checks the finite lemma and control,
+and [RecordLogApalacheCheck.tla](spec/RecordLogApalacheCheck.tla) compares the exact and finite
+lemmas. The decision is in [DESIGN-NOTES.md](DESIGN-NOTES.md#record-log-framing-is-a-typed-checksum-lemma).
+
+Verify: `pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/RecordLogFramingProof.tla -FailFast`;
+`pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/RecordLogApalacheCheck.tla -FailFast`;
+`pwsh tools/run-apalache.ps1 -Spec crates/acadia/spec/RecordLog.tla -Command typecheck -HeapGB 4`.
+
+## Moved 2026-12-25 -- Record-log crash-prefix induction
+
+### <a id="pv-19"></a>PV-1.9 -- Added the crash-prefix invariant and append-without-sync controls. *(completed 2026-12-25 10:58:42 -05:00)*
+
+[RecordLogCrashProof.tla](spec/RecordLogCrashProof.tla) checks acknowledged records, durable
+records and attempted history across arbitrary states. It derives `CrashPrefix` from the Vfs
+append theorem and post-crash framing, and keeps raw synced-prefix and tail-bound facts for states
+that can enter append. The `append-without-sync` control fails both the invariant and named
+theorem; witnesses require synced-only, full-unacknowledged and torn crash outcomes.
+[RecordLogCrashApalache.tla](spec/RecordLogCrashApalache.tla) supplies the bounded driver and
+[RecordLogCrashCheck.tla](spec/RecordLogCrashCheck.tla) compares it with the exact Vfs crash.
+The largest exact arbitrary instance has three A records (33 bytes); distinct A/B arbitrary and
+bounded crash instances have two records (22 bytes). The decision is in
+[DESIGN-NOTES.md](DESIGN-NOTES.md#record-log-crash-prefix-preserves-acknowledged-history).
+
+Verify: `pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/RecordLogCrashProof.tla -FailFast`;
+`pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/RecordLogCrashCheck.tla -FailFast`.
+
+## Moved 2026-12-25 -- Durability proof scale sweep
+
+### <a id="pv-1"></a>PV-1 -- Checked inductive invariants and proof projections for the durability theorems. *(completed 2026-12-25 12:28:39 -05:00)*
+
+The completed sub-items are [PV-1.1](#pv-11), [PV-1.2](#pv-12), [PV-1.3](#pv-13),
+[PV-1.4](#pv-14), [PV-1.5](#pv-15), [PV-1.6](#pv-16), [PV-1.7](#pv-17), [PV-1.8](#pv-18),
+[PV-1.9](#pv-19) and [PV-1.10](#pv-110). The exact contracts remain the TLC oracles; TLAPS
+proofs are a separate obligation.
+
+### <a id="pv-110"></a>PV-1.10 -- Added and ran the proof scale sweep with TLC boundaries and controls. *(completed 2026-12-25 12:28:39 -05:00)*
+
+[run-acadia-proof-scale.ps1](../../tools/run-acadia-proof-scale.ps1) generates Vfs and record-log
+scale configurations, runs Apalache and exact TLC comparisons, and separately runs every existing
+TLC control and baseline comparison. Vfs levels use 3 paths/3 bytes, 5/8 and 8/16; record-log
+levels use 1, 2 and 3 records (11, 22 and 33 bytes). Sync, publication, append and root/descendant
+rename pass at 8/16 in both checkers; publication includes two staging siblings. Framing and crash
+pass at three records in both. Truncate passes Apalache at 8/16, while its exact comparison times
+out at 120 seconds there and passes at 5/8. The rename interaction passes at 3/3; both checkers
+time out at 5/8, and higher levels are skipped after that boundary. The decision is in
+[DESIGN-NOTES.md](DESIGN-NOTES.md#proof-scale-sweep-retains-exact-oracles).
+
+Verify: `pwsh tools/run-acadia-proof-scale.ps1 -Mode scale -Levels '1,2,3' -TlcScale`;
+`pwsh tools/run-acadia-proof-scale.ps1 -Mode tlc -TlcTimeoutSeconds 600`.
+
+## Moved 2026-12-25 -- Bounded-lock safety induction
+
+### <a id="pv-2"></a>PV-2 -- Added inductive bounded-lock safety invariants and negative controls. *(completed 2026-12-25 14:03:25 -05:00)*
+
+[BoundedLock.tla](spec/BoundedLock.tla) is typed and used directly by
+[BoundedLockProof.tla](spec/BoundedLockProof.tla) in TLC and Apalache. The invariant ties acquisition
+markers to call states, requires a spent stray owner in the same mode, and records pending evidence
+before a new stray hold. The timeout action records its selected process so a grant mutant cannot
+hide behind the state encoding. Separate controls violate holder compatibility, timeout action
+evidence, stray-request evidence and the pending-acquisition transition.
+[BoundedLockProofCheck.tla](spec/BoundedLockProofCheck.tla) compares the harness step to exact
+`Next`. TLC checks arbitrary states at three processes (two bounded); Apalache checks arbitrary
+states at eight and sixteen processes (four and eight bounded), and all four negative controls.
+The decision is in [DESIGN-NOTES.md](DESIGN-NOTES.md#bounded-lock-safety-is-inductive).
+
+Verify: `pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/BoundedLockProof.tla -Tier item -FailFast`;
+`pwsh tools/run-tlc-all.ps1 -Spec crates/acadia/spec/BoundedLockProofCheck.tla -FailFast`;
+`pwsh tools/run-apalache.ps1 -Spec crates/acadia/spec/BoundedLockProof.tla -Command check -Init ProofArbitraryInit -Next ProofNext -Invariant ProofInvariant -Length 1 -Config crates/acadia/spec/BoundedLockProof-Scale-16.cfg -HeapGB 4`.
+
+## Moved 2026-12-26 -- Staging leftovers and synced renames
+
+### <a id="pv-333"></a>PV-3.3.3 -- Let client renames use staging names, cleared staging on a parent sync and added `SyncedRenameSurvives`. *(completed 2026-12-26 12:23:53 -05:00)*
+
+The decision is in
+[DESIGN-NOTES.md](DESIGN-NOTES.md#staging-leftovers-are-a-prior-durable-state).
+
+### <a id="pv-331"></a>PV-3.3.1 -- Proved every crash state total on Paths with each node from CrashNodes, and removed those asserted conjuncts. *(completed 2026-12-26 16:17:19 -05:00)*
+
+The recursion lemma is proved generically in
+[VfsDurabilityCrashTheorems.tla](spec/VfsDurabilityCrashTheorems.tla); the decision text is in
+[DESIGN-NOTES.md](DESIGN-NOTES.md#tlaps-proof-gate-and-supported-recursion).
+
+### <a id="pv-332"></a>PV-3.3.2 -- Derived the sync, publication and rename crash choices and NodeShape preservation, and removed those asserted conjuncts. *(completed 2026-12-26 16:32:56 -05:00)*
+
+The lemmas are in [VfsDurabilityCrashTheorems.tla](spec/VfsDurabilityCrashTheorems.tla); the append
+choice's derivation moved into PV-3.3.6 because its tail bound needs sequence typing.
+
+### <a id="pv-334"></a>PV-3.3.4 -- Assumed moves describe real renames and derived RenameMoveStep from Move, removing its asserted conjunct. *(completed 2026-12-26 20:05:18 -05:00)*
+
+The decision is in
+[DESIGN-NOTES.md](DESIGN-NOTES.md#move-descriptions-describe-real-renames).
+
+### <a id="pv-335"></a>PV-3.3.5 -- Proved the proof typing invariant and NodeShape always, and proved the synced-file and publication theorems from Spec. *(completed 2026-12-26 20:42:18 -05:00)*
+
+The typing invariant replaces `TypeOK` as a proof hypothesis; the decision is in
+[DESIGN-NOTES.md](DESIGN-NOTES.md#the-proofs-type-the-state-with-their-own-invariant).
+
+### <a id="pv-336"></a>PV-3.3.6 -- Proved rename and append induction, derived the append crash outcomes and removed their asserted conjunct, and proved the rename and append theorems from Spec. *(completed 2026-12-26 23:15:21 -05:00)*
+
+Checking the append invariant against moves found a defect in it and one in the model; the
+decisions are
+[DESIGN-NOTES.md](DESIGN-NOTES.md#append-and-rename-proofs-rest-on-recorded-sync-facts) and
+[DESIGN-NOTES.md](DESIGN-NOTES.md#a-carried-durable-entry-keeps-its-sources-identity).
+
+### <a id="pv-33"></a>PV-3.3 -- Proved the synced-file, publication, rename and append theorems from Spec for every instance, with nothing asserted in Crash or Move. *(completed 2026-12-26 23:15:21 -05:00)*
+
+Delivered by PV-3.3.1 through PV-3.3.6 above; the proof modules are listed in
+[DESIGN-NOTES.md](DESIGN-NOTES.md#tlaps-proof-gate-and-supported-recursion).
+
+### <a id="pv-341"></a>PV-3.4.1 -- Proved the parser's closed form: the first n bytes of a history's frames parse to its first n div 11 records, ok at a frame boundary and torn otherwise. *(completed 2026-12-26 23:58:53 -05:00)*
+
+The proofs are in [RecordLogRecursionTheorems.tla](spec/RecordLogRecursionTheorems.tla) and
+[RecordLogParserTheorems.tla](spec/RecordLogParserTheorems.tla); the decision text is in
+[DESIGN-NOTES.md](DESIGN-NOTES.md#tlaps-proof-gate-and-supported-recursion).
+
+## Moved 2026-12-27 -- Record log configuration assumptions
+
+### <a id="pv-342"></a>PV-3.4.2 -- Assumed payload tokens and a file-size bound on configured values, and proved the record log's Vfs instance meets every Vfs assumption. *(completed 2026-12-27 09:55:34 -05:00)*
+
+The decision is in
+[DESIGN-NOTES.md](DESIGN-NOTES.md#the-record-log-states-its-tokens-and-file-size); the proofs are in
+[RecordLogInstanceTheorems.tla](spec/RecordLogInstanceTheorems.tla).
+
+### <a id="pv-343"></a>PV-3.4.3 -- Proved every record step is a Vfs step or leaves the Vfs state unchanged, and carried the Vfs invariants and the append crash fact to the record log. *(completed 2026-12-27 12:19:24 -05:00)*
+
+The proofs are in [RecordLogVfsTheorems.tla](spec/RecordLogVfsTheorems.tla); the approach is in
+[DESIGN-NOTES.md](DESIGN-NOTES.md#tlaps-proof-gate-and-supported-recursion).
+
+### <a id="pv-344"></a>PV-3.4.4 -- Proved the record log's phase shape inductive over every record action, and `TornTailState` always. *(completed 2026-12-27 13:36:04 -05:00)*
+
+The proofs are in [RecordLogShapeTheorems.tla](spec/RecordLogShapeTheorems.tla); the shape is the proof's
+crash invariant in place of `CrashInvariant`, which TLC still checks, per
+[DESIGN-NOTES.md](DESIGN-NOTES.md#record-log-proofs-rest-on-the-phase-shape).
+
+### <a id="pv-345"></a>PV-3.4.5 -- Proved `CrashPrefix`, `TornTailRecognized`, `OpenCutsTorn`, `OpenNamesFile` and `ClearDurable` from `Spec` with no seeded fault. *(completed 2026-12-27 14:31:21 -05:00)*
+
+The proofs are in [RecordLogClientTheorems.tla](spec/RecordLogClientTheorems.tla); the decision is
+[DESIGN-NOTES.md](DESIGN-NOTES.md#record-log-client-theorems-assume-no-seeded-fault).
+
+### <a id="pv-34"></a>PV-3.4 -- Proved the record log's framing, its Vfs instance and its client theorems, crash prefix included, from `Spec`. *(completed 2026-12-27 14:31:21 -05:00)*
+
+Delivered by PV-3.4.1 through PV-3.4.5 above. The induction rests on the phase shape rather than
+`CrashInvariant`, per [DESIGN-NOTES.md](DESIGN-NOTES.md#record-log-proofs-rest-on-the-phase-shape).
+
+### <a id="pv-3"></a>PV-3 -- Proved the durability and record-log theorems with TLAPS for every instance, behind a strict proof gate. *(completed 2026-12-27 14:31:21 -05:00)*
+
+Delivered by PV-3.1 through PV-3.4; the gate and the proof modules are described in
+[DESIGN-NOTES.md](DESIGN-NOTES.md#tlaps-proof-gate-and-supported-recursion).
+
+## Moved 2026-12-27 -- M3P inductive invariants and proofs complete
+
+### <a id="pv-31"></a>PV-3.1 -- Installed pinned TLAPS in WSL and added a strict proof gate with pass/fail fixtures. *(archived 2026-12-27 with M3P)*
+
+The gate is [tools/run-tlaps.ps1](../../tools/run-tlaps.ps1); the decision is
+[DESIGN-NOTES.md](DESIGN-NOTES.md#tlaps-proof-gate-and-supported-recursion).
+
+### <a id="pv-32"></a>PV-3.2 -- Proved Vfs domain and action facts, named truncate safety, and record checksum/tail facts. *(archived 2026-12-27 with M3P)*
+
+The record tail fact it proved was later replaced, when `RawTorn` was stated on frames, per
+[DESIGN-NOTES.md](DESIGN-NOTES.md#a-torn-record-file-is-stated-on-its-frames).

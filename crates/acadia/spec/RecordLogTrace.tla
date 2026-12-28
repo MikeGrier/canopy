@@ -7,7 +7,7 @@
 (***************************************************************************)
 EXTENDS RecordLog, Json, TLC, Sequences
 
-CONSTANTS TraceFile, ChecksumData
+CONSTANTS TraceFile, ChecksumData, EncodedStrings
 VARIABLE l
 
 Trace == ndJsonDeserialize(TraceFile)
@@ -19,10 +19,32 @@ TraceTornSequences == {Frames([i \in 1..Len(event.records) |-> Token(event.recor
 RECURSIVE Chars(_)
 Chars(value) == IF Len(value) = 0 THEN <<>> ELSE IF Len(value) = 1 THEN <<value>>
     ELSE <<SubSeq(value, 1, 1)>> \o Chars(SubSeq(value, 2, Len(value)))
+RECURSIVE TraceDecodeAt(_, _, _, _)
+TraceDecodeAt(value, pos, current, records) ==
+    IF pos > Len(value) THEN IF current = 0 THEN records ELSE Append(records, Token(current))
+    ELSE LET c == Head(SubSeq(value, pos, pos))
+         IN IF c = "~" THEN
+                IF current = 0 THEN TraceDecodeAt(value, pos + 1, 0, records)
+                ELSE TraceDecodeAt(value, pos + 1, 0, Append(records, Token(current)))
+            ELSE TraceDecodeAt(value, pos + 1, current * 10 + Digit(c), records)
+TraceDecode(value) == TraceDecodeAt(value, 1, 0, <<>>)
+TraceEncodedValues == {Frames(TraceDecode(Chars(value))) : value \in EncodedStrings}
+
+RECURSIVE TraceNumber(_)
+TraceNumber(value) == IF Len(value) = 0 THEN 0 ELSE IF Len(value) = 1 THEN Digit(value)
+    ELSE TraceNumber(SubSeq(value, 1, Len(value) - 1)) * 10 + Digit(SubSeq(value, Len(value), Len(value)))
+
+TraceDigitString(n) ==
+    CASE n = 0 -> "0" [] n = 1 -> "1" [] n = 2 -> "2" [] n = 3 -> "3" [] n = 4 -> "4"
+      [] n = 5 -> "5" [] n = 6 -> "6" [] n = 7 -> "7" [] n = 8 -> "8" [] n = 9 -> "9"
+RECURSIVE TraceNumberString(_)
+TraceNumberString(n) == IF n < 10 THEN TraceDigitString(n)
+    ELSE TraceNumberString(n \div 10) \o TraceDigitString(n % 10)
+TraceToken(index) == "P" \o TraceNumberString(index)
 
 TraceChecksum(index) ==
     LET found == {SubSeq(entry, Len(entry) - 7, Len(entry)) : entry \in
-        {e \in ChecksumData : Number(SubSeq(e, 1, Len(e) - 9)) = index}}
+        {e \in ChecksumData : TraceNumber(SubSeq(e, 1, Len(e) - 9)) = index}}
     IN IF found = {} THEN <<>> ELSE Chars(CHOOSE value \in found : TRUE)
 
 AsciiHex(c) ==

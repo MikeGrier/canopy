@@ -9,26 +9,30 @@ For durability, the surface acadia projects is a contract with named theorems, w
 model refines and `OsFs` is verified against, with the theorems canopy relies on proved
 ([DESIGN-SESSION-2026-12-22-what-the-models-establish.md](design-sessions/DESIGN-SESSION-2026-12-22-what-the-models-establish.md)).
 
-## M3P -- Inductive invariants and proofs
+## M3N -- Case-preserving, case-insensitive names in MemFs and traces
 
-Per [DESIGN-NOTES.md](DESIGN-NOTES.md#what-acadia-proves-and-what-it-checks).
+Per [DESIGN-NOTES.md](DESIGN-NOTES.md#memfs-case-modes-follow-the-windows-upcase-table).
 
-- [ ] **PV-1** -- Write an inductive invariant for each safety theorem of `DC-1`'s contract and for
-  `DC-3`'s record-log theorem, such that `Init => Inv`, `Inv /\ Next => Inv'` and
-  `Inv => Theorem`; the record log's derives from the `Vfs` contract's append guarantee and the
-  checksum rule. Check inductiveness with TLC from every state satisfying the invariant (not only
-  reachable ones) and with Apalache at instances TLC cannot reach. Record the largest instances
-  checked.
+- [ ] **CN-1** -- Record the Windows upper-case mapping of every UTF-16 code unit
+  (U+0000..U+FFFF; surrogate code units, and so every code point above U+FFFF, map to
+  themselves) into a checked-in, memory-dense table with a lookup, and a Windows-only generator
+  that rewrites it from the host. The mapping is the locale-independent OS table that NTFS's case
+  mapping is built from (as `CompareStringOrdinal` uses when ignoring case), not a locale-sensitive
+  one. Proposed encoding: runs of start, length, delta and stride, searched by binary search. The
+  generator is run on demand; nothing checks the table against later Windows releases.
 
-- [ ] **PV-2** -- Give `BoundedLock`'s safety properties (`CompatibleHolders`,
-  `TimedOutHoldsNothing`, `StrayHasARequest`, `StrayRequiresPendingAcquisition`) inductive
-  invariants, checked with TLC and Apalache as in `PV-1`. Checked, not proved. Depends on nothing
-  in this file and may be done at any point.
+- [ ] **CN-2** -- Give `MemFs` a case mode fixed when it is constructed: case-sensitive (today's
+  behavior), or case-preserving and case-insensitive by the CN-1 table. In the insensitive mode
+  every lookup compares folded names, an entry keeps the spelling it was created with, a rename
+  that changes only case changes that spelling in place, and the durable tree carries spellings
+  so a crash recovers the durable one. `MemFs::new` stays case-sensitive; the insensitive mode has
+  its own constructor.
 
-- [ ] **PV-3** -- Prove `PV-1`'s invariants and the theorems they imply with TLAPS, for every
-  instance. Install TLAPS where it runs (Linux, under WSL on this machine), pin its version in the
-  repository's instructions alongside TLC's, and add a tool that checks the proofs and fails when
-  any obligation is unproved.
+- [ ] **CN-3** -- Identify durability-trace paths by the backend's name comparison: a
+  case-insensitive `MemFs` by the CN-1 table, and `OsFs` on a case-insensitive host the same way,
+  so a rename that changes only case is the in-place rename and later operations through either
+  spelling reach the same model path. Add a Windows `OsFs` trace test and a case-insensitive
+  `MemFs` trace test that rename a name to a different case and keep using both spellings.
 
 ## M3E -- Durability evidence from every MemFs run
 

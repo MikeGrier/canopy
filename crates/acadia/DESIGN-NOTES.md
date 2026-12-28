@@ -3126,6 +3126,11 @@ in full every time. Rationale is in
 
 ## <a id="the-vfs-durability-contract-model"></a>The Vfs durability contract model, 2026-12-22
 
+> **SUPERSEDED in part, 2026-12-26, by
+> [Staging leftovers are a prior durable state of their name](#staging-leftovers-are-a-prior-durable-state).**
+> A rename's target may also recover a staging leftover recorded at it, a directory sync discards
+> the staging records of its entries, and a fifth negative control breaks that discard.
+
 [VfsDurability.tla](spec/VfsDurability.tla) owns the public durability contract, independently of
 [MemFsDurability.tla](spec/MemFsDurability.tla). State is indexed by path: a live tree, a durable
 tree, each file's synced data, whether live and durable names refer to the same object, pending
@@ -3250,3 +3255,444 @@ indeterminate; it does not claim the raw bytes. A failed `RecordLog::append` alr
 interrupted write and emits no duplicate event. This keeps OsFs recovery traces replayable when a
 test supplies an external partial or zero-filled tail. Rationale is in
 [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#record-log-traces-observe-external-torn-tails).
+
+## <a id="durability-proof-harnesses-separate-arbitrary-states"></a>Durability proof harnesses separate arbitrary states, 2026-12-24
+
+[VfsDurabilityProof.tla](spec/VfsDurabilityProof.tla) and [RecordLogProof.tla](spec/RecordLogProof.tla)
+initialize every state in a finite baseline invariant, check the exact next relation for one step,
+and use a separate exact-init configuration to check initiation. A mutant that is enabled only by
+an arbitrary state must violate the invariant; the exact model remains the oracle. The record-log
+baseline disables frame append to keep its domain small, while its obligations configuration uses
+the full frame alphabet. The action consequents are exposed separately from the named temporal
+properties; named properties retain their bodies so TLC reports their client names on violations.
+Rationale is in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#durability-proof-harnesses-separate-arbitrary-states).
+
+## <a id="finite-durability-projections-keep-the-exact-models-as-oracles"></a>Finite durability projections keep the exact models as oracles, 2026-12-24
+
+> **SUPERSEDED in part, 2026-12-25, by "Record-log framing is a typed checksum lemma" below.**
+> Exact record-log typing is implemented; the recursive parser remains the TLC oracle.
+
+[VfsDurabilityApalache.tla](spec/VfsDurabilityApalache.tla) is a separate finite projection of
+[VfsDurability.tla](spec/VfsDurability.tla). Its ancestor table is a supplied fixed-point closure,
+its zero padding is supplied, and crash choices are enumerated over a finite node domain. The
+projection supports byte lengths through 33; it checks the Vfs action relation without recursive
+walks. [VfsDurabilityApalacheCheck.tla](spec/VfsDurabilityApalacheCheck.tla) compares helpers,
+crash choices, initialization and the full next relation for one and two paths. Three-path
+configurations compare every non-crash action and per-path crash choices against the exact TLC model.
+
+[RecordLogApalache.tla](spec/RecordLogApalache.tla) separately projects framing and parsing for up
+to three records. It uses fixed frame and legacy line boundaries, accepts explicitly supplied value
+sequences, and exposes a targeted `Open` driver plus a framing invariant for Apalache. The full
+next relation remains available and is compared to [RecordLog.tla](spec/RecordLog.tla) by
+[RecordLogApalacheCheck.tla](spec/RecordLogApalacheCheck.tla), including frame prefixes and named
+fault fixtures. Exact record-log typing remains a separate obligation; trace encoding is outside
+this projection. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#finite-durability-projections-keep-the-exact-models-as-oracles).
+
+## <a id="truncate-proof-records-the-requested-cut"></a>Truncate proof records the requested cut, 2026-12-24
+
+[VfsDurabilityTruncateProof.tla](spec/VfsDurabilityTruncateProof.tla) is a local proof harness for
+`TruncateKnownPrefix`. It starts from arbitrary known and torn files, at most one per state, and
+records the target, requested length, original known prefix and whether a tail was present. The
+post-state invariant therefore distinguishes a cut inside the known prefix from extension beyond
+it. Zero, boundary, strict interior and torn extension each have a required witness. The mutant
+retains the tail after a strict interior cut while preserving the local invariant.
+
+[VfsDurabilityTruncateApalache.tla](spec/VfsDurabilityTruncateApalache.tla) uses the finite Vfs
+projection for the same harness; [VfsDurabilityTruncateCheck.tla](spec/VfsDurabilityTruncateCheck.tla)
+compares both harnesses under TLC. The largest checked instance has three independent root paths
+and byte lengths through three. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#truncate-proof-records-the-requested-cut).
+
+## <a id="synced-file-proof-separates-data-and-parent-names"></a>Synced-file proof separates data and parent names, 2026-12-24
+
+[VfsDurabilitySyncProof.tla](spec/VfsDurabilitySyncProof.tla) gives `SyncedFileSurvives` three
+facts: settled live data agrees with the file sync, a settled durable file agrees with that data,
+and durable parent names make the settled live and durable file agree. The arbitrary domain selects
+one target, its live ancestor directories, independently durable ancestor names, and finite file,
+data, pending and sameness choices. It checks the full exact next relation for one step, including
+crash, and separately checks the named theorem from model initiation.
+
+[VfsDurabilitySyncApalache.tla](spec/VfsDurabilitySyncApalache.tla) checks the same facts with
+finite file and directory sync drivers plus a dedicated crash check;
+[VfsDurabilitySyncCheck.tla](spec/VfsDurabilitySyncCheck.tla) compares the harnesses under TLC.
+The largest exact arbitrary instance has three paths at depth two; Apalache checks two paths with
+distinct A and B values. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#synced-file-proof-separates-data-and-parent-names).
+
+## <a id="publication-proof-separates-target-names-and-staging-leftovers"></a>Publication proof separates target names and staging leftovers, 2026-12-24
+
+[VfsDurabilityPublicationProof.tla](spec/VfsDurabilityPublicationProof.tla) gives
+`PublicationBytesDurable` two facts: a pending publication has known live data recorded for crash
+selection, and staging paths are never publication targets. Its arbitrary domain selects a target,
+old durable data, synced data, pending and sameness choices, and independent staging data. The
+recorded crash consequent allows the old durable name to survive but requires a different surviving
+file to have the published bytes.
+
+The harness separately witnesses a surviving publication name, the old durable name, a staging
+sibling surviving while the target is absent, and publication populating that sibling.
+[VfsDurabilityPublicationApalache.tla](spec/VfsDurabilityPublicationApalache.tla) checks the same
+facts and crash outcomes; [VfsDurabilityPublicationCheck.tla](spec/VfsDurabilityPublicationCheck.tla)
+compares the harnesses under TLC. The largest checked instance has three paths, including a staging
+sibling, and distinct A and B values. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#publication-proof-separates-target-names-and-staging-leftovers).
+
+## <a id="append-proof-bounds-the-indeterminate-tail"></a>Append proof bounds the indeterminate tail, 2026-12-24
+
+> **SUPERSEDED in part, 2026-12-26, by
+> [Append and rename proofs rest on recorded-sync facts](#append-and-rename-proofs-rest-on-recorded-sync-facts).**
+> The append harness's state facts are now the settled data, the pending-append prefix, the rename
+> prefix and removed names; durable data comes from the recorded-sync facts, and parent names are
+> not among them.
+
+[VfsDurabilityAppendProof.tla](spec/VfsDurabilityAppendProof.tla) gives `AppendKeepsSyncedPrefix`
+state facts for the synced prefix, durable data, parent names, and the indeterminate tail bound.
+A pending append has a live file and retains its synced prefix even before the name is known to be
+the same durable name. Settled states that can enter append must already agree with their recorded
+sync data. The crash consequent records the pre-crash live and synced data, so it can bound a torn
+result by the current tail limit or, for known live data, by the appended suffix length.
+
+The harness witnesses synced-only, partial, full and torn crash outcomes; the torn witness pins the
+bound to two bytes for the known three-byte append case. It also checks a synced torn prefix and the
+existing `append-loses-prefix` control. [VfsDurabilityAppendApalache.tla](spec/VfsDurabilityAppendApalache.tla)
+uses targeted append and crash drivers; [VfsDurabilityAppendCheck.tla](spec/VfsDurabilityAppendCheck.tla)
+compares them to the exact harness. The largest checked instance has three paths at depth two and
+byte lengths through three. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#append-proof-bounds-the-indeterminate-tail).
+
+## <a id="rename-proof-preserves-every-move-pair"></a>Rename proof preserves every move pair, 2026-12-25
+
+[VfsDurabilityRenameProof.tla](spec/VfsDurabilityRenameProof.tla) gives `RenameAtomic` state facts
+for rename and write markers and checks the whole source node for each configured move pair. It
+separates ordinary file moves, directory-root pairs and descendant pairs. The existing
+`rename-mixes-destination` control violates the selected-pair consequent when it blends two file
+values. [VfsDurabilityRenameApalache.tla](spec/VfsDurabilityRenameApalache.tla) checks the same
+root and descendant drivers; [VfsDurabilityRenameCheck.tla](spec/VfsDurabilityRenameCheck.tla)
+compares them to the exact harness.
+
+[VfsDurabilityRenameInteraction.tla](spec/VfsDurabilityRenameInteraction.tla) separately checks that
+an empty append preserves `rename-write`, file sync settles it to `rename`, parent sync installs the
+recorded data, and crash retains it. Its mutant clears the marker on append. The interaction is
+also checked by [VfsDurabilityRenameInteractionApalache.tla](spec/VfsDurabilityRenameInteractionApalache.tla)
+and compared by [VfsDurabilityRenameInteractionCheck.tla](spec/VfsDurabilityRenameInteractionCheck.tla).
+The largest checked move has five paths and a descendant pair. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#rename-proof-preserves-every-move-pair).
+
+## <a id="record-log-framing-is-a-typed-checksum-lemma"></a>Record-log framing is a typed checksum lemma, 2026-12-25
+
+> **SUPERSEDED in part, 2026-12-25, by "TLAPS proof gate and supported recursion" below.**
+> The trace adapter decodes index histories; the exact model receives concrete frame byte sequences.
+
+[RecordLog.tla](spec/RecordLog.tla) typechecks with Snowcat. Encoded record histories are
+`Seq(Str)`; `Token` is a typed operator constant, `Int => Str`. Exhaustive configurations map it
+to `UnusedToken`, which fails if evaluated; [RecordLogTrace.tla](spec/RecordLogTrace.tla) maps it
+to `TraceToken` and converts the supplied trace strings into character sequences. The exact
+recursive parser remains the TLC oracle; finite Apalache checking uses
+[RecordLogApalache.tla](spec/RecordLogApalache.tla).
+
+[RecordLogFramingProof.tla](spec/RecordLogFramingProof.tla) checks complete A/B frames, every
+nonempty proper prefix, an invalid final checksum after a complete frame, an invalid middle
+checksum, legacy framing and an abstract torn Vfs tail. `checksum-accepts-torn` must violate the
+lemma; witnesses separately require a partial frame and an invalid final checksum. The largest
+checked instance has two records, with frame and torn-tail combinations through 22 bytes;
+[RecordLogApalacheCheck.tla](spec/RecordLogApalacheCheck.tla) compares the exact and finite lemmas.
+Rationale is in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#record-log-framing-is-a-typed-checksum-lemma).
+
+## <a id="record-log-crash-prefix-preserves-acknowledged-history"></a>Record-log crash prefix preserves acknowledged history, 2026-12-25
+
+[RecordLogCrashProof.tla](spec/RecordLogCrashProof.tla) derives `CrashPrefix` from
+`AppendKeepsSyncedPrefix` and post-crash framing. The invariant keeps acknowledged and durable
+records as prefixes of attempted history, acknowledged records as a prefix of synced records, and
+the live parsed prefix inside history. For a pending append, live complete records equal history.
+It checks the durable name and file-sync data together and records the pre-crash durable records
+for a targeted crash consequent. The `append-without-sync` control must violate the invariant and
+the named theorem; witnesses require synced-only, full-unacknowledged and torn outcomes.
+
+[RecordLogCrashApalache.tla](spec/RecordLogCrashApalache.tla) uses a single-root crash driver
+that selects a Vfs crash node; [RecordLogCrashCheck.tla](spec/RecordLogCrashCheck.tla) compares
+that driver and the proof facts with the exact Vfs crash. Its bounded arbitrary sync selects every
+history and proper acknowledged prefix in a smaller fixed-node domain; TLC compares that subset
+to the exact arbitrary domain. The largest exact arbitrary instance
+has three A records (33 bytes); the distinct A/B arbitrary and bounded crash instances have two
+records (22 bytes). Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#record-log-crash-prefix-preserves-acknowledged-history).
+
+## <a id="proof-scale-sweep-retains-exact-oracles"></a>Proof scale sweep retains exact oracles, 2026-12-25
+
+[run-acadia-proof-scale.ps1](../../tools/run-acadia-proof-scale.ps1) generates proof configurations
+from fixed levels and runs Apalache plus exact TLC comparisons. The Vfs levels are 3 paths/3 bytes,
+5/8 and 8/16; record-log levels are 1, 2 and 3 records (11, 22 and 33 bytes). The scale value is
+the unique maximum-length value in each generated Vfs alphabet. The sweep also runs each item's
+existing TLC control and baseline comparison separately; a timeout is never a pass.
+
+| Projection | Largest Apalache instance | Largest exact TLC comparison | Boundary |
+|---|---|---|---|
+| truncate | 8 paths / 16 bytes | 5 paths / 8 bytes | 8/16 exact comparison timed out at 120 seconds |
+| sync | 8 / 16 | 8 / 16 | -- |
+| publication | 8 / 16, two staging siblings | 8 / 16, two staging siblings | -- |
+| append | 8 / 16 | 8 / 16 | -- |
+| rename root and descendant | 8 / 16 | 8 / 16 | descendant pair remains 4 to 5 |
+| rename interaction | 3 / 3 | 3 / 3 | 5/8 timed out in Apalache (300 seconds) and TLC (120 seconds) |
+| framing | 3 records / 33 bytes | 3 / 33 | -- |
+| crash | 3 A records / 33 bytes | 3 / 33 | bounded arbitrary sync; distinct A/B crash remains two records |
+
+The interaction reached its final stutter phase in Apalache and five distinct states in TLC at
+5/8, but neither completed; higher levels are skipped after a timeout. The truncate comparison
+reached 16 distinct states at 8/16 but did not complete. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#proof-scale-sweep-retains-exact-oracles).
+
+## <a id="bounded-lock-safety-is-inductive"></a>Bounded-lock safety is inductive, 2026-12-25
+
+[BoundedLock.tla](spec/BoundedLock.tla) is typed and finite, so
+[BoundedLockProof.tla](spec/BoundedLockProof.tla) uses it directly in Apalache rather than a
+separate projection. The invariant ties acquisition markers to bounded call states: waiting and
+timed-out calls retain evidence, held and finished bounded calls have spent acquisitions, and a
+stray hold has a spent owner in the same mode. A new stray transition separately requires a
+pending acquisition in that mode. Holder compatibility and timeout safety are checked beside
+these facts.
+
+The timeout action records its selected process so a mutant that grants instead of timing out
+cannot hide behind the state encoding. Separate controls break compatibility, stray-request
+evidence and the pending-acquisition transition. [BoundedLockProofCheck.tla](spec/BoundedLockProofCheck.tla)
+compares the harness step to the exact next relation. The exact arbitrary TLC domain has three
+processes, two bounded; Apalache checks arbitrary states at eight processes, four bounded, and
+sixteen processes, eight bounded. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#bounded-lock-safety-is-inductive).
+
+## <a id="tlaps-proof-gate-and-supported-recursion"></a>TLAPS proof gate and supported recursion, 2026-12-25
+
+[run-tlaps.ps1](../../tools/run-tlaps.ps1) runs the pinned TLAPS 1.6.0-pre commit `b02ff33`
+under WSL Ubuntu with `--strict`; it fails on unproved obligations and verifies the binary commit.
+[check-run-tlaps.ps1](../../tools/check-run-tlaps.ps1) checks a proved and an intentionally
+unproved fixture. The exact Vfs and record-log models use recursive functions rather than
+recursive operators so TLAPS can import them; TLC and the finite projections retain the behavior
+comparisons. Ancestor sets depend only on constants, so the exact model tabulates them once from a
+parent chain it builds as a sequence: TLC does not memoize recursive functions, and a walk per use
+costs seconds per step on a fourteen-path trace. Trace index decoding belongs to [RecordLogTrace.tla](spec/RecordLogTrace.tla), while
+the exact model accepts concrete frame byte sequences.
+
+[VfsDurabilityTheorems.tla](spec/VfsDurabilityTheorems.tla) proves domain preservation, truncate
+action facts and the named truncate theorem. [RecordLogTheorems.tla](spec/RecordLogTheorems.tla)
+proves checksum length and abstract-tail facts. [VfsDurabilityTypeTheorems.tla](spec/VfsDurabilityTypeTheorems.tla)
+proves the proof typing invariant and the recorded-sync facts hold always. The synced-file,
+publication, rename and append theorem modules prove initiation, per-action induction, the crash
+consequent, and their theorems from `Spec`. [VfsDurabilityCrashTheorems.tla](spec/VfsDurabilityCrashTheorems.tla)
+proves that every crash state is total on `Paths` and takes each path's node from `CrashNodes`; the
+recursion is proved once for any node-set operator, because TLAPS applies `WFInductiveDef` only to
+a constant-level recursion body, and then instantiated. The same module derives the sync,
+publication and rename crash choices and `NodeShape` preservation from that membership, and the
+append module derives an append's crash outcomes from it, so `Crash` asserts nothing beyond the
+crash states and their tree shape. The rename theorem's move consequent is derived from `Move`
+under the move assumptions.
+[RecordLogRecursionTheorems.tla](spec/RecordLogRecursionTheorems.tla) proves that the frame history
+and the parser's recursive function satisfy their definitions; the parser recurses forward to the
+next line, which is well founded by the distance to the end of the bytes. It is kept apart from
+`SequenceTheorems`, with which TLAPS cannot apply the natural-number recursion theorem.
+[RecordLogParserTheorems.tla](spec/RecordLogParserTheorems.tla) proves that parsing the first `n`
+bytes of a history's frames yields the first `n \div 11` records, `ok` at a frame boundary and
+`torn` with its cut at the last boundary otherwise, whatever the torn-line policy; the frames are
+written as a function of the byte position, so each position names one frame and one token in it.
+[RecordLogInstanceTheorems.tla](spec/RecordLogInstanceTheorems.tla) proves that the record log's Vfs
+instance meets every assumption of the Vfs model, so the Vfs theorems hold of the log's file.
+[RecordLogVfsTheorems.tla](spec/RecordLogVfsTheorems.tla) instantiates the Vfs theorems with the
+log's substitutions and proves every record step is a Vfs step or leaves the Vfs state unchanged, so
+the Vfs typing, recorded-sync and append invariants hold always and an interrupted append keeps the
+synced bytes through a record crash. TLAPS keeps an instance's name on every operator it expands and
+uses an instantiated theorem only once the instance's assumptions are proved in its own terms, so the
+module first shows each Vfs action the record model uses equals the instantiated theorems' one, and
+restates the instance's assumptions under that name.
+The strict gate keeps any unproved obligation visible.
+Rationale is in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#tlaps-proof-gate-and-supported-recursion).
+
+## <a id="staging-leftovers-are-a-prior-durable-state"></a>Staging leftovers are a prior durable state of their name, 2026-12-26
+
+A client rename may use a publication's staging name as either endpoint. The staging record at a
+path is a file its parent directory may still durably hold, so a crash after an unsynced rename onto
+that path may recover it. `RenameAtomic` counts that file among the destination's whole prior
+states; a mixture of destination and source is still never a crash outcome. Syncing a directory
+commits its entries, so it clears the staging records of its children, and a root-level directory
+or file sync clears its own; a move that carries a source's durable entry to a descendant
+destination replaces the staging record there too. A staging record therefore implies an absent
+durable entry at its path, which is the node-shape fact the proofs use.
+
+`SyncedRenameSurvives` states the guarantee a rename has once it is synced: a renamed name whose
+durable entry is the renamed node, under durable parent names, keeps that node through a crash. It
+sits beside `RenameAtomic` rather than replacing it, so the existing property keeps its meaning. The
+`dir-sync-keeps-staging` control keeps staging records across a directory sync and must violate
+it; [VfsDurability-Staging.cfg](spec/VfsDurability-Staging.cfg) checks every contract property
+with a staging path and moves, and is milestone-tier. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#staging-leftovers-are-a-prior-durable-state).
+
+## <a id="memfs-case-modes-follow-the-windows-upcase-table"></a>MemFs case modes follow the Windows upcase table, 2026-12-26
+
+`MemFs` has two name modes, chosen when it is constructed and fixed for its lifetime: fully
+case-sensitive, and case-preserving but case-insensitive. The second lets tests on any host see
+the naming a Windows filesystem gives, including a rename that changes only a name's case. Names
+compare by upper-casing each UTF-16 code unit through a table recorded from Windows: the
+locale-independent OS table that NTFS's case mapping is built from, not a locale-sensitive upper
+casing. The table maps code units, not code points, so a surrogate maps to itself and nothing above U+FFFF is ever
+folded. Windows updates the table rarely, and `MemFs` is a testing affordance, so the table is
+recorded once and regenerated on demand rather than tracked against later Windows releases. It is
+stored in a memory-dense form, since almost every code unit maps to itself. The work is scheduled
+in [CHECKLIST.md](CHECKLIST.md) under M3N. `MemFs::new` keeps today's case-sensitive behavior,
+and the insensitive mode has its own constructor, so no existing test changes meaning.
+
+## <a id="move-descriptions-describe-real-renames"></a>Move descriptions describe real renames, 2026-12-26
+
+A configured move lists its root pair and, for a directory, where each path in the renamed
+subtree goes. [VfsDurability.tla](spec/VfsDurability.tla) assumes every move describes a real
+rename: it includes the root pair, places each path once, never places a path onto one it moves,
+and moves only paths below its source. These are assumptions on the `Moves` constant, not checks in
+`Move`: a malformed description stops TLC before any state is explored rather than leaving a rename
+that never happens and a property that holds vacuously. A rename of a name onto itself never
+reaches `Move`; `Rename` takes it as a step that changes nothing. The implementation never sees a
+move description. The durability trace recorders build one by walking the source just before a
+rename that then succeeds, which meets all four rules by construction, so a malformed description
+in a trace is a recorder defect, and TLC reports it as one. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#move-descriptions-describe-real-renames).
+
+## <a id="the-proofs-type-the-state-with-their-own-invariant"></a>The proofs type the state with their own invariant, 2026-12-26
+
+The durability proofs read the state through `ProofTypes` in
+[VfsDurability.tla](spec/VfsDurability.tla), not `TypeOK`: every variable is a function on `Paths`,
+every node is absent, a directory, or a file record whose contents are a string sequence no longer
+than `MaxLen`, whose tail flag is a boolean and whose tail limit is at most `MaxLen`, and every
+pending marker and `same` flag is one of its known values. The bounds are what let an append's torn
+tail be bounded by the synced data's. [VfsDurabilityTypeTheorems.tla](spec/VfsDurabilityTypeTheorems.tla)
+proves it holds always together with `StagingWhereAbsent`, the fact that a staging file stands only
+where the durable tree has no entry; `NodeShape` follows from the two. The proof rests on two named
+assumptions about the configuration, `ValuesAreStrings` and `MaxLenBounds`, which TLC evaluates for
+every configuration.
+
+`TypeOK` stays TLC's check. It is stronger, since it draws file contents from `Values` and
+requires the live tree's shape, and it is not inductive for every `Values`: a torn prefix of one
+value need not be a prefix of any value TLC enumerates. `ProofTypes` does not depend on what
+`Values` contains, so it is inductive as written. Every Vfs configuration also checks it as an
+invariant, so a model change that breaks it is reported by TLC before a proof is attempted.
+Strengthening the proofs to `TypeOK` is open to a later need; nothing scheduled requires it.
+Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#the-proofs-type-the-state-with-their-own-invariant).
+
+## <a id="a-carried-durable-entry-keeps-its-sources-identity"></a>A carried durable entry keeps its source's identity, 2026-12-26
+
+When `Move` carries a descendant's durable entry to its new path, the `same` flag there says the
+entry is the live node only if it was at the source: `same[old]` is carried with it. `same` states
+that the durable entry and the live name refer to one object, and a move changes neither object,
+so the flag cannot become true by moving. Setting it whenever an entry is carried let a later file
+sync at the new path write a newly published file's bytes into the old file's durable entry, a
+recovery no filesystem gives. The rename tree harness checks `RenameCarrySame`, that no move pair
+gains the flag; it fails when the source's flag is ignored. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#a-carried-durable-entry-keeps-its-sources-identity).
+
+## <a id="append-and-rename-proofs-rest-on-recorded-sync-facts"></a>Append and rename proofs rest on recorded-sync facts, 2026-12-26
+
+`RecordedSyncFacts` in [VfsDurability.tla](spec/VfsDurability.tla) relates each path's recorded sync
+to its live and durable nodes: a live file with no recorded sync and no pending write has no torn
+tail, a durable entry that is the live file holds a torn tail when nothing was recorded, and
+otherwise holds exactly the recorded data. They hold always, and with the typing invariant they
+give both `SyncedRenameSurvives` and the durable side of `AppendKeepsSyncedPrefix`.
+
+The append harness's invariant in [VfsDurabilityAppendProof.tla](spec/VfsDurabilityAppendProof.tla)
+is four per-path facts: settled and published files equal their recorded data, a pending append
+or rename keeps the recorded data as a prefix of the live file and within its tail bound, and a
+removed name has no live node. A rename carries an unsynced append's prefix relation rather than
+equality, so it shares the append fact. An append's crash outcomes are derived from `CrashNodes`,
+and `Crash` no longer asserts them.
+
+The append and rename harnesses each check their invariants on the exact model with moves and a
+staging path ([VfsDurabilityAppendProof-Moves.cfg](spec/VfsDurabilityAppendProof-Moves.cfg),
+[VfsDurabilityRenameProof-Model.cfg](spec/VfsDurabilityRenameProof-Model.cfg)), and their
+arbitrary initial states satisfy the recorded-sync facts, so an inductive check starts only from
+states the proved invariants allow. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#append-and-rename-proofs-rest-on-recorded-sync-facts).
+
+## <a id="the-record-log-states-its-tokens-and-file-size"></a>The record log states its tokens and file size, 2026-12-27
+
+[RecordLog.tla](spec/RecordLog.tla) assumes what its configuration must satisfy, in terms of the
+constants a configuration sets. `PayloadsAreTokens`: every payload is a string and none is the line
+terminator, so a frame parses back to its payload. `ConfiguredValuesFitTheLog`: every configured value
+sequence is a token sequence no longer than `11 * MaxRecords`, since the log holds at most
+`MaxRecords` frames of eleven tokens. Nothing is assumed finite; what the Vfs instance needs is a
+longest value, and the file size gives one.
+
+[RecordLogInstanceTheorems.tla](spec/RecordLogInstanceTheorems.tla) derives the instance's
+assumptions from these: every value the log can hold is a token sequence within `LogBound`, its
+frames or a fault seed, so `MaxLen` exists and bounds them, and the single log path has no ancestors.
+`UnreadableLiteralsAreStrings` states that the newline and brace literals are strings. It is a fact
+of the language, assumed only because the proof backends cannot read those literals, and TLC checks
+it like any other assumption.
+
+`Framed` adds a frame to each earlier value as a union over payloads of single-variable images, the
+same set as the two-variable comprehension, because no proof backend in the pinned TLAPS supports a
+set comprehension over two bound variables. The assumptions the proofs cite are named. Rationale is
+in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#the-record-log-states-its-tokens-and-file-size).
+
+## <a id="record-log-proofs-rest-on-the-phase-shape"></a>Record-log proofs rest on the phase shape, 2026-12-27
+
+`RecordShape` in [RecordLogCrashProof.tla](spec/RecordLogCrashProof.tla) is the record log's
+inductive invariant for the TLAPS proofs. Each phase fixes the log file's live, synced and durable
+entries; every file it allows holds a prefix of the attempted history's frames, and the acknowledged
+records are a prefix of history no longer than the whole records synced. A ready file's tail is
+indeterminate exactly when its limit is non-zero. With the parser's closed form, a read of any such
+file reports the history prefix of its whole records and is torn exactly when a record is partial or
+the tail is indeterminate, so `TornTailState` follows from the shape.
+
+[RecordLogShapeTheorems.tla](spec/RecordLogShapeTheorems.tla) proves the shape, the phase's range
+and the Vfs invariants together inductive over every record action, and `TornTailState` always. A
+crash's survivors are read from the Vfs crash nodes at the log's path: with nothing pending the live
+file survives, and during an append a frame prefix at least as long as the synced one survives,
+possibly with an indeterminate tail.
+
+`CrashInvariant` remains the invariant TLC checks by induction from arbitrary states. It states facts
+about parsed reads where the shape states bytes, and it states one fact the shape does not: during an
+append, fewer records are acknowledged than attempted. The client properties rest on the shape, so the
+proofs do not carry `CrashInvariant`. [RecordLogCrashProof-Shape.cfg](spec/RecordLogCrashProof-Shape.cfg)
+checks the shape on the exact model. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#record-log-proofs-rest-on-the-phase-shape).
+
+## <a id="record-log-client-theorems-assume-no-seeded-fault"></a>Record-log client theorems assume no seeded fault, 2026-12-27
+
+[RecordLogClientTheorems.tla](spec/RecordLogClientTheorems.tla) proves `Spec => CrashPrefix`,
+`TornTailRecognized`, `OpenCutsTorn`, `OpenNamesFile` and `ClearDurable` for `Fault = "none"`, each
+property's step following from the phase shape. The other `Fault` values configure negative controls
+and seeded inputs: `append-without-sync` must violate `CrashPrefix`, and the checksum, legacy and
+corrupt seeds exercise the reader on input the log never writes. TLC checks those configurations for
+the outcomes their headers state; a theorem over every `Fault` would be false by design.
+
+A crash's effect on reads comes from the survivors of the log path's crash nodes. Nothing survives when
+nothing was synced, and otherwise a frame prefix no shorter than the synced one survives, so the records
+read after a crash extend the durable and acknowledged records and lie within the attempted history.
+Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#record-log-client-theorems-assume-no-seeded-fault).
+
+## <a id="a-torn-record-file-is-stated-on-its-frames"></a>A torn record file is stated on its frames, 2026-12-27
+
+`RawTorn` in [RecordLog.tla](spec/RecordLog.tla) says when a file is torn without calling the
+reader that `TornTailRecognized` checks: the file has an indeterminate tail, or after some k valid
+frames comes one final line that is not a frame and is not a first line without a checksum, which
+the reader treats as a legacy file (`TornAfter`). A torn status is therefore an independent claim
+about the bytes, and a reader that misclassifies a final line violates the property. Lines before
+the final one are frames by construction of the definition, so a file whose earlier line is
+corrupt is not torn; the reader reports it corrupt.
+
+[RecordLogApalache.tla](spec/RecordLogApalache.tla) states the same definition with every range
+bounded by a constant, and [RecordLogApalacheCheck.tla](spec/RecordLogApalacheCheck.tla) compares
+the two on every configured file. The proofs show a read is torn for every torn file the phase
+shape allows: whole frames are never torn, because past any k frames either a frame's terminator
+comes before the end or what remains is exactly the next frame (`WholeFramesNotTorn` in
+[RecordLogParserTheorems.tla](spec/RecordLogParserTheorems.tla)). `ReadWithoutChecksumFault` in
+[RecordLogTheorems.tla](spec/RecordLogTheorems.tla) states what a read is without the checksum
+fault. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#a-torn-record-file-is-stated-on-its-frames).
+
+## <a id="staging-and-carry-rules-have-checks-that-can-fail"></a>Staging and carry rules have checks that can fail, 2026-12-27
+
+Three contract rules are checked in TLC by configurations that reach them.
+[VfsDurability-RootStaging.cfg](spec/VfsDurability-RootStaging.cfg) puts two paths at the root, so
+a publish leaves a staging file that a rename then lands on, and a root-level sync must clear it.
+`RenameTreeStagingInit` in [VfsDurabilityRenameProof.tla](spec/VfsDurabilityRenameProof.tla) starts
+the tree harness with a staging leftover at the moved descendant's destination, which the move
+must replace ([VfsDurabilityRenameProof-TreeStaging.cfg](spec/VfsDurabilityRenameProof-TreeStaging.cfg)).
+The tree configurations check that a carried entry is the live node only if it was at its source.
+Each rule has a probe under [spec/probes](spec/probes) that fails when the rule is broken. Rationale
+is in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#staging-and-carry-rules-have-checks-that-can-fail).

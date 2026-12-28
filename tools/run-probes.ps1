@@ -27,6 +27,9 @@
 #              the spec as it is, in the base configuration restricted to Property
 #   Edits      for a rule broken in more than one place, a list of @{ Old; New; Def } edits in
 #              place of Old, New and Def; each is matched on its own and all are applied
+#   Module     a module in the spec's directory that the spec extends or instances, by name
+#              without .tla, whose text the edits are in, for a rule a harness checks but
+#              another module states; without it they are in the spec and its same-prefix modules
 #
 # A mutant is CAUGHT when TLC reports Property violated, so the check can fail; it SURVIVED when
 # TLC finds no error, which shows a check that cannot fail for that rule. A mutant that says
@@ -197,6 +200,7 @@ foreach ($mutant in $mutants) {
     if ($mutant.Property -and $mutant.Kind -notin 'INVARIANTS', 'PROPERTIES') { $problems += "$($mutant.Name): Kind must be INVARIANTS or PROPERTIES" }
     if ($mutant.Expect -and $mutant.Expect -notin 'violated', 'passes') { $problems += "$($mutant.Name): Expect must be violated or passes" }
     if ($mutant.ContainsKey('Old') -ne $mutant.ContainsKey('New')) { $problems += "$($mutant.Name): Old and New go together" }
+    if ($mutant.Module -and -not ($mutant.ContainsKey('Old') -or $mutant.ContainsKey('Edits'))) { $problems += "$($mutant.Name): Module names where its edits are, so it needs some" }
     if ($mutant.ContainsKey('Edits')) {
         if ($mutant.ContainsKey('Old') -or $mutant.ContainsKey('New') -or $mutant.ContainsKey('Def')) { $problems += "$($mutant.Name): Edits takes the place of Old, New and Def" }
         foreach ($edit in @($mutant.Edits)) {
@@ -237,6 +241,8 @@ $chain = Get-Chain $specDir $specName
 $dependencies = Get-Dependencies $specDir $chain
 $definitions = @{}
 foreach ($module in $chain.Keys) { $definitions[$module] = Get-Definitions $chain[$module] }
+# Modules outside the chain that a mutant's Module names, read once, as name -> text.
+$extra = [ordered]@{}
 
 $prepared = @()
 foreach ($run in $runs) {
@@ -245,10 +251,24 @@ foreach ($run in $runs) {
     elseif ($run.Mutant.ContainsKey('Old')) { $edits = @(@{ Old = $run.Mutant.Old; New = $run.Mutant.New; Def = $run.Mutant.Def }) }
     $found = @()
     $problem = $null
+    $searched = $chain
+    if ($run.Mutant.Module) {
+        $file = "$($run.Mutant.Module).tla"
+        if ($chain.Contains($file)) { $searched = [ordered]@{ $file = $chain[$file] } }
+        elseif (-not $dependencies.Contains($file)) { $problem = "module $($run.Mutant.Module) is not one $specName depends on" }
+        else {
+            if (-not $extra.Contains($file)) {
+                $extra[$file] = [IO.File]::ReadAllText($dependencies[$file]).Replace("`r`n", "`n")
+                $definitions[$file] = Get-Definitions $extra[$file]
+            }
+            $searched = [ordered]@{ $file = $extra[$file] }
+        }
+    }
     foreach ($edit in $edits) {
+        if ($problem) { break }
         $old = ([string]$edit.Old).Replace("`r`n", "`n")
-        $hit = Find-Edit $chain $definitions $old ([string]$edit.New).Replace("`r`n", "`n") $edit.Def
-        if (-not $hit.Ok) { $problem = '{0}; {1}' -f $hit.Reason, (Get-StaleHint $chain $old); break }
+        $hit = Find-Edit $searched $definitions $old ([string]$edit.New).Replace("`r`n", "`n") $edit.Def
+        if (-not $hit.Ok) { $problem = '{0}; {1}' -f $hit.Reason, (Get-StaleHint $searched $old); break }
         $found += $hit
     }
     if (-not $problem) {
@@ -321,6 +341,14 @@ foreach ($item in $prepared) {
             [IO.File]::WriteAllText((Join-Path $dir $module), $text, $utf8)
         }
         foreach ($module in $dependencies.Keys) { Copy-Item -LiteralPath $dependencies[$module] -Destination (Join-Path $dir $module) -Force }
+        # A module a mutant's Module names is written edited over its unchanged copy.
+        foreach ($module in @($item.Edits | Where-Object { $extra.Contains($_.Module) } | ForEach-Object Module | Select-Object -Unique)) {
+            $text = $extra[$module]
+            foreach ($edit in @($item.Edits | Where-Object { $_.Module -eq $module } | Sort-Object Index -Descending)) {
+                $text = $text.Substring(0, $edit.Index) + $edit.Replacement + $text.Substring($edit.Index + $edit.Length)
+            }
+            [IO.File]::WriteAllText((Join-Path $dir $module), $text, $utf8)
+        }
         $cfgName = "probe-$($run.Name)"
         [IO.File]::WriteAllText((Join-Path $dir "$cfgName.cfg"), (New-ProbeConfig $specDir $run.Base $run.Mutant), $utf8)
         $outFile = Join-Path $outDir "$cfgName.out"

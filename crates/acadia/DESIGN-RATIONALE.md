@@ -1285,3 +1285,300 @@ attempted. An OsFs test can also write a raw external suffix without passing thr
 its raw bytes are not the record log's operation and cannot be promoted to a complete record.
 Recording the observation once, together with known prior records, lets the contract model an
 indeterminate suffix and validate the subsequent cut and sync without inventing bytes.
+
+## <a id="durability-proof-harnesses-separate-arbitrary-states"></a>Durability proof harnesses separate arbitrary states
+
+The canonical decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#durability-proof-harnesses-separate-arbitrary-states).
+Reachable-state checking alone can miss a proof invariant that is too weak outside the current
+closure. The harness therefore starts from every state in a finite baseline domain, checks one
+exact transition, and has a mutant that fires only from a state not produced by the exact init.
+A separate obligations configuration checks the named properties and their extracted consequents
+together on the exact model. The record-log baseline excludes frame append only to bound the
+initial domain; later induction items must use configurations that include frames and their prefixes.
+
+## <a id="finite-durability-projections-keep-the-exact-models-as-oracles"></a>Finite durability projections keep the exact models as oracles
+
+> **SUPERSEDED in part, 2026-12-25, by "Record-log framing is a typed checksum lemma" below.**
+> Exact record-log typing is implemented; the recursive parser remains the TLC oracle.
+
+The canonical decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#finite-durability-projections-keep-the-exact-models-as-oracles).
+Apalache rejects recursive walks, padding and crash enumeration in the Vfs contract; the exact
+record-log model also has recursive framing and parser helpers and unresolved typing gaps. Separate
+finite projections keep those exact contracts unchanged while making bounded checking possible.
+The Vfs projection can check its full next relation. The record projection's full next relation
+inlines the Vfs crash domain and exhausted the checker heap in a frame-valued configuration, so
+its Apalache driver targets open and its framing check is state-independent; TLC still compares
+the full next relation and parser to the exact model. The fixed record boundaries are valid for
+the proof alphabet and named fault fixtures; trace encoding remains with the exact model.
+
+## <a id="truncate-proof-records-the-requested-cut"></a>Truncate proof records the requested cut
+
+The canonical decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#truncate-proof-records-the-requested-cut).
+A state-only invariant cannot distinguish a tail retained by an invalid interior cut from a tail
+legitimately preserved by extension beyond the known prefix. Recording the request and original
+prefix in the harness makes that distinction explicit without adding history to the exact Vfs
+contract. The mutant can then preserve every unrelated field and remain in the local state domain
+while failing only the post-state theorem. The independent-root three-path configuration exercises
+path selection and unchanged siblings without making directory topology part of this local fact.
+
+## <a id="synced-file-proof-separates-data-and-parent-names"></a>Synced-file proof separates data and parent names
+
+The canonical decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#synced-file-proof-separates-data-and-parent-names).
+A file sync records data, while parent directory syncs determine whether that name is durable.
+Keeping those facts separate lets the arbitrary harness include a settled child whose parent name
+is not durable without claiming that the parent name survived. The data facts are still required:
+when pending is settled and synced data exists, live data must match it; when the durable file is
+also the same name, its data must match it. The existing skipped-data control violates those facts
+and the named theorem, while a parent-sync witness shows a child receiving its recorded data and
+name together.
+
+## <a id="publication-proof-separates-target-names-and-staging-leftovers"></a>Publication proof separates target names and staging leftovers
+
+The canonical decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#publication-proof-separates-target-names-and-staging-leftovers).
+Publication records complete bytes for crash selection, but a staging sibling is a separate name
+that may survive independently. Treating every surviving file as the publication target would
+conflate those outcomes. The proof therefore forbids pending publication at staging paths and
+records the target and its old durable node before a crash. A surviving target equal to the old
+node is permitted; a different surviving target must have the published bytes. The skipped-data
+control fails the state fact at publication and the named theorem when the new name survives.
+
+## <a id="append-proof-bounds-the-indeterminate-tail"></a>Append proof bounds the indeterminate tail
+
+The canonical decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#append-proof-bounds-the-indeterminate-tail).
+A pending append may coexist with a durable name that is not yet marked the same, so checking only
+that settled state would miss a parent sync that makes it eligible. The invariant therefore requires
+the synced prefix whenever an append is pending, and stable live/durable data in states that can
+enter append. A synced torn tail must not exceed the live tail bound; otherwise a crash could select
+that old data and violate the bound. The skipped-prefix control selects an empty unknown tail, so it
+fails the prefix fact while leaving the state facts intact.
+
+## <a id="rename-proof-preserves-every-move-pair"></a>Rename proof preserves every move pair
+
+The canonical decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#rename-proof-preserves-every-move-pair).
+The named rename theorem checks the root destination, but a directory move also carries descendant
+pairs whose source nodes must be copied whole. Recording the selected pair in the proof harness
+makes that obligation explicit without changing the exact contract. The marker interaction is
+separate: an empty append must not erase the write that preceded rename, because file sync and
+parent sync settle that marker and its data in distinct steps. The mixing control and marker mutant
+fail independently, so neither can hide behind the other.
+
+## <a id="record-log-framing-is-a-typed-checksum-lemma"></a>Record-log framing is a typed checksum lemma
+
+The canonical decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#record-log-framing-is-a-typed-checksum-lemma).
+TLC accepts string length and slicing but not element access, while Snowcat does not accept string
+length or concatenation as sequence operations. Exact byte histories therefore use `Seq(Str)`,
+and trace-only decimal encoding remains in the adapter. Keeping the token as an operator constant
+allows exhaustive configurations to reject accidental token evaluation without supplying a fake
+payload alphabet. The finite projection fixes frame boundaries and expands the recursive parse
+into bounded steps; its framing lemma is compared to the exact parser rather than substituted for
+it. The checksum control must reject a bad final checksum without misclassifying an invalid middle
+line as a recoverable torn tail.
+
+## <a id="record-log-crash-prefix-preserves-acknowledged-history"></a>Record-log crash prefix preserves acknowledged history
+
+The canonical decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#record-log-crash-prefix-preserves-acknowledged-history).
+Acknowledgement is a call's return, not evidence that an interrupted append was absent. The proof
+therefore separates acknowledged history from attempts and from the file-sync data. The Vfs append
+theorem preserves that data's known prefix, while the framing fact determines whether an
+indeterminate suffix is a complete record or a torn tail. Keeping the pre-crash durable records
+in the targeted harness makes the post-state consequent checkable without treating the temporal
+property as a state invariant. The record-log fault can acknowledge an append without syncing it,
+so it must fail independently of the Vfs append theorem. The arbitrary domain also retains the Vfs
+raw synced-prefix and tail-bound facts in states that can enter append; otherwise a synced torn
+tail could violate the Vfs theorem even though its parsed records look like a valid prefix.
+
+## <a id="proof-scale-sweep-retains-exact-oracles"></a>Proof scale sweep retains exact oracles
+
+The canonical decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#proof-scale-sweep-retains-exact-oracles).
+The proof projections are useful at sizes the exact models do not enumerate cheaply, but their
+largest bounded checks are not substitutes for exact comparisons. The sweep therefore keeps each
+item's negative TLC control and baseline comparison, and generates a separate exact comparison at
+each scale. A timeout is a boundary, not a failed theorem or a pass; it stops escalation for that
+case so other projections still run. The truncate comparison's action-equivalence search grows
+despite a small distinct-state set, and the rename interaction's global crash enumeration grows
+with unrelated paths. The targeted root and descendant rename checks remain separate, and the
+record framing scale uses explicit fixed frames so the checker does not spend its budget solving
+the scale-history representation itself.
+
+## <a id="bounded-lock-safety-is-inductive"></a>Bounded-lock safety is inductive
+
+The canonical decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#bounded-lock-safety-is-inductive).
+`Held` is derived from a process's control state, so `TimedOutHoldsNothing` alone cannot
+distinguish a timeout action that returned from one that incorrectly granted. The proof therefore
+records the selected timeout and checks its post-state separately. Stray ownership and pending
+acquisition are also distinct: a spent owner can remain after timeout or death, while a new stray
+hold must originate in a pending request. The controls break those facts independently, including
+a mutant that retains a spent owner but has no pending acquisition. The exact model is finite and
+typed, so Apalache can check it directly; the cross-check only needs to ensure the proof harness
+adds bookkeeping without changing the next relation.
+
+## <a id="tlaps-proof-gate-and-supported-recursion"></a>TLAPS proof gate and supported recursion
+
+The canonical decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#tlaps-proof-gate-and-supported-recursion).
+TLAPS 1.6.0-pre cannot import a module containing recursive operator declarations: its parser
+fails before proof checking. Recursive function definitions are supported, so the exact Vfs
+ancestor, zero-padding and crash-state helpers and the record parser use them instead. Trace
+index decoding is adapter-only; the exact model accepts concrete frame values and still expands
+their prefixes. The strict gate deliberately includes remaining quantified obligations rather
+than hiding them from the default run. The synced-file induction is split by action: file sync
+has target and unaffected-path facts, directory sync has separate live and durable facts, and the
+remaining actions are checked individually. The crash consequents first read per-kind crash
+choices that `Crash` asserted, so no backend had to expand the recursive crash-state set. TLC over
+the actions without them found every assertion held and the state graph unchanged at three paths
+with a staging path and moves, and at two paths with the full value alphabet; that is evidence at
+small scope, not proof. The sync, publication and rename choices are now derived from proved
+`CrashNodes` membership; the append choice waits on sequence typing.
+
+The record parser is proved on frame prefixes rather than on arbitrary bytes because every log
+file the record model reaches is a prefix of its attempted history's frames, possibly with an
+abstract torn tail; the theorem the crash proof needs is what a prefix parses to, and the general
+parser's behaviour on other bytes (legacy and corrupt input) is checked by TLC's framing lemma.
+
+## <a id="staging-leftovers-are-a-prior-durable-state"></a>Staging leftovers are a prior durable state of their name
+
+The canonical decision is
+[DESIGN-NOTES.md](DESIGN-NOTES.md#staging-leftovers-are-a-prior-durable-state). TLC found two
+counterexamples once renames could use staging names. In the first, a publication leaves a staging
+record at a sibling, the tree is removed and recreated, a directory is renamed onto the staging
+name, and a crash recovers the staging file there. That outcome matches a real filesystem: the
+parent directory was never synced, so its durable entries can still hold the temporary file under
+that name. It violated `RenameAtomic` only because the model keeps the file in a separate staging
+record rather than in the destination's durable entry. In the second, the same rename followed by a
+sync of the parent still let a crash recover the staging file, which no filesystem allows; only a
+crash ever cleared staging records.
+
+Rejected: forbidding staging names as move endpoints. It made the first counterexample unreachable
+and covered only the root pair, not paths moved within a renamed directory, and the engineer chose
+to let client renames use those names. Rejected: folding the staging file into the durable entry.
+A durable entry holds one node, while a staging record is an additional possibility beside an
+absent durable entry. The descendant case follows the model's existing treatment of a moved
+directory, which already lets a carried durable entry replace the destination's. The post-sync
+guarantee is a new property named after `SyncedFileSurvives`, so `RenameAtomic` keeps its name and
+its no-mixture meaning.
+
+## <a id="memfs-case-modes-follow-the-windows-upcase-table"></a>MemFs case modes follow the Windows upcase table
+
+The canonical decision is
+[DESIGN-NOTES.md](DESIGN-NOTES.md#memfs-case-modes-follow-the-windows-upcase-table). The question
+arose from a rename that changes only a name's case: on NTFS that is a rename of one name in
+place, while a case-sensitive `MemFs` and the exact-spelling `OsFs` trace treat it as a move
+between two names. A `MemFs` that can behave either way lets tests on Linux reproduce what a
+Windows host does. The mode is fixed at construction because changing it later could make names
+that already coexist compare equal. The comparison follows the per-code-unit Windows table rather
+than Unicode case folding, because the point is to reproduce the Windows behavior, not a
+linguistic notion of case; Unicode folding would also fold characters above U+FFFF, which Windows
+names never fold. Recording the table once, instead of tracking it across Windows releases, is
+acceptable because `MemFs` is a testing affordance.
+
+## <a id="move-descriptions-describe-real-renames"></a>Move descriptions describe real renames
+
+The canonical decision is
+[DESIGN-NOTES.md](DESIGN-NOTES.md#move-descriptions-describe-real-renames). The rename proofs need
+the root pair, a unique source for each placed path, and no path both moved and placed: without
+them `Move` can blank its own destination or choose an arbitrary source. Rejected: making `Move`
+check the rules. A malformed description would then make its move impossible, so every property
+holds of it vacuously; in a trace the event could not be replayed, and TLC would report the
+implementation as diverging from the contract when the fault is the recorder's. A rename in place
+stays idempotent because `Rename` handles it before `Move`; putting it through `Move` as a self
+pair would make `Move` delete the name and would need an identity case in every part of it.
+
+## <a id="the-proofs-type-the-state-with-their-own-invariant"></a>The proofs type the state with their own invariant
+
+The canonical decision is
+[DESIGN-NOTES.md](DESIGN-NOTES.md#the-proofs-type-the-state-with-their-own-invariant). The proofs
+had taken `TypeOK` as a hypothesis of each induction step without proving it held, and TLC found a
+state where it does not: with a `Values` set that is not closed under prefixes, a crash can leave a
+torn file whose known prefix lies outside every enumerated prefix set. Two ways to repair it were
+considered. Making `TypeOK` itself inductive would need either an assumption that `Values` is
+prefix-closed, which constrains every configuration and trace, or a wider torn-file set that TLC
+would then have to enumerate. The smaller invariant asks only what the proofs read, so it needs no
+assumption about which values exist, only that they are string sequences of bounded length.
+It was chosen first because it suffices for the synced-file and publication theorems and can be
+widened later if a proof needs `TypeOK`'s content facts. The staging fact sits beside it because
+`NodeShape` is otherwise exactly what the typing gives, so proving the two together leaves
+`NodeShape` with no induction of its own.
+
+## <a id="a-carried-durable-entry-keeps-its-sources-identity"></a>A carried durable entry keeps its source's identity
+
+The canonical decision is
+[DESIGN-NOTES.md](DESIGN-NOTES.md#a-carried-durable-entry-keeps-its-sources-identity). TLC found
+it while checking the append invariant against directory moves, which no harness had combined
+before: a directory sync left an old durable file at a path, the file was removed and a new one
+published there, and moving the directory set the carried path's flag although the durable entry
+was the old file. Only five-path configurations with directory moves reach it, and their full state
+space is too large for a routine tier, so the guard is an action property in the rename tree
+harness, whose arbitrary initial states already include a carried entry whose flag is false.
+
+## <a id="append-and-rename-proofs-rest-on-recorded-sync-facts"></a>Append and rename proofs rest on recorded-sync facts
+
+The canonical decision is
+[DESIGN-NOTES.md](DESIGN-NOTES.md#append-and-rename-proofs-rest-on-recorded-sync-facts). The
+earlier append invariant had been checked only with no moves and no staging paths. Under moves its
+settled-data fact failed: a published file with an unsynced append, once renamed, is pending
+`rename` with live bytes that extend its recorded data rather than equal it. Its durable-data and
+stable-data facts duplicated what the recorded-sync facts state for every path, and its parent-name
+fact is not needed by the theorem. Reducing it to the facts the crash consequent and the append
+action need left an invariant that is local to one path. The recorded-sync facts sit in the
+contract model because both the rename and append proofs need them, and those harnesses declare
+different variables, so neither proof module can extend the other. Deleting the asserted append
+choice once it was derived makes `Crash` more permissive, so the proved theorem is the stronger
+one; TLC reached the same verdicts on every configuration after the deletion.
+
+## <a id="the-record-log-states-its-tokens-and-file-size"></a>The record log states its tokens and file size
+
+The canonical decision is
+[DESIGN-NOTES.md](DESIGN-NOTES.md#the-record-log-states-its-tokens-and-file-size). Two ways to make
+the Vfs theorems apply to the log's file were weighed. Assuming the derived facts about the
+instance's value set directly would have been short, and TLC would have checked it, but it ties every
+configuration to one derived set and leaves the proof resting on a property of how that set happens
+to be built. Stating what the configured constants satisfy, and deriving the rest, keeps the
+assumptions about inputs and makes the derivation part of the proof. A first version assumed the
+configured sets finite; finiteness is more than the instance needs, and the log's file-size limit
+already bounds every value, so the assumption is that bound. The payload set need not be finite at
+all: a frame is eleven tokens whatever its payload.
+
+## <a id="record-log-proofs-rest-on-the-phase-shape"></a>Record-log proofs rest on the phase shape
+
+The canonical decision is
+[DESIGN-NOTES.md](DESIGN-NOTES.md#record-log-proofs-rest-on-the-phase-shape). Proving
+`CrashInvariant` itself was the first candidate, since TLC already checks it inductively. Its conjuncts
+are about what reads report, so every action proof would pass each of them through the parser. The
+shape states the bytes instead, and the parser's closed form is applied once, where a read is taken.
+Stating which phase allows which file also makes each action's proof a case of one phase, and the
+crash case a walk over the Vfs crash nodes at one path. The shape's limit fact (a tail is
+indeterminate exactly when its limit is non-zero) is what lets an open that reads `ok` conclude the
+synced data is exactly the frames of the records it read.
+
+## <a id="record-log-client-theorems-assume-no-seeded-fault"></a>Record-log client theorems assume no seeded fault
+
+The canonical decision is
+[DESIGN-NOTES.md](DESIGN-NOTES.md#record-log-client-theorems-assume-no-seeded-fault). The faults are
+constants of one specification rather than separate specifications, so a theorem names the
+configuration it covers. Restricting the theorems to `Fault = "none"` states exactly the behaviors the
+implementation can produce; the seeded configurations exist to show the properties can fail, and their
+outcomes are checked by TLC rather than proved.
+
+## <a id="a-torn-record-file-is-stated-on-its-frames"></a>A torn record file is stated on its frames
+
+The canonical decision is
+[DESIGN-NOTES.md](DESIGN-NOTES.md#a-torn-record-file-is-stated-on-its-frames). `RawTorn` had been
+defined as what the non-accepting reader reports, so without a seeded fault `TornTailRecognized`
+compared the reader with itself except for an indeterminate tail; it had force only in the checksum
+control, where reads accept torn lines. A probe that made the parser read an unterminated final
+line as complete survived every property. The PV-3.4.1 closed form already fixed the parser's
+answer on frame prefixes, but only in the proofs; restating `RawTorn` on frames gives TLC a check
+that can fail, at the cost of re-proving that every file the shape allows is classified correctly.
+Defining it as "the final line is not a frame" alone was rejected because it calls a legacy first
+line and a file with an earlier corrupt line torn, which the reader rightly reports otherwise.
+`TornTailFact`, which followed from the old definition, no longer holds and was nowhere cited.
+
+## <a id="staging-and-carry-rules-have-checks-that-can-fail"></a>Staging and carry rules have checks that can fail
+
+The canonical decision is
+[DESIGN-NOTES.md](DESIGN-NOTES.md#staging-and-carry-rules-have-checks-that-can-fail). The milestone's
+probes found that no TLC configuration reached two staging rules, because every staging path sat
+below a directory and every harness started with no staging, and that the carry rule was checked
+only by a harness the probe tool could not mutate across. The TLAPS proofs need all three rules, but
+a proof is not a check a milestone reruns per change. A three-path root configuration was tried
+first and its state space did not finish in minutes; two root paths reach the same rule in
+seconds.
