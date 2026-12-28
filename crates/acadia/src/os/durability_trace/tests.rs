@@ -129,6 +129,64 @@ fn a_file_rename_emits_its_root_pair() {
     assert_eq!(pairs[0].new, *to);
 }
 
+#[cfg(windows)]
+#[test]
+fn windows_case_only_renames_reuse_paths_and_emit_in_place() {
+    let dir = root("os-durability-case");
+    let fs = OsFs::new();
+    let trace = fs.trace_durability(dir.path()).unwrap();
+    let lower = dir.path().join("Mixed");
+    let upper = dir.path().join("MIXED");
+    fs.write(&lower, b"x").unwrap();
+    fs.rename(&lower, &upper).unwrap();
+    fs.fsync(&lower).unwrap();
+    fs.write(&upper, b"y").unwrap();
+    let actions = actions(&trace);
+    let VfsDurabilityAction::Write { path, .. } = actions[0] else {
+        panic!("missing write")
+    };
+    assert!(matches!(actions[1], VfsDurabilityAction::Rename { path: renamed } if renamed == path));
+    assert!(matches!(actions[2], VfsDurabilityAction::SyncFile { path: synced } if synced == path));
+    assert!(
+        matches!(actions[3], VfsDurabilityAction::Write { path: written, .. } if written == path)
+    );
+    let mut output = Vec::new();
+    trace.write(&mut output).unwrap();
+    let header: serde_json::Value =
+        serde_json::from_slice(output.split(|b| *b == b'\n').next().unwrap()).unwrap();
+    assert_eq!(header["paths"].as_array().unwrap().len(), 2);
+    assert!(header["moves"].as_array().unwrap().is_empty());
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_initial_spellings_and_scope_aliases_share_model_paths() {
+    let dir = root("os-durability-case-initial");
+    let fs = OsFs::new();
+    let nested = dir.path().join("MiXeD");
+    std::fs::create_dir(&nested).unwrap();
+    std::fs::write(nested.join("FiLe"), b"x").unwrap();
+    let trace = fs.trace_durability(dir.path()).unwrap();
+    let alias_root = std::path::PathBuf::from(dir.path().to_string_lossy().to_uppercase());
+    assert_eq!(
+        fs.trace_durability(&alias_root).unwrap().source(),
+        trace.source()
+    );
+    fs.append(&dir.path().join("mixed/FILE"), b"y").unwrap();
+    fs.fsync(&dir.path().join("MIXED/file")).unwrap();
+    let actions = actions(&trace);
+    let VfsDurabilityAction::AppendFile { path, .. } = actions[0] else {
+        panic!("missing append")
+    };
+    assert!(matches!(actions[1], VfsDurabilityAction::SyncFile { path: synced } if synced == path));
+    let mut output = Vec::new();
+    trace.write(&mut output).unwrap();
+    let header: serde_json::Value =
+        serde_json::from_slice(output.split(|b| *b == b'\n').next().unwrap()).unwrap();
+    assert_eq!(header["paths"].as_array().unwrap().len(), 3);
+    assert_eq!(header["initial"][2]["path"], path);
+}
+
 #[test]
 fn publication_is_one_event_at_placement_and_a_taken_target_emits_none() {
     let dir = root("os-durability-publish");

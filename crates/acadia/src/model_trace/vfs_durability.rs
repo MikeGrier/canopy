@@ -14,6 +14,37 @@ use std::sync::atomic::Ordering;
 pub(crate) type Initial = Vec<(PathBuf, &'static str, Option<Vec<u8>>)>;
 
 pub(crate) fn key(path: &Path) -> io::Result<PathBuf> {
+    let exact = key_exact(path)?;
+    #[cfg(windows)]
+    {
+        let mut out = PathBuf::new();
+        for component in exact.components() {
+            match component {
+                Component::Prefix(prefix) => {
+                    let raw = prefix.as_os_str();
+                    out.push(
+                        raw.to_str()
+                            .map(crate::case::fold)
+                            .map_or_else(|| raw.to_owned(), std::ffi::OsString::from),
+                    );
+                }
+                Component::Normal(name) => {
+                    out.push(
+                        name.to_str()
+                            .map(crate::case::fold)
+                            .map_or_else(|| name.to_owned(), std::ffi::OsString::from),
+                    );
+                }
+                other => out.push(other.as_os_str()),
+            }
+        }
+        Ok(out)
+    }
+    #[cfg(not(windows))]
+    Ok(exact)
+}
+
+pub(crate) fn key_exact(path: &Path) -> io::Result<PathBuf> {
     let absolute = std::path::absolute(path)?;
     let mut out = PathBuf::new();
     for component in absolute.components() {
@@ -87,6 +118,10 @@ pub enum VfsDurabilityAction {
         to: u32,
         #[serde(skip_serializing_if = "Vec::is_empty")]
         pairs: Vec<MovePair>,
+    },
+    /// A spelling-only rename: the existing path is unchanged in the model.
+    Rename {
+        path: u32,
     },
     PublishNew {
         path: u32,
@@ -337,6 +372,8 @@ impl Recorder {
     }
 
     fn path_locked(&self, records: &mut Records, path: &Path) -> u32 {
+        let path = key(path).expect("trace path is already absolute");
+        let path = path.as_path();
         assert!(
             path.starts_with(&self.root),
             "trace path is outside its scope"

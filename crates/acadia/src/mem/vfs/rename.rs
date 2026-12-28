@@ -8,11 +8,34 @@ use super::super::*;
 impl MemFs {
     pub(super) fn rename_path(&self, from: &Path, to: &Path) -> VfsResult<()> {
         let _process = self.holds("rename", from)?;
-        let from_parts = split_path(from, "rename")?;
-        let to_parts = split_path(to, "rename")?;
+        let from_parts = split_path(from, "rename", self.mode)?;
+        let to_parts = split_path(to, "rename", self.mode)?;
         if from_parts == to_parts {
-            // Renaming a path onto itself changes nothing, but only a path that exists.
-            return node_at(&self.tree().live, &from_parts, "rename", from).map(|_| ());
+            let (Some(from_name), Some(to_name)) = (from_parts.last(), to_parts.last()) else {
+                return Err(err(
+                    VfsErrorKind::InvalidInput,
+                    "rename",
+                    from,
+                    "empty path",
+                ));
+            };
+            let mut guard = self.tree();
+            let dir = dir_of_mut(
+                &mut guard.live,
+                &from_parts[..from_parts.len() - 1],
+                "rename",
+                from,
+            )?;
+            let (stored, _) = dir
+                .get_key_value(from_name)
+                .ok_or_else(|| err(VfsErrorKind::NotFound, "rename", from, "no such path"))?;
+            if stored.spelling() != to_name.spelling() {
+                set_spelling(dir, to_name);
+                mark(&mut guard.dirty, &to_parts[..to_parts.len() - 1], to_name);
+                #[cfg(feature = "model-trace")]
+                dt::rename_in_place(&guard.durability, &to_parts);
+            }
+            return Ok(());
         }
         // Reject renaming a directory into its own subtree.
         if from_parts.len() < to_parts.len() && to_parts.starts_with(&from_parts) {

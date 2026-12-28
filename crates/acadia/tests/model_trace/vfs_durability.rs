@@ -12,6 +12,42 @@ const OPERATIONS: &str = "os-durability-operations.ndjson";
 const INITIAL: &str = "os-durability-initial.ndjson";
 const CONTROL: &str = "os-durability-control.ndjson";
 
+#[cfg(windows)]
+#[test]
+fn osfs_windows_case_only_rename_replays_as_in_place() {
+    let output = artifact_dir().unwrap();
+    let root = output.join("scope");
+    std::fs::create_dir(&root).unwrap();
+    let fs = OsFs::new();
+    let trace = fs.trace_durability(&root).unwrap();
+    let dir = root.join("Dir");
+    let alias = root.join("dIR");
+    fs.create_dir(&dir).unwrap();
+    fs.write(&dir.join("Mixed"), b"x").unwrap();
+    fs.fsync(&alias.join("MIXED")).unwrap();
+    fs.rename(&alias.join("MIXED"), &dir.join("mIxEd")).unwrap();
+    fs.fsync(&dir.join("MIXED")).unwrap();
+    fs.fsync(&alias).unwrap();
+    fs.rename(&dir, &alias).unwrap();
+    fs.fsync(&dir).unwrap();
+    fs.write(&alias.join("MIXED"), b"y").unwrap();
+    assert!(matches!(
+        trace.events()[3].action,
+        VfsDurabilityAction::Rename { .. }
+    ));
+    assert!(matches!(
+        trace.events()[6].action,
+        VfsDurabilityAction::Rename { .. }
+    ));
+    if let Some(tlc) = Tlc::for_test() {
+        let path = output.join("windows-case.ndjson");
+        trace.write_to(&path).unwrap();
+        let verdict = tlc.validate_vfs_durability(&path).unwrap();
+        assert_eq!(verdict.verdict, Verdict::Accepted, "{}", verdict.output);
+    }
+    std::fs::remove_dir_all(output).unwrap();
+}
+
 fn action_names(trace: &VfsDurabilityTrace) -> Vec<&'static str> {
     trace
         .events()
@@ -29,6 +65,7 @@ fn action_names(trace: &VfsDurabilityTrace) -> Vec<&'static str> {
             VfsDurabilityAction::SyncFile { .. } => "SyncFile",
             VfsDurabilityAction::SyncDir { .. } => "SyncDir",
             VfsDurabilityAction::Move { .. } => "Move",
+            VfsDurabilityAction::Rename { .. } => "Rename",
             VfsDurabilityAction::PublishNew { .. } => "PublishNew",
             VfsDurabilityAction::Crash => "Crash",
             VfsDurabilityAction::Observe { .. } => "Observe",

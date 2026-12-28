@@ -139,6 +139,7 @@ TraceNext ==
        \/ IsEvent("SyncFile") /\ KnownPath(Event.path) /\ SyncFile(Event.path)
        \/ IsEvent("SyncDir") /\ KnownPath(Event.path) /\ SyncDir(Event.path)
        \/ IsEvent("Move") /\ TraceMoveAction
+       \/ IsEvent("Rename") /\ KnownPath(Event.path) /\ Rename(Event.path, Event.path)
        \/ IsEvent("PublishNew") /\ KnownPath(Event.path) /\ Has("value") /\
             PublishNew(Event.path, Bytes(Event.value))
        \/ IsEvent("Crash") /\ Crash

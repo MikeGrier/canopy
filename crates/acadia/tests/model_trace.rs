@@ -23,6 +23,40 @@ use runner::{
 };
 
 #[test]
+fn memfs_case_only_renames_replay_as_in_place() {
+    let fs = MemFs::new_case_insensitive();
+    let trace = fs.trace_durability().unwrap();
+    fs.create_dir(Path::new("Dir")).unwrap();
+    fs.write(Path::new("Dir/Mixed"), b"x").unwrap();
+    fs.fsync(Path::new("dir/mixed")).unwrap();
+    fs.rename(Path::new("DIR/MIXED"), Path::new("dIR/mIxEd"))
+        .unwrap();
+    fs.fsync(Path::new("DIR/mIXED")).unwrap();
+    fs.fsync(Path::new("dir")).unwrap();
+    fs.rename(Path::new("dir"), Path::new("dIR")).unwrap();
+    fs.fsync(Path::new("DIR")).unwrap();
+    fs.write(Path::new("DiR/MIXED"), b"y").unwrap();
+    assert!(trace.gaps().is_empty());
+    let events = trace.events();
+    assert!(matches!(
+        events[3].action,
+        acadia::model_trace::DurabilityAction::Rename { .. }
+    ));
+    assert!(matches!(
+        events[6].action,
+        acadia::model_trace::DurabilityAction::Rename { .. }
+    ));
+    if let Some(tlc) = Tlc::for_test() {
+        let dir = artifact_dir().unwrap();
+        let path = dir.join("memfs-case.ndjson");
+        trace.write_to(&path).unwrap();
+        let verdict = tlc.validate_durability(&path).unwrap();
+        assert_eq!(verdict.verdict, Verdict::Accepted, "{}", verdict.output);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn wsl_trace_handoff() {
     if let Some(dir) = directory("ACADIA_TLC_RECORD_DIR") {
         if std::env::consts::OS != "linux" {

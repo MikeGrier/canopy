@@ -6,11 +6,16 @@ use super::*;
 impl MemFs {
     /// The body of [`Vfs::fsync`].
     pub(in crate::mem) fn sync_path(&self, path: &Path) -> VfsResult<()> {
-        let parts = split_path(path, "fsync")?;
+        let parts = split_path(path, "fsync", self.mode)?;
+        let mut guard = self.tree();
+        let parts = if self.mode == CaseMode::Insensitive {
+            live_names(&guard.live, &parts)
+        } else {
+            parts
+        };
         let Some((name, parents)) = parts.split_last() else {
             return Err(err(VfsErrorKind::InvalidInput, "fsync", path, "empty path"));
         };
-        let mut guard = self.tree();
         #[cfg(feature = "model-trace")]
         let trace = guard.durability.clone();
         #[cfg(test)]
@@ -65,9 +70,12 @@ impl MemFs {
                     && !matches!(durable.get(name), Some(Node::File(existing)) if *existing == id)
                 {
                     refs.retain(id);
+                    set_spelling(durable, name);
                     if let Some(displaced) = durable.insert(name.clone(), Node::File(id)) {
                         refs.release_node(&displaced);
                     }
+                } else if parents.is_empty() {
+                    set_spelling(durable, name);
                 }
                 #[cfg(feature = "model-trace")]
                 if let Some(path) = super::super::durability_trace::path(&trace, &parts) {
@@ -92,6 +100,9 @@ impl MemFs {
                 }
             }
             Resolved::Dir => {
+                if parents.is_empty() {
+                    set_spelling(durable, name);
+                }
                 let parent = dir_of(live, parents, "fsync", path)?;
                 let Some(Node::Dir(live_children)) = parent.get(name) else {
                     return Err(err(VfsErrorKind::NotFound, "fsync", path, "no such path"));
@@ -143,7 +154,7 @@ impl MemFs {
                 ensure_dir(durable, &parts, "fsync", path)?;
                 // Only the recorded names can differ from the durable directory, unless it was
                 // replaced wholesale, when every entry is reconciled.
-                let changed: Option<Vec<OsString>> = if full_sync {
+                let changed: Option<Vec<Name>> = if full_sync {
                     None
                 } else {
                     match dirty.get(&parts) {
@@ -152,7 +163,7 @@ impl MemFs {
                         Some(Some(names)) => Some(names.iter().cloned().collect()),
                     }
                 };
-                let child_dirs: Vec<&OsString> = match &changed {
+                let child_dirs: Vec<&Name> = match &changed {
                     None => live_children
                         .iter()
                         .filter(|(_, node)| matches!(node, Node::Dir(_)))
@@ -190,7 +201,10 @@ impl MemFs {
                     Some(names) => names
                         .iter()
                         .filter(|child| {
-                            reconcile_entry(ddir, child, live_children.get(*child), &mut refs)
+                            let (stored, node) = live_children
+                                .get_key_value(*child)
+                                .map_or((*child, None), |(stored, node)| (stored, Some(node)));
+                            reconcile_entry(ddir, stored, node, &mut refs)
                         })
                         .cloned()
                         .collect(),

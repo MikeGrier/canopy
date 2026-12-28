@@ -36,7 +36,6 @@
 //! it would lose on a real disk.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::ffi::OsString;
 use std::path::{Component, Path};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -52,10 +51,13 @@ mod crash;
 mod durability_trace;
 mod durable;
 mod locks;
+mod name;
 mod vfs;
 
+use crate::case::CaseMode;
 pub use crash::{CrashOutcome, CrashPolicy};
 use locks::{Access, LockShared};
+use name::{Name, live_names, set_spelling};
 
 /// A node in the filesystem tree: a file (by inode id) or a directory.
 #[derive(Debug, Clone)]
@@ -64,16 +66,16 @@ enum Node {
     /// live/durable data maps.
     File(u64),
     /// A directory: its entries, ordered by name for deterministic listing.
-    Dir(BTreeMap<OsString, Node>),
+    Dir(BTreeMap<Name, Node>),
 }
 
 /// The two-state store behind a [`MemFs`].
 #[derive(Debug, Default, Clone)]
 struct Inner {
     /// The visible tree: what reads observe.
-    live: BTreeMap<OsString, Node>,
+    live: BTreeMap<Name, Node>,
     /// The persisted tree: what a crash would leave behind.
-    durable: BTreeMap<OsString, Node>,
+    durable: BTreeMap<Name, Node>,
     /// Live file contents by inode id.
     live_data: HashMap<u64, Vec<u8>>,
     /// Durable (fsync'd) file contents by inode id.
@@ -84,21 +86,21 @@ struct Inner {
     /// Directories present in `durable` only because their own contents were
     /// fsync'd: their *name* in the parent has not been made durable yet, so a
     /// crash loses them. A parent's fsync clears the mark.
-    unnamed: HashSet<Vec<OsString>>,
+    unnamed: HashSet<Vec<Name>>,
     /// Live directories renamed since their new name was last made durable, mapped to the
     /// durable contents they carried away from their old name, captured at the rename.
     /// Directories are tracked by path, not identity, so this is what lets a renamed
     /// directory keep its durable contents whatever order its old and new parents are synced
     /// in, as the inode would on a real filesystem.
-    carried: HashMap<Vec<OsString>, Node>,
+    carried: HashMap<Vec<Name>, Node>,
     /// The [`unnamed`](Inner::unnamed) marks each carried snapshot holds, relative to the
     /// snapshot's path. They apply when the snapshot is materialized and not before: until then
     /// the marks at that path belong to whatever the durable tree still holds there.
-    carried_unnamed: HashMap<Vec<OsString>, Vec<Vec<OsString>>>,
+    carried_unnamed: HashMap<Vec<Name>, Vec<Vec<Name>>>,
     /// Paths whose live directory is no longer the one the durable tree holds there -- it was
     /// removed or renamed away, and anything now at the path is a new directory. The next sync
     /// that names the path starts it from empty rather than from the old durable contents.
-    replaced: HashSet<Vec<OsString>>,
+    replaced: HashSet<Vec<Name>>,
     /// How many places name each inode: entries in the live tree, the durable tree, and the
     /// carried snapshots. A file's durable bytes are dropped when its count reaches zero, so
     /// reclaiming the data an operation made unreachable costs that operation only what it
@@ -114,7 +116,7 @@ struct Inner {
     /// reconciled; a directory with no record has no changes. Recording a name that did not
     /// change only costs a no-op reconcile, while missing one would lose it on a crash -- so
     /// every operation that changes a live directory's entries records here.
-    dirty: HashMap<Vec<OsString>, Option<HashSet<OsString>>>,
+    dirty: HashMap<Vec<Name>, Option<HashSet<Name>>>,
     /// Reconcile every entry on every directory sync, as an oracle for the change tracking.
     #[cfg(test)]
     full_directory_sync: bool,
@@ -141,6 +143,7 @@ struct Inner {
 #[derive(Debug, Default)]
 pub struct MemFs {
     inner: Arc<Mutex<Inner>>,
+    mode: CaseMode,
     /// The locks held in this filesystem, by every process over it.
     ///
     /// Held outside [`Inner`] deliberately: a lock is a property of its *holder*,
@@ -243,6 +246,7 @@ impl MemFs {
         };
         Self {
             inner: Arc::new(Mutex::new(inner)),
+            mode: self.mode,
             locks: Arc::default(),
             process: AtomicU64::new(0),
         }
@@ -286,7 +290,7 @@ impl MemFs {
     /// append lengths. The returned policies can be applied to forks of this filesystem.
     pub fn crash_outcomes(&self) -> impl Iterator<Item = CrashPolicy> + use<> {
         let guard = self.tree();
-        crash::outcomes(&guard).into_iter()
+        crash::outcomes(&guard, self.mode).into_iter()
     }
 
     fn restart(&self, policy: Option<&CrashPolicy>) -> VfsResult<MemFs> {
@@ -299,23 +303,25 @@ impl MemFs {
         let inner = &mut *guard;
         let selected = policy
             .filter(|policy| !policy.is_loss())
-            .map(|policy| crash::resolve(inner, policy))
+            .map(|policy| crash::resolve(inner, policy, self.mode))
             .transpose()?;
         #[cfg(feature = "model-trace")]
         let choices = policy.map(|policy| {
-            let mut choices = crash::choices(inner, policy);
+            let mut choices = crash::choices(inner, policy, self.mode);
             if let Some(trace) = &inner.durability {
                 for (path, _) in trace.registered_paths() {
-                    if !choices.iter().any(|(known, _)| known == &path) {
-                        let outcome = if policy
-                            .outcome_for(path.iter().collect::<std::path::PathBuf>())
-                            == CrashOutcome::Keep
+                    let names = name::from_native(&path, self.mode);
+                    if !choices.iter().any(|(known, _)| known == &names) {
+                        let outcome = if policy.outcome_for_mode(
+                            path.iter().collect::<std::path::PathBuf>(),
+                            self.mode,
+                        ) == CrashOutcome::Keep
                         {
                             CrashOutcome::Keep
                         } else {
                             CrashOutcome::Lose
                         };
-                        choices.push((path, outcome));
+                        choices.push((names, outcome));
                     }
                 }
             }
@@ -332,7 +338,7 @@ impl MemFs {
             .durability
             .as_ref()
             .map(|trace| durability_trace::crash_before(trace, &inner.live, &inner.live_data));
-        let mut unnamed: Vec<Vec<OsString>> = inner.unnamed.drain().collect();
+        let mut unnamed: Vec<Vec<Name>> = inner.unnamed.drain().collect();
         unnamed.sort();
         for parts in unnamed {
             if let Some((name, parents)) = parts.split_last()
@@ -371,7 +377,7 @@ impl MemFs {
                 choices
                     .into_iter()
                     .map(|(path, outcome)| {
-                        let path = trace.path(&path);
+                        let path = trace.path(&name::native(&path));
                         crate::model_trace::CrashChoice {
                             path,
                             outcome: outcome.name().to_owned(),
@@ -395,6 +401,7 @@ impl MemFs {
         self.locks.released.notify_all();
         Ok(MemFs {
             inner: Arc::clone(&self.inner),
+            mode: self.mode,
             locks: Arc::clone(&self.locks),
             process: AtomicU64::new(next_process),
         })
@@ -403,20 +410,19 @@ impl MemFs {
     /// The live and durable inode identities at a file path, for crash-model replay.
     #[cfg(test)]
     pub(crate) fn file_inodes(&self, path: &Path) -> VfsResult<(Option<u64>, Option<u64>)> {
-        let parts = split_path(path, "file_inodes")?;
+        let parts = split_path(path, "file_inodes", self.mode)?;
         let guard = self.tree();
-        let inode =
-            |tree: &BTreeMap<OsString, Node>| match node_at(tree, &parts, "file_inodes", path) {
-                Ok(Node::File(id)) => Ok(Some(*id)),
-                Ok(Node::Dir(_)) => Err(err(
-                    VfsErrorKind::IsADirectory,
-                    "file_inodes",
-                    path,
-                    "is a directory",
-                )),
-                Err(error) if error.kind() == VfsErrorKind::NotFound => Ok(None),
-                Err(error) => Err(error),
-            };
+        let inode = |tree: &BTreeMap<Name, Node>| match node_at(tree, &parts, "file_inodes", path) {
+            Ok(Node::File(id)) => Ok(Some(*id)),
+            Ok(Node::Dir(_)) => Err(err(
+                VfsErrorKind::IsADirectory,
+                "file_inodes",
+                path,
+                "is a directory",
+            )),
+            Err(error) if error.kind() == VfsErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        };
         Ok((inode(&guard.live)?, inode(&guard.durable)?))
     }
 
@@ -476,16 +482,16 @@ fn err(kind: VfsErrorKind, op: &'static str, path: &Path, message: &'static str)
 /// single implicit root, collapsing `.`/root/prefix and applying `..` by
 /// popping. An empty result (the root itself) is rejected as invalid input,
 /// because every operation names at least one entry.
-fn split_path(path: &Path, op: &'static str) -> VfsResult<Vec<OsString>> {
+fn split_path(path: &Path, op: &'static str, mode: CaseMode) -> VfsResult<Vec<Name>> {
     validate_path_components(path, op)?;
-    let mut parts: Vec<OsString> = Vec::new();
+    let mut parts: Vec<Name> = Vec::new();
     for comp in path.components() {
         match comp {
             Component::Prefix(_) | Component::RootDir | Component::CurDir => {}
             Component::ParentDir => {
                 parts.pop();
             }
-            Component::Normal(s) => parts.push(s.to_os_string()),
+            Component::Normal(s) => parts.push(Name::new(s, mode)),
         }
     }
     if parts.is_empty() {
@@ -511,11 +517,11 @@ fn next_id(next: &mut u64, op: &'static str, path: &Path) -> VfsResult<u64> {
 
 /// Resolves the directory reached by walking `parents` from `root` (immutable).
 fn dir_of<'a>(
-    mut cur: &'a BTreeMap<OsString, Node>,
-    parents: &[OsString],
+    mut cur: &'a BTreeMap<Name, Node>,
+    parents: &[Name],
     op: &'static str,
     full: &Path,
-) -> VfsResult<&'a BTreeMap<OsString, Node>> {
+) -> VfsResult<&'a BTreeMap<Name, Node>> {
     for p in parents {
         match cur.get(p) {
             Some(Node::Dir(m)) => cur = m,
@@ -535,11 +541,11 @@ fn dir_of<'a>(
 
 /// Resolves the directory reached by walking `parents` from `cur` (mutable).
 fn dir_of_mut<'a>(
-    cur: &'a mut BTreeMap<OsString, Node>,
-    parents: &[OsString],
+    cur: &'a mut BTreeMap<Name, Node>,
+    parents: &[Name],
     op: &'static str,
     full: &Path,
-) -> VfsResult<&'a mut BTreeMap<OsString, Node>> {
+) -> VfsResult<&'a mut BTreeMap<Name, Node>> {
     match parents.split_first() {
         None => Ok(cur),
         Some((head, rest)) => match cur.get_mut(head) {
@@ -557,8 +563,8 @@ fn dir_of_mut<'a>(
 
 /// Resolves the node at the full `parts` path (immutable).
 fn node_at<'a>(
-    root: &'a BTreeMap<OsString, Node>,
-    parts: &[OsString],
+    root: &'a BTreeMap<Name, Node>,
+    parts: &[Name],
     op: &'static str,
     full: &Path,
 ) -> VfsResult<&'a Node> {
@@ -573,11 +579,11 @@ fn node_at<'a>(
 /// Ensures every component of `parts` exists as a directory under `cur`,
 /// creating empty directories as needed, and returns the deepest directory.
 fn ensure_dir<'a>(
-    cur: &'a mut BTreeMap<OsString, Node>,
-    parts: &[OsString],
+    cur: &'a mut BTreeMap<Name, Node>,
+    parts: &[Name],
     op: &'static str,
     full: &Path,
-) -> VfsResult<&'a mut BTreeMap<OsString, Node>> {
+) -> VfsResult<&'a mut BTreeMap<Name, Node>> {
     match parts.split_first() {
         None => Ok(cur),
         Some((head, rest)) => {
@@ -600,11 +606,7 @@ fn ensure_dir<'a>(
 /// Records that the entry `name` in the live directory `parent` changed.
 ///
 /// The implicit root is never synced, so its entries are not tracked.
-fn mark(
-    dirty: &mut HashMap<Vec<OsString>, Option<HashSet<OsString>>>,
-    parent: &[OsString],
-    name: &OsString,
-) {
+fn mark(dirty: &mut HashMap<Vec<Name>, Option<HashSet<Name>>>, parent: &[Name], name: &Name) {
     if parent.is_empty() {
         return;
     }
@@ -621,14 +623,14 @@ fn mark(
 
 /// Records that the durable directory at `parts` no longer matches its live one except by
 /// recorded changes, so its next sync reconciles every entry.
-fn mark_all(dirty: &mut HashMap<Vec<OsString>, Option<HashSet<OsString>>>, parts: &[OsString]) {
+fn mark_all(dirty: &mut HashMap<Vec<Name>, Option<HashSet<Name>>>, parts: &[Name]) {
     if !parts.is_empty() {
         dirty.insert(parts.to_vec(), None);
     }
 }
 
 /// The marks strictly beneath `parts`, relative to it.
-fn marks_beneath(unnamed: &HashSet<Vec<OsString>>, parts: &[OsString]) -> Vec<Vec<OsString>> {
+fn marks_beneath(unnamed: &HashSet<Vec<Name>>, parts: &[Name]) -> Vec<Vec<Name>> {
     unnamed
         .iter()
         .filter(|marked| marked.len() > parts.len() && marked.starts_with(parts))
@@ -637,7 +639,7 @@ fn marks_beneath(unnamed: &HashSet<Vec<OsString>>, parts: &[OsString]) -> Vec<Ve
 }
 
 /// Calls `f` with the path of `node`, at `path`, and of every directory beneath it.
-fn for_each_dir(path: &mut Vec<OsString>, node: &Node, f: &mut impl FnMut(&[OsString])) {
+fn for_each_dir(path: &mut Vec<Name>, node: &Node, f: &mut impl FnMut(&[Name])) {
     if let Node::Dir(children) = node {
         f(path);
         for (name, child) in children {
@@ -655,11 +657,11 @@ fn for_each_dir(path: &mut Vec<OsString>, node: &Node, f: &mut impl FnMut(&[OsSt
 /// ancestor and `parts` was replaced since: the directory there now is a new one, and the
 /// snapshot's copy belongs to its predecessor.
 fn extract_carried(
-    carried: &mut HashMap<Vec<OsString>, Node>,
-    carried_unnamed: &mut HashMap<Vec<OsString>, Vec<Vec<OsString>>>,
-    replaced: &HashSet<Vec<OsString>>,
-    parts: &[OsString],
-) -> Option<(Node, Vec<Vec<OsString>>)> {
+    carried: &mut HashMap<Vec<Name>, Node>,
+    carried_unnamed: &mut HashMap<Vec<Name>, Vec<Vec<Name>>>,
+    replaced: &HashSet<Vec<Name>>,
+    parts: &[Name],
+) -> Option<(Node, Vec<Vec<Name>>)> {
     let ancestor = (1..parts.len())
         .rev()
         .map(|depth| &parts[..depth])
@@ -702,7 +704,7 @@ fn extract_carried(
 }
 
 /// Collects every inode id reachable in `map` (recursively) into `out`.
-fn collect_ids(map: &BTreeMap<OsString, Node>, out: &mut Vec<u64>) {
+fn collect_ids(map: &BTreeMap<Name, Node>, out: &mut Vec<u64>) {
     for node in map.values() {
         walk_ids(node, &mut |id| out.push(id));
     }
@@ -791,10 +793,10 @@ fn unlink_live(
 
 /// Discards every carried snapshot at or beneath `parts`, releasing what each one named.
 fn drop_carried_under(
-    carried: &mut HashMap<Vec<OsString>, Node>,
-    carried_unnamed: &mut HashMap<Vec<OsString>, Vec<Vec<OsString>>>,
+    carried: &mut HashMap<Vec<Name>, Node>,
+    carried_unnamed: &mut HashMap<Vec<Name>, Vec<Vec<Name>>>,
     refs: &mut Refs<'_>,
-    parts: &[OsString],
+    parts: &[Name],
 ) {
     carried_unnamed.retain(|key, _| !key.starts_with(parts));
     carried.retain(|key, snapshot| {

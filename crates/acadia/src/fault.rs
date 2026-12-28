@@ -222,6 +222,36 @@ impl PathMatcher {
             PathMatcher::Predicate(test) => test(path),
         }
     }
+
+    pub(crate) fn matches_case(&self, path: &Path, mode: crate::case::CaseMode) -> bool {
+        if mode == crate::case::CaseMode::Sensitive {
+            return self.matches(path);
+        }
+        let fold = crate::case::fold;
+        let parts = normalize(path);
+        match self {
+            Self::Exact(Some(expected)) => parts.as_ref().is_some_and(|parts| {
+                parts.len() == expected.len()
+                    && parts
+                        .iter()
+                        .zip(expected)
+                        .all(|(part, expected)| fold(part) == fold(expected))
+            }),
+            Self::Exact(None) => false,
+            Self::FileName(name) => parts
+                .as_ref()
+                .and_then(|parts| parts.last())
+                .is_some_and(|part| fold(part) == fold(name)),
+            Self::FileNamePrefix(prefix) => parts
+                .as_ref()
+                .and_then(|parts| parts.last())
+                .is_some_and(|part| fold(part).starts_with(&fold(prefix))),
+            Self::HasComponent(name) => parts
+                .as_ref()
+                .is_some_and(|parts| parts.iter().any(|part| fold(part) == fold(name))),
+            Self::Predicate(test) => test(path),
+        }
+    }
 }
 
 impl fmt::Debug for PathMatcher {

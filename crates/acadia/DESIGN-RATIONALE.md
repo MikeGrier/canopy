@@ -1470,6 +1470,26 @@ linguistic notion of case; Unicode folding would also fold characters above U+FF
 names never fold. Recording the table once, instead of tracking it across Windows releases, is
 acceptable because `MemFs` is a testing affordance.
 
+## <a id="windows-bmp-upcase-is-recorded-as-non-overlapping-runs"></a>Windows BMP upcase is recorded as non-overlapping runs
+
+The canonical decision is
+[DESIGN-NOTES.md](DESIGN-NOTES.md#windows-bmp-upcase-is-recorded-as-non-overlapping-runs). The
+invariant locale and native one-code-unit mapping are independent sources, and ordinal comparison
+checks the pairs without assuming which spelling is canonical. The comparison is one code unit
+at a time so that a Unicode expansion cannot masquerade as a Windows name fold. The runs were
+deliberately kept disjoint: an overlapping stride could save another field but would require
+scanning earlier runs, so it would make a binary-search lookup incorrect.
+
+## <a id="spelling-only-renames-are-one-path-in-durability-traces"></a>Spelling-only renames are one path in durability traces
+
+The canonical decision is
+[DESIGN-NOTES.md](DESIGN-NOTES.md#spelling-only-renames-are-one-path-in-durability-traces). The
+recorder previously skipped an exact same-spelling rename but could emit a move between two
+spellings that the backend compared equal. Emitting a self-pair move would violate the
+contract's move assumptions; omitting the action would miss a successful rename and would not
+prove the model accepts it. A distinct `Rename` action names the one path and lets the trace
+dispatch to the contract's existing in-place behavior.
+
 ## <a id="move-descriptions-describe-real-renames"></a>Move descriptions describe real renames
 
 The canonical decision is

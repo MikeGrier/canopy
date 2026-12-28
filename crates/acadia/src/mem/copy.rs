@@ -7,7 +7,7 @@ use super::{
 };
 
 pub(super) fn copy(fs: &MemFs, from: &Path, to: &Path) -> VfsResult<u64> {
-    let from_parts = split_path(from, "copy_file")?;
+    let from_parts = split_path(from, "copy_file", fs.mode)?;
     let holds = fs.holds("copy_file", from)?;
     let mut guard = fs.tree();
     let source = match node_at(&guard.live, &from_parts, "copy_file", from)? {
@@ -29,7 +29,7 @@ pub(super) fn copy(fs: &MemFs, from: &Path, to: &Path) -> VfsResult<u64> {
     let len = bytes.len() as u64;
     holds.check(source, Access::Read, "copy_file", from)?;
 
-    let to_parts = split_path(to, "copy_file")?;
+    let to_parts = split_path(to, "copy_file", fs.mode)?;
     let (name, parents) = to_parts.split_last().expect("split_path names an entry");
     let target = dir_of(&guard.live, parents, "copy_file", to)?.get(name);
     let target = match target {

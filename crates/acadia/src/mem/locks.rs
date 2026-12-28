@@ -83,7 +83,7 @@ pub(super) struct LockTable {
     /// Process views abandoned after the latest crash.
     pub(super) ended: HashSet<u64>,
     #[cfg(test)]
-    panic_on_lock_drop: HashSet<Vec<OsString>>,
+    panic_on_lock_drop: HashSet<Vec<Name>>,
     #[cfg(feature = "model-trace")]
     trace: Option<crate::model_trace::LockTrace>,
     #[cfg(feature = "model-trace")]
@@ -392,6 +392,7 @@ impl MemFs {
         table.last_process += 1;
         MemFs {
             inner: Arc::clone(&self.inner),
+            mode: self.mode,
             locks: Arc::clone(&self.locks),
             process: AtomicU64::new(table.last_process),
         }
@@ -403,6 +404,7 @@ impl MemFs {
     pub fn same_process(&self) -> MemFs {
         MemFs {
             inner: Arc::clone(&self.inner),
+            mode: self.mode,
             locks: Arc::clone(&self.locks),
             process: AtomicU64::new(self.process.load(Ordering::Acquire)),
         }
@@ -477,7 +479,8 @@ impl MemFs {
 
     #[cfg(test)]
     pub(crate) fn panic_when_next_lock_drops(&self, path: &Path) {
-        let parts = split_path(path, "panic_when_next_lock_drops").expect("valid lock path");
+        let parts =
+            split_path(path, "panic_when_next_lock_drops", self.mode).expect("valid lock path");
         self.table().panic_on_lock_drop.insert(parts);
     }
 
@@ -503,7 +506,7 @@ impl MemFs {
         let mut table = self.table();
         let process = self.process.load(Ordering::Acquire);
         table.running(process, op, path)?;
-        let parts = split_path(path, op)?;
+        let parts = split_path(path, op, self.mode)?;
         // Opened first, as a native lock opens its handle: a waiter keeps the file it opened
         // whatever names it has by the time it is let in.
         let file = if create {
@@ -616,7 +619,7 @@ impl MemFs {
         }))
     }
 
-    fn existing_file(&self, parts: &[OsString], op: &'static str, path: &Path) -> VfsResult<u64> {
+    fn existing_file(&self, parts: &[Name], op: &'static str, path: &Path) -> VfsResult<u64> {
         let Some((name, parents)) = parts.split_last() else {
             return Err(err(VfsErrorKind::InvalidInput, op, path, "empty path"));
         };
@@ -636,12 +639,7 @@ impl MemFs {
 
     /// Creates an empty file at `parts` if nothing is there, as opening a lock's file does, and
     /// returns the file.
-    fn create_if_absent(
-        &self,
-        parts: &[OsString],
-        op: &'static str,
-        path: &Path,
-    ) -> VfsResult<u64> {
+    fn create_if_absent(&self, parts: &[Name], op: &'static str, path: &Path) -> VfsResult<u64> {
         let Some((name, parents)) = parts.split_last() else {
             return Err(err(VfsErrorKind::InvalidInput, op, path, "empty path"));
         };

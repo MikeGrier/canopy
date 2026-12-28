@@ -53,6 +53,11 @@ platform's own wait, without lowering it.
 | `MemFs` | A complete in-memory filesystem with separate *live* and *durable* states. `fsync` of a file makes its bytes durable; `fsync` of a directory makes its entries durable. `simulate_crash` ends this process view and discards everything not yet durable; `simulate_restart` also returns a distinct successor view. `another_process` gives a second simulated process over the same tree, and `abandon` releases a process's locks as its death would. |
 | `FaultyFs<V>` | Wraps any backend and applies a `FaultPolicy`: fail an operation, tear a write, corrupt a read, or observe a call, on chosen paths at chosen moments. No randomness -- every fault fires on a declared schedule. |
 
+`MemFs::new()` is case-sensitive. `MemFs::new_case_insensitive()` instead compares names with
+Windows' locale-independent UTF-16 code-unit uppercasing while retaining each entry's spelling.
+A rename that changes only case updates that spelling in place; an unsynced spelling reverts to
+the durable spelling on a crash. The mode is fixed for process views, forks and restarts.
+
 `read_root` additionally provides `ReadRoot`/`OsReadRoot`, read access anchored to a
 directory handle for paths that come from untrusted input.
 
@@ -80,7 +85,8 @@ contract's action names. `Write` and `PublishNew`
 carry `value`; `AppendFile` carries `suffix` and its resulting `value`; `Truncate` carries `len`
 and its resulting `value`; `Copy` carries `from`, `to` and optionally `value`. Values are
 lowercase hex (`00` is the contract's zero token). A `Move` names `from` and `to`, and includes
-`pairs` when a directory move needs them. Optional `live` and `durable` observations contain
+`pairs` when a directory move needs them. `Rename` names one existing `path`: a spelling-only
+rename leaves its model identity and state unchanged, and it is not a configured move. Optional `live` and `durable` observations contain
 `path`, `kind`, and, for known file bytes, `value`; they never use inode identities. The Rust
 TLC runner dispatches this format separately from legacy `MemFsDurability` metadata.
 

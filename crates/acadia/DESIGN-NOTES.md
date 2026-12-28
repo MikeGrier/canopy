@@ -3537,6 +3537,42 @@ stored in a memory-dense form, since almost every code unit maps to itself. The 
 in [CHECKLIST.md](CHECKLIST.md) under M3N. `MemFs::new` keeps today's case-sensitive behavior,
 and the insensitive mode has its own constructor, so no existing test changes meaning.
 
+## <a id="windows-bmp-upcase-is-recorded-as-non-overlapping-runs"></a>Windows BMP upcase is recorded as non-overlapping runs, 2026-12-28
+
+The checked-in [windows_upcase.rs](src/case/windows_upcase.rs) contains only non-identity BMP
+code units. The [generator](../../tools/gen-windows-upcase.ps1) reads invariant `LCMapStringEx`,
+checks it against the native single-code-unit `RtlUpcaseUnicodeChar` and ordinal case-insensitive
+comparison, and packs consecutive entries with a shared delta and stride into non-overlapping
+runs. The [lookup](src/case.rs) finds the last run starting at or before a code unit by binary
+search; omitted positions are unchanged. A delta is stored modulo 65536 so it fits in 16 bits;
+adding it wraps, including for large backward jumps. Surrogate units are explicitly checked to
+stay unchanged. The table is generated only when requested, not compared with future Windows
+releases by tests or CI. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#windows-bmp-upcase-is-recorded-as-non-overlapping-runs).
+
+## <a id="memfs-spelling-is-separate-from-its-comparison-key"></a>MemFs spelling is separate from its comparison key, 2026-12-28
+
+The [MemFs name](src/mem/name.rs) stores the spelling separately from its comparison key only when
+they differ. Every tree and bookkeeping map compares keys, not spellings; this keeps dirty paths,
+carried snapshots and unnamed marks equivalent across caller spellings. A case-only rename updates
+the live key's spelling in place and marks its parent for reconciliation. Syncing a parent carries
+the live spelling into its durable tree; root file and directory syncs can also do so at the
+implicit root. Crash policies compare folded names in this mode; selected outcomes and the
+enumeration of distinct crash states retain spelling differences. The default mode still uses
+native exact comparison and allocates one name value.
+
+## <a id="spelling-only-renames-are-one-path-in-durability-traces"></a>Spelling-only renames are one path in durability traces, 2026-12-28
+
+The MemFs recorder identifies each path by its comparison key, not the spelling a caller used.
+The Windows OsFs recorder folds UTF-16 code units in normal path components and the drive or UNC
+prefix with the same table; on Unix its path key remains exact. A spelling-only rename emits
+`Rename { path }`: it is an existing path whose state is unchanged, not a configured `Move` with
+a self pair (the move assumptions forbid a path being both source and destination).
+[MemFsDurabilityTrace.tla](spec/MemFsDurabilityTrace.tla) and
+[VfsDurabilityTrace.tla](spec/VfsDurabilityTrace.tla) dispatch it to the contract's in-place
+rename, so later operations through either spelling use the same model path. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#spelling-only-renames-are-one-path-in-durability-traces).
+
 ## <a id="move-descriptions-describe-real-renames"></a>Move descriptions describe real renames, 2026-12-26
 
 A configured move lists its root pair and, for a directory, where each path in the renamed

@@ -1,11 +1,12 @@
 // Copyright (c) Michael Grier.
 
+use super::Name;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use super::{Inner, Node, dir_of_mut, err};
-use crate::{PathMatcher, VfsErrorKind, VfsResult};
+use crate::{PathMatcher, VfsErrorKind, VfsResult, case::CaseMode};
 
 #[cfg(test)]
 mod tests;
@@ -110,17 +111,21 @@ impl CrashPolicy {
     /// The configured resolution for `path`, before checking whether it applies to a live file.
     #[must_use]
     pub fn outcome_for(&self, path: impl AsRef<Path>) -> CrashOutcome {
-        self.choice(path.as_ref()).0
+        self.outcome_for_mode(path, CaseMode::Sensitive)
+    }
+
+    pub(super) fn outcome_for_mode(&self, path: impl AsRef<Path>, mode: CaseMode) -> CrashOutcome {
+        self.choice(path.as_ref(), mode).0
     }
 
     pub(super) fn is_loss(&self) -> bool {
         self.default == CrashOutcome::Lose && self.rules.is_empty()
     }
 
-    fn choice(&self, path: &Path) -> (CrashOutcome, bool) {
+    fn choice(&self, path: &Path, mode: CaseMode) -> (CrashOutcome, bool) {
         self.rules
             .iter()
-            .find(|(matcher, _)| matcher.matches(path))
+            .find(|(matcher, _)| matcher.matches_case(path, mode))
             .map_or((self.default, false), |(_, outcome)| (*outcome, true))
     }
 }
@@ -132,22 +137,17 @@ pub(super) enum Pending {
 }
 
 pub(super) struct Resolution {
-    pub tree: BTreeMap<OsString, Node>,
+    pub tree: BTreeMap<Name, Node>,
     pub data: HashMap<u64, Vec<u8>>,
     pub durable_data: HashMap<u64, Vec<u8>>,
 }
 
-type Paths = BTreeMap<Vec<OsString>, (Option<Node>, Option<Node>)>;
+type Paths = BTreeMap<Vec<Name>, (Option<Node>, Option<Node>)>;
 type Fingerprint = Vec<(Vec<OsString>, Option<u64>, Option<Vec<u8>>)>;
 
 fn paths(inner: &Inner) -> Paths {
     let mut paths = BTreeMap::new();
-    fn walk(
-        tree: &BTreeMap<OsString, Node>,
-        path: &mut Vec<OsString>,
-        paths: &mut Paths,
-        live: bool,
-    ) {
+    fn walk(tree: &BTreeMap<Name, Node>, path: &mut Vec<Name>, paths: &mut Paths, live: bool) {
         for (name, node) in tree {
             path.push(name.clone());
             let entry = paths.entry(path.clone()).or_default();
@@ -171,11 +171,11 @@ fn paths(inner: &Inner) -> Paths {
     paths
 }
 
-fn full(parts: &[OsString]) -> PathBuf {
-    parts.iter().collect()
+fn full(parts: &[Name]) -> PathBuf {
+    parts.iter().map(Name::spelling).collect()
 }
 
-fn effective(inner: &Inner) -> BTreeMap<OsString, Node> {
+fn effective(inner: &Inner) -> BTreeMap<Name, Node> {
     let mut tree = inner.durable.clone();
     let mut unnamed: Vec<_> = inner.unnamed.iter().collect();
     unnamed.sort();
@@ -190,11 +190,15 @@ fn effective(inner: &Inner) -> BTreeMap<OsString, Node> {
 }
 
 #[cfg(feature = "model-trace")]
-pub(super) fn choices(inner: &Inner, policy: &CrashPolicy) -> Vec<(Vec<OsString>, CrashOutcome)> {
+pub(super) fn choices(
+    inner: &Inner,
+    policy: &CrashPolicy,
+    mode: CaseMode,
+) -> Vec<(Vec<Name>, CrashOutcome)> {
     paths(inner)
         .into_iter()
         .map(|(path, (live, _))| {
-            let outcome = normalize(inner, live.as_ref(), policy.choice(&full(&path)).0);
+            let outcome = normalize(inner, live.as_ref(), policy.choice(&full(&path), mode).0);
             (path, outcome)
         })
         .collect()
@@ -293,11 +297,11 @@ fn file_data(inner: &Inner, id: u64, outcome: CrashOutcome, explicit: bool) -> V
     Ok(selected)
 }
 
-fn required(inner: &Inner, policy: &CrashPolicy) -> BTreeSet<Vec<OsString>> {
+fn required(inner: &Inner, policy: &CrashPolicy, mode: CaseMode) -> BTreeSet<Vec<Name>> {
     let mut out = BTreeSet::new();
     for (path, (live, _)) in paths(inner) {
         if live.is_some() {
-            let (outcome, explicit) = policy.choice(&full(&path));
+            let (outcome, explicit) = policy.choice(&full(&path), mode);
             if explicit && outcome != CrashOutcome::Lose {
                 for depth in 1..path.len() {
                     out.insert(path[..depth].to_vec());
@@ -308,38 +312,48 @@ fn required(inner: &Inner, policy: &CrashPolicy) -> BTreeSet<Vec<OsString>> {
     out
 }
 
-pub(super) fn resolve(inner: &Inner, policy: &CrashPolicy) -> VfsResult<Resolution> {
+pub(super) fn resolve(
+    inner: &Inner,
+    policy: &CrashPolicy,
+    mode: CaseMode,
+) -> VfsResult<Resolution> {
     let old = effective(inner);
-    let required = required(inner, policy);
+    let required = required(inner, policy, mode);
     let mut selected = HashMap::<u64, Selected>::new();
     fn merge(
         inner: &Inner,
-        policy: &CrashPolicy,
-        required: &BTreeSet<Vec<OsString>>,
-        live: &BTreeMap<OsString, Node>,
-        old: &BTreeMap<OsString, Node>,
-        path: &mut Vec<OsString>,
+        policy_mode: (&CrashPolicy, CaseMode),
+        required: &BTreeSet<Vec<Name>>,
+        live: &BTreeMap<Name, Node>,
+        old: &BTreeMap<Name, Node>,
+        path: &mut Vec<Name>,
         selected: &mut HashMap<u64, Selected>,
-    ) -> VfsResult<BTreeMap<OsString, Node>> {
+    ) -> VfsResult<BTreeMap<Name, Node>> {
+        let (policy, mode) = policy_mode;
         let names: BTreeSet<_> = live.keys().chain(old.keys()).collect();
         let mut tree = BTreeMap::new();
         for name in names {
             path.push(name.clone());
-            let (live, old) = (live.get(name), old.get(name));
-            let (outcome, explicit) = policy.choice(&full(path));
+            let live_entry = live.get_key_value(name);
+            let old_entry = old.get_key_value(name);
+            let (live, old) = (
+                live_entry.map(|(_, node)| node),
+                old_entry.map(|(_, node)| node),
+            );
+            let (outcome, explicit) = policy.choice(&full(path), mode);
             let outcome = normalize(inner, live, outcome);
             let node = if outcome == CrashOutcome::Keep
                 || (required.contains(path) && matches!(live, Some(Node::Dir(_))))
             {
-                live
+                live_entry
             } else if outcome == CrashOutcome::Lose {
-                old
+                old_entry
             } else if matches!(live, Some(Node::File(_))) {
-                live
+                live_entry
             } else {
-                old
+                old_entry
             };
-            if let Some(node) = node {
+            if let Some((name, node)) = node {
                 let node = if let Node::Dir(_) = node {
                     let empty = BTreeMap::new();
                     let live_children = if let Some(Node::Dir(children)) = live {
@@ -354,7 +368,7 @@ pub(super) fn resolve(inner: &Inner, policy: &CrashPolicy) -> VfsResult<Resoluti
                     };
                     Node::Dir(merge(
                         inner,
-                        policy,
+                        policy_mode,
                         required,
                         live_children,
                         old_children,
@@ -392,7 +406,7 @@ pub(super) fn resolve(inner: &Inner, policy: &CrashPolicy) -> VfsResult<Resoluti
     }
     let tree = merge(
         inner,
-        policy,
+        (policy, mode),
         &required,
         &inner.live,
         &old,
@@ -498,17 +512,25 @@ fn options(inner: &Inner, live: Option<&Node>, old: Option<&Node>) -> Vec<CrashO
 
 fn fingerprint(resolution: &Resolution) -> Fingerprint {
     fn walk(
-        tree: &BTreeMap<OsString, Node>,
+        tree: &BTreeMap<Name, Node>,
         data: &HashMap<u64, Vec<u8>>,
-        path: &mut Vec<OsString>,
+        path: &mut Vec<Name>,
         out: &mut Fingerprint,
     ) {
         for (name, node) in tree {
             path.push(name.clone());
             match node {
-                Node::File(id) => out.push((path.clone(), Some(*id), data.get(id).cloned())),
+                Node::File(id) => out.push((
+                    path.iter().map(|n| n.spelling().to_owned()).collect(),
+                    Some(*id),
+                    data.get(id).cloned(),
+                )),
                 Node::Dir(children) => {
-                    out.push((path.clone(), None, None));
+                    out.push((
+                        path.iter().map(|n| n.spelling().to_owned()).collect(),
+                        None,
+                        None,
+                    ));
                     walk(children, data, path, out);
                 }
             }
@@ -525,10 +547,17 @@ fn fingerprint(resolution: &Resolution) -> Fingerprint {
     out
 }
 
-pub(super) fn outcomes(inner: &Inner) -> Vec<CrashPolicy> {
+pub(super) fn outcomes(inner: &Inner, mode: CaseMode) -> Vec<CrashPolicy> {
     let mut variables = Vec::new();
     for (path, (live, old)) in paths(inner) {
-        let choices = options(inner, live.as_ref(), old.as_ref());
+        let mut choices = options(inner, live.as_ref(), old.as_ref());
+        if live.is_some() && old.is_some() {
+            let live_names = super::name::live_names(&inner.live, &path);
+            let old_names = super::name::live_names(&inner.durable, &path);
+            if live_names.last().unwrap().spelling() != old_names.last().unwrap().spelling() {
+                choices = vec![CrashOutcome::Lose, CrashOutcome::Keep];
+            }
+        }
         if choices.len() > 1 {
             variables.push((path, choices));
         }
@@ -537,14 +566,15 @@ pub(super) fn outcomes(inner: &Inner) -> Vec<CrashPolicy> {
     let mut seen = BTreeSet::new();
     fn visit(
         inner: &Inner,
-        vars: &[(Vec<OsString>, Vec<CrashOutcome>)],
+        mode: CaseMode,
+        vars: &[(Vec<Name>, Vec<CrashOutcome>)],
         at: usize,
         policy: CrashPolicy,
         seen: &mut BTreeSet<Fingerprint>,
         out: &mut Vec<CrashPolicy>,
     ) {
         if at == vars.len() {
-            if let Ok(resolution) = resolve(inner, &policy)
+            if let Ok(resolution) = resolve(inner, &policy, mode)
                 && seen.insert(fingerprint(&resolution))
             {
                 out.push(policy);
@@ -558,11 +588,12 @@ pub(super) fn outcomes(inner: &Inner) -> Vec<CrashPolicy> {
             } else {
                 policy.clone().rule(PathMatcher::exact(full(path)), *choice)
             };
-            visit(inner, vars, at + 1, next, seen, out);
+            visit(inner, mode, vars, at + 1, next, seen, out);
         }
     }
     visit(
         inner,
+        mode,
         &variables,
         0,
         CrashPolicy::lose(),

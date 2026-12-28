@@ -66,6 +66,7 @@
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
+mod case;
 pub mod coord;
 pub mod fault;
 pub mod mem;

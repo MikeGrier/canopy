@@ -1266,10 +1266,15 @@ impl Vfs for OsFs {
         let _order = trace.as_ref().map(|trace| trace.order());
         #[cfg(feature = "model-trace")]
         let pairs = if let Some(trace) = &trace {
-            if durability_trace::key(from).map_err(|e| err("rename", from, &e))?
-                == durability_trace::key(to).map_err(|e| err("rename", to, &e))?
+            if durability_trace::key_exact(from).map_err(|e| err("rename", from, &e))?
+                == durability_trace::key_exact(to).map_err(|e| err("rename", to, &e))?
             {
                 None
+            } else if durability_trace::key(from).map_err(|e| err("rename", from, &e))?
+                == durability_trace::key(to).map_err(|e| err("rename", to, &e))?
+            {
+                // A spelling-only rename has no move pairs; it is recorded as Rename below.
+                Some(Vec::new())
             } else {
                 Some(
                     durability_trace::move_pairs(trace, from, to)
@@ -1284,10 +1289,12 @@ impl Vfs for OsFs {
         if result.is_ok()
             && let (Some(trace), Some(pairs)) = (&trace, pairs)
         {
-            trace.record(crate::model_trace::VfsDurabilityAction::Move {
-                from: durability_trace::path(trace, from),
-                to: durability_trace::path(trace, to),
-                pairs,
+            let from = durability_trace::path(trace, from);
+            let to = durability_trace::path(trace, to);
+            trace.record(if from == to {
+                crate::model_trace::VfsDurabilityAction::Rename { path: from }
+            } else {
+                crate::model_trace::VfsDurabilityAction::Move { from, to, pairs }
             });
         }
         result

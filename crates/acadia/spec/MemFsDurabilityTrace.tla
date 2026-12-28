@@ -121,6 +121,8 @@ TraceNext ==
             /\ move.from = Event.from /\ move.to = Event.to
             /\ "pairs" \in DOMAIN Event => move.pairs = EventPairs
             /\ Move(move) /\ Vfs!Move(move)
+       \/ IsEvent("Rename") /\ Event.path \in Paths /\ live[Event.path] # Absent /\
+            UNCHANGED vars /\ Vfs!Rename(Event.path, Event.path)
        \/ IsEvent("Crash") /\ Crash /\ Vfs!Crash /\ ContractMatches' /\ CrashDataMatches
        \/ IsEvent("CrashOutcome") /\ \E choice \in OutcomeChoices : TraceOutcome(choice)
     /\ Observed

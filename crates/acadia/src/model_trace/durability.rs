@@ -114,6 +114,10 @@ pub enum DurabilityAction {
         to: u32,
         pairs: Vec<MovePair>,
     },
+    /// A spelling-only rename: the path and its node are unchanged in the model.
+    Rename {
+        path: u32,
+    },
     Crash,
     CrashOutcome {
         choices: Vec<CrashChoice>,

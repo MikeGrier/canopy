@@ -139,6 +139,7 @@ mod lock_trace_validation;
 #[cfg(feature = "model-trace")]
 mod lock_trace_validation_tests;
 mod locks;
+mod mem_case;
 mod mem_delta_sync;
 mod mem_fork;
 mod mem_model;

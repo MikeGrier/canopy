@@ -11,10 +11,10 @@ mod fsync;
 /// directory carried is the base that sync builds on rather than being replaced by it.
 /// Returns whether a snapshot was moved.
 fn materialize(
-    durable: &mut BTreeMap<OsString, Node>,
-    carried: &mut HashMap<Vec<OsString>, Node>,
+    durable: &mut BTreeMap<Name, Node>,
+    carried: &mut HashMap<Vec<Name>, Node>,
     refs: &mut Refs<'_>,
-    parts: &[OsString],
+    parts: &[Name],
     op: &'static str,
     full: &Path,
 ) -> VfsResult<bool> {
@@ -40,10 +40,10 @@ fn materialize(
 /// the directory there now is a new one, and must not inherit its predecessor's entries.
 /// Returns whether the path was replaced.
 fn refresh(
-    durable: &mut BTreeMap<OsString, Node>,
-    replaced: &mut HashSet<Vec<OsString>>,
+    durable: &mut BTreeMap<Name, Node>,
+    replaced: &mut HashSet<Vec<Name>>,
     refs: &mut Refs<'_>,
-    parts: &[OsString],
+    parts: &[Name],
 ) -> bool {
     if !replaced.remove(parts) {
         return false;
@@ -65,12 +65,12 @@ fn refresh(
 /// Returns whether a durable directory at `parts` was replaced, so nothing that was beneath it
 /// is there any more.
 fn renew(
-    durable: &mut BTreeMap<OsString, Node>,
-    carried: &mut HashMap<Vec<OsString>, Node>,
-    replaced: &mut HashSet<Vec<OsString>>,
-    dirty: &mut HashMap<Vec<OsString>, Option<HashSet<OsString>>>,
+    durable: &mut BTreeMap<Name, Node>,
+    carried: &mut HashMap<Vec<Name>, Node>,
+    replaced: &mut HashSet<Vec<Name>>,
+    dirty: &mut HashMap<Vec<Name>, Option<HashSet<Name>>>,
     refs: &mut Refs<'_>,
-    parts: &[OsString],
+    parts: &[Name],
     full: &Path,
 ) -> VfsResult<bool> {
     let held_directory = matches!(node_at(durable, parts, "fsync", full), Ok(Node::Dir(_)));
@@ -89,10 +89,10 @@ fn renew(
 /// directory there: the marks of a directory it `replaced` name nothing any more, and a carried
 /// snapshot it materialized brings the marks it carried.
 fn adopt_marks(
-    unnamed: &mut HashSet<Vec<OsString>>,
-    carried_unnamed: &mut HashMap<Vec<OsString>, Vec<Vec<OsString>>>,
-    carried: &HashMap<Vec<OsString>, Node>,
-    parts: &[OsString],
+    unnamed: &mut HashSet<Vec<Name>>,
+    carried_unnamed: &mut HashMap<Vec<Name>, Vec<Vec<Name>>>,
+    carried: &HashMap<Vec<Name>, Node>,
+    parts: &[Name],
     replaced: bool,
 ) {
     if replaced {
@@ -111,8 +111,8 @@ fn adopt_marks(
 
 /// Marks the directory `node`, at `path`, and every directory beneath it for a full sync.
 fn mark_subtree_all(
-    dirty: &mut HashMap<Vec<OsString>, Option<HashSet<OsString>>>,
-    path: &mut Vec<OsString>,
+    dirty: &mut HashMap<Vec<Name>, Option<HashSet<Name>>>,
+    path: &mut Vec<Name>,
     node: &Node,
 ) {
     for_each_dir(path, node, &mut |dir_parts| mark_all(dirty, dir_parts));
@@ -126,11 +126,11 @@ fn mark_subtree_all(
 /// Every durable entry it drops or replaces is released, which is the only way durable file
 /// data becomes unreachable. Returns the names given a new, empty durable directory.
 fn reconcile_children(
-    ddir: &mut BTreeMap<OsString, Node>,
-    live_children: &BTreeMap<OsString, Node>,
+    ddir: &mut BTreeMap<Name, Node>,
+    live_children: &BTreeMap<Name, Node>,
     refs: &mut Refs<'_>,
-) -> Vec<OsString> {
-    let stale: Vec<OsString> = ddir
+) -> Vec<Name> {
+    let stale: Vec<Name> = ddir
         .keys()
         .filter(|k| !live_children.contains_key(*k))
         .cloned()
@@ -148,8 +148,8 @@ fn reconcile_children(
 /// Advances the durable entry `name` in `ddir` to `live`, the live entry (or its absence).
 /// Returns whether the name was given a new, empty durable directory.
 fn reconcile_entry(
-    ddir: &mut BTreeMap<OsString, Node>,
-    name: &OsString,
+    ddir: &mut BTreeMap<Name, Node>,
+    name: &Name,
     live: Option<&Node>,
     refs: &mut Refs<'_>,
 ) -> bool {
@@ -161,6 +161,7 @@ fn reconcile_entry(
             false
         }
         Some(Node::File(id)) => {
+            set_spelling(ddir, name);
             refs.retain(*id);
             if let Some(old) = ddir.insert(name.clone(), Node::File(*id)) {
                 refs.release_node(&old);
@@ -169,6 +170,7 @@ fn reconcile_entry(
         }
         Some(Node::Dir(_)) => {
             if matches!(ddir.get(name), Some(Node::Dir(_))) {
+                set_spelling(ddir, name);
                 return false;
             }
             if let Some(old) = ddir.insert(name.clone(), Node::Dir(BTreeMap::new())) {
@@ -186,9 +188,9 @@ fn reconcile_entry(
 /// Above the first durable file the durable path is all directories, and an ordinary sync
 /// materializes carried snapshots into it as it goes.
 fn carried_anchor(
-    durable: &BTreeMap<OsString, Node>,
-    carried: &HashMap<Vec<OsString>, Node>,
-    parts: &[OsString],
+    durable: &BTreeMap<Name, Node>,
+    carried: &HashMap<Vec<Name>, Node>,
+    parts: &[Name],
 ) -> Option<usize> {
     let mut anchor = None;
     let mut view = Some(durable);
@@ -230,9 +232,9 @@ fn carried_anchor(
 /// failure loses nothing it held.
 fn sync_into_carried(
     books: &mut Bookkeeping<'_, '_>,
-    parts: &[OsString],
+    parts: &[Name],
     depth: usize,
-    live_children: &BTreeMap<OsString, Node>,
+    live_children: &BTreeMap<Name, Node>,
     full: &Path,
 ) -> VfsResult<()> {
     let base = &parts[..depth];
@@ -250,10 +252,10 @@ fn sync_into_carried(
 
 /// The path-keyed state a carried sync updates alongside the snapshot itself.
 struct Bookkeeping<'a, 'r> {
-    carried: &'a mut HashMap<Vec<OsString>, Node>,
-    carried_unnamed: &'a mut HashMap<Vec<OsString>, Vec<Vec<OsString>>>,
-    replaced: &'a mut HashSet<Vec<OsString>>,
-    unnamed: &'a mut HashSet<Vec<OsString>>,
+    carried: &'a mut HashMap<Vec<Name>, Node>,
+    carried_unnamed: &'a mut HashMap<Vec<Name>, Vec<Vec<Name>>>,
+    replaced: &'a mut HashSet<Vec<Name>>,
+    unnamed: &'a mut HashSet<Vec<Name>>,
     refs: &'a mut Refs<'r>,
 }
 
@@ -261,12 +263,12 @@ struct Bookkeeping<'a, 'r> {
 fn sync_snapshot(
     snapshot: &mut Node,
     books: &mut Bookkeeping<'_, '_>,
-    parts: &[OsString],
+    parts: &[Name],
     depth: usize,
-    live_children: &BTreeMap<OsString, Node>,
+    live_children: &BTreeMap<Name, Node>,
     full: &Path,
 ) -> VfsResult<()> {
-    let mut below: Vec<Vec<OsString>> = (depth + 1..=parts.len())
+    let mut below: Vec<Vec<Name>> = (depth + 1..=parts.len())
         .map(|k| parts[..k].to_vec())
         .collect();
     for (child, node) in live_children {
@@ -337,10 +339,10 @@ fn sync_snapshot(
 /// absent in what it reconciled: no directory is left there for a mark to start from empty,
 /// unless a carried snapshot is.
 pub(super) fn retain_replaced_marks(
-    replaced: &mut HashSet<Vec<OsString>>,
-    carried: &HashMap<Vec<OsString>, Node>,
-    parts: &[OsString],
-    live_children: &BTreeMap<OsString, Node>,
+    replaced: &mut HashSet<Vec<Name>>,
+    carried: &HashMap<Vec<Name>, Node>,
+    parts: &[Name],
+    live_children: &BTreeMap<Name, Node>,
 ) {
     replaced.retain(|marked| {
         marked.len() <= parts.len()
@@ -354,7 +356,7 @@ pub(super) fn retain_replaced_marks(
 
 /// Empties the directory at `relative` inside `snapshot`, releasing what it held. Returns
 /// whether there was a directory there to empty.
-fn reset_within(snapshot: &mut Node, relative: &[OsString], refs: &mut Refs<'_>) -> bool {
+fn reset_within(snapshot: &mut Node, relative: &[Name], refs: &mut Refs<'_>) -> bool {
     let target = match relative.split_last() {
         None => Some(snapshot),
         Some((name, between)) => match snapshot {

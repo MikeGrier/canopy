@@ -1,5 +1,6 @@
 // Copyright (c) Michael Grier.
 
+use super::Name;
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 
@@ -21,7 +22,7 @@ pub(super) fn record(
 
 pub(super) fn write(
     trace: &Option<DurabilityTrace>,
-    parts: &[OsString],
+    parts: &[Name],
     id: u64,
     bytes: &[u8],
     created: bool,
@@ -44,7 +45,7 @@ pub(super) fn write(
     }
 }
 
-pub(super) fn create_dir(trace: &Option<DurabilityTrace>, parts: &[OsString]) {
+pub(super) fn create_dir(trace: &Option<DurabilityTrace>, parts: &[Name]) {
     if let Some(path) = path(trace, parts) {
         record(
             trace,
@@ -57,7 +58,7 @@ pub(super) fn create_dir(trace: &Option<DurabilityTrace>, parts: &[OsString]) {
     }
 }
 
-pub(super) fn remove_file(trace: &Option<DurabilityTrace>, parts: &[OsString]) {
+pub(super) fn remove_file(trace: &Option<DurabilityTrace>, parts: &[Name]) {
     if let Some(path) = path(trace, parts) {
         record(
             trace,
@@ -70,7 +71,7 @@ pub(super) fn remove_file(trace: &Option<DurabilityTrace>, parts: &[OsString]) {
     }
 }
 
-pub(super) fn remove_dir(trace: &Option<DurabilityTrace>, parts: &[OsString]) {
+pub(super) fn remove_dir(trace: &Option<DurabilityTrace>, parts: &[Name]) {
     if let Some(path) = path(trace, parts) {
         record(
             trace,
@@ -85,7 +86,7 @@ pub(super) fn remove_dir(trace: &Option<DurabilityTrace>, parts: &[OsString]) {
 
 pub(super) fn remove_tree(
     trace: &Option<DurabilityTrace>,
-    parts: &[OsString],
+    parts: &[Name],
     removed: Vec<NodeValue>,
 ) {
     if let Some(path) = path(trace, parts) {
@@ -122,7 +123,20 @@ pub(super) fn rename(
     }
 }
 
-pub(super) fn publish(trace: &Option<DurabilityTrace>, parts: &[OsString], id: u64, bytes: &[u8]) {
+pub(super) fn rename_in_place(trace: &Option<DurabilityTrace>, parts: &[Name]) {
+    if let Some(path) = path(trace, parts) {
+        record(
+            trace,
+            DurabilityAction::Rename { path },
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+    }
+}
+
+pub(super) fn publish(trace: &Option<DurabilityTrace>, parts: &[Name], id: u64, bytes: &[u8]) {
     if let Some(path) = path(trace, parts) {
         record(
             trace,
@@ -140,7 +154,7 @@ pub(super) fn publish(trace: &Option<DurabilityTrace>, parts: &[OsString], id: u
 
 pub(super) fn append(
     trace: &Option<DurabilityTrace>,
-    parts: &[OsString],
+    parts: &[Name],
     id: u64,
     suffix: &[u8],
     result: &[u8],
@@ -163,7 +177,7 @@ pub(super) fn append(
 
 pub(super) fn truncate(
     trace: &Option<DurabilityTrace>,
-    parts: &[OsString],
+    parts: &[Name],
     id: u64,
     len: u64,
     result: &[u8],
@@ -184,8 +198,12 @@ pub(super) fn truncate(
     }
 }
 
-pub(super) fn path(trace: &Option<DurabilityTrace>, parts: &[OsString]) -> Option<u32> {
-    trace.as_ref().map(|trace| trace.path(parts))
+pub(super) fn path(trace: &Option<DurabilityTrace>, parts: &[Name]) -> Option<u32> {
+    trace.as_ref().map(|trace| trace.path(&native(parts)))
+}
+
+fn native(parts: &[Name]) -> Vec<OsString> {
+    parts.iter().map(|name| name.key().to_owned()).collect()
 }
 
 pub(super) fn node(path: u32, node: Option<&Node>) -> NodeValue {
@@ -210,14 +228,14 @@ pub(super) fn data(id: u64, bytes: &[u8]) -> DataValue {
 
 pub(super) fn copy(
     trace: &Option<DurabilityTrace>,
-    from: &[OsString],
-    to: &[OsString],
+    from: &[Name],
+    to: &[Name],
     id: u64,
     bytes: &[u8],
 ) {
     if let Some(trace) = trace {
-        let from = trace.path(from);
-        let to = trace.path(to);
+        let from = trace.path(&native(from));
+        let to = trace.path(&native(to));
         record(
             &Some(trace.clone()),
             DurabilityAction::CopyFile {
@@ -235,8 +253,8 @@ pub(super) fn copy(
 
 pub(super) fn move_pairs(
     trace: &Option<DurabilityTrace>,
-    from: &[OsString],
-    to: &[OsString],
+    from: &[Name],
+    to: &[Name],
     node: &Node,
 ) -> Option<(u32, u32, Vec<MovePair>)> {
     let trace = trace.as_ref()?;
@@ -245,12 +263,21 @@ pub(super) fn move_pairs(
     walk(node, &mut relative, &mut |parts, _| {
         descendants.push(parts.to_vec())
     });
-    Some(trace.move_pairs(from, to, &descendants))
+    Some(
+        trace.move_pairs(
+            &native(from),
+            &native(to),
+            &descendants
+                .iter()
+                .map(|path| native(path))
+                .collect::<Vec<_>>(),
+        ),
+    )
 }
 
 pub(super) fn subtree(
     trace: &Option<DurabilityTrace>,
-    root: &[OsString],
+    root: &[Name],
     node: &Node,
 ) -> Vec<NodeValue> {
     let Some(trace) = trace else {
@@ -264,11 +291,11 @@ pub(super) fn subtree(
     paths
 }
 
-fn node_value(trace: &DurabilityTrace, parts: &[OsString], node: Option<&Node>) -> NodeValue {
-    self::node(trace.path(parts), node)
+fn node_value(trace: &DurabilityTrace, parts: &[Name], node: Option<&Node>) -> NodeValue {
+    self::node(trace.path(&native(parts)), node)
 }
 
-fn walk(node: &Node, parts: &mut Vec<OsString>, f: &mut impl FnMut(&[OsString], &Node)) {
+fn walk(node: &Node, parts: &mut Vec<Name>, f: &mut impl FnMut(&[Name], &Node)) {
     if let Node::Dir(children) = node {
         for (name, child) in children {
             parts.push(name.clone());
@@ -279,11 +306,11 @@ fn walk(node: &Node, parts: &mut Vec<OsString>, f: &mut impl FnMut(&[OsString], 
     }
 }
 
-type Snapshot = BTreeMap<Vec<OsString>, (NodeValue, Option<Vec<u8>>)>;
+type Snapshot = BTreeMap<Vec<Name>, (NodeValue, Option<Vec<u8>>)>;
 
 pub(super) fn crash_before(
     trace: &DurabilityTrace,
-    live: &BTreeMap<OsString, Node>,
+    live: &BTreeMap<Name, Node>,
     data: &HashMap<u64, Vec<u8>>,
 ) -> Snapshot {
     let mut out = BTreeMap::new();
@@ -296,7 +323,7 @@ pub(super) fn crash_before(
 fn snapshot_node(
     trace: &DurabilityTrace,
     out: &mut Snapshot,
-    parts: &mut Vec<OsString>,
+    parts: &mut Vec<Name>,
     node: &Node,
     data: &HashMap<u64, Vec<u8>>,
 ) {
@@ -317,9 +344,9 @@ fn snapshot_node(
 pub(super) fn crash_after(
     trace: &DurabilityTrace,
     before: Snapshot,
-    live: &BTreeMap<OsString, Node>,
+    live: &BTreeMap<Name, Node>,
     data: &HashMap<u64, Vec<u8>>,
-    durable: &BTreeMap<OsString, Node>,
+    durable: &BTreeMap<Name, Node>,
     durable_data: &HashMap<u64, Vec<u8>>,
     choices: Option<Vec<crate::model_trace::CrashChoice>>,
 ) {

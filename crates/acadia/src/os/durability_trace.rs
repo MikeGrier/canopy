@@ -6,8 +6,8 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
-pub(super) use crate::model_trace::vfs_durability::key;
 use crate::model_trace::vfs_durability::{Initial, Recorder};
+pub(super) use crate::model_trace::vfs_durability::{key, key_exact};
 use crate::model_trace::{MovePair, VfsDurabilityAction, VfsDurabilityTrace};
 
 static TRACES: OnceLock<Mutex<HashMap<PathBuf, Weak<Recorder>>>> = OnceLock::new();

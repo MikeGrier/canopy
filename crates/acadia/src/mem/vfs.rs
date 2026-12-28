@@ -32,7 +32,7 @@ impl Vfs for MemFs {
 
     fn read(&self, path: &Path) -> VfsResult<Vec<u8>> {
         self.check_process("read", path)?;
-        let parts = split_path(path, "read")?;
+        let parts = split_path(path, "read", self.mode)?;
         let holds = self.holds("read", path)?;
         let guard = self.tree();
         match node_at(&guard.live, &parts, "read", path)? {
@@ -56,7 +56,7 @@ impl Vfs for MemFs {
 
     fn read_at(&self, path: &Path, offset: u64, len: usize) -> VfsResult<Vec<u8>> {
         self.check_process("read_at", path)?;
-        let parts = split_path(path, "read_at")?;
+        let parts = split_path(path, "read_at", self.mode)?;
         let holds = self.holds("read_at", path)?;
         let guard = self.tree();
         match node_at(&guard.live, &parts, "read_at", path)? {
@@ -85,7 +85,7 @@ impl Vfs for MemFs {
 
     fn write(&self, path: &Path, contents: &[u8]) -> VfsResult<()> {
         self.check_process("write", path)?;
-        let parts = split_path(path, "write")?;
+        let parts = split_path(path, "write", self.mode)?;
         let Some((name, parents)) = parts.split_last() else {
             return Err(err(VfsErrorKind::InvalidInput, "write", path, "empty path"));
         };
@@ -137,7 +137,7 @@ impl Vfs for MemFs {
 
     fn append(&self, path: &Path, contents: &[u8]) -> VfsResult<()> {
         self.check_process("append", path)?;
-        let parts = split_path(path, "append")?;
+        let parts = split_path(path, "append", self.mode)?;
         let Some((name, parents)) = parts.split_last() else {
             return Err(err(
                 VfsErrorKind::InvalidInput,
@@ -208,7 +208,7 @@ impl Vfs for MemFs {
                 "length too large",
             )
         })?;
-        let parts = split_path(path, "truncate")?;
+        let parts = split_path(path, "truncate", self.mode)?;
         let Some((name, parents)) = parts.split_last() else {
             return Err(err(
                 VfsErrorKind::InvalidInput,
@@ -275,7 +275,7 @@ impl Vfs for MemFs {
 
     fn remove_file(&self, path: &Path) -> VfsResult<()> {
         let _process = self.holds("remove_file", path)?;
-        let parts = split_path(path, "remove_file")?;
+        let parts = split_path(path, "remove_file", self.mode)?;
         let Some((name, parents)) = parts.split_last() else {
             return Err(err(
                 VfsErrorKind::InvalidInput,
@@ -330,7 +330,7 @@ impl Vfs for MemFs {
 
     fn create_dir(&self, path: &Path) -> VfsResult<()> {
         let _process = self.holds("create_dir", path)?;
-        let parts = split_path(path, "create_dir")?;
+        let parts = split_path(path, "create_dir", self.mode)?;
         let Some((name, parents)) = parts.split_last() else {
             return Err(err(
                 VfsErrorKind::InvalidInput,
@@ -361,7 +361,7 @@ impl Vfs for MemFs {
 
     fn create_dir_all(&self, path: &Path) -> VfsResult<()> {
         let _process = self.holds("create_dir_all", path)?;
-        let parts = split_path(path, "create_dir_all")?;
+        let parts = split_path(path, "create_dir_all", self.mode)?;
         let mut guard = self.tree();
         #[cfg(feature = "model-trace")]
         let trace = guard.durability.clone();
@@ -392,7 +392,7 @@ impl Vfs for MemFs {
 
     fn remove_dir(&self, path: &Path) -> VfsResult<()> {
         let _process = self.holds("remove_dir", path)?;
-        let parts = split_path(path, "remove_dir")?;
+        let parts = split_path(path, "remove_dir", self.mode)?;
         let Some((name, parents)) = parts.split_last() else {
             return Err(err(
                 VfsErrorKind::InvalidInput,
@@ -456,7 +456,7 @@ impl Vfs for MemFs {
 
     fn remove_dir_all(&self, path: &Path) -> VfsResult<()> {
         let _process = self.holds("remove_dir_all", path)?;
-        let parts = split_path(path, "remove_dir_all")?;
+        let parts = split_path(path, "remove_dir_all", self.mode)?;
         let Some((name, parents)) = parts.split_last() else {
             return Err(err(
                 VfsErrorKind::InvalidInput,
@@ -532,13 +532,13 @@ impl Vfs for MemFs {
 
     fn read_dir(&self, path: &Path) -> VfsResult<Vec<DirEntry>> {
         let _process = self.holds("read_dir", path)?;
-        let parts = split_path(path, "read_dir")?;
+        let parts = split_path(path, "read_dir", self.mode)?;
         let guard = self.tree();
         match node_at(&guard.live, &parts, "read_dir", path)? {
             Node::Dir(children) => children
                 .iter()
                 .map(|(k, n)| {
-                    let file_name = k.to_str().ok_or_else(|| {
+                    let file_name = k.spelling().to_str().ok_or_else(|| {
                         err(
                             VfsErrorKind::InvalidInput,
                             "read_dir",
@@ -566,7 +566,7 @@ impl Vfs for MemFs {
 
     fn metadata(&self, path: &Path) -> VfsResult<Metadata> {
         let _process = self.holds("metadata", path)?;
-        let parts = split_path(path, "metadata")?;
+        let parts = split_path(path, "metadata", self.mode)?;
         let guard = self.tree();
         let node = node_at(&guard.live, &parts, "metadata", path);
         match node? {
@@ -620,7 +620,7 @@ impl Vfs for MemFs {
 
     fn publish_new(&self, path: &Path, contents: &[u8]) -> VfsResult<()> {
         let _process = self.holds("publish_new", path)?;
-        let parts = split_path(path, "publish_new")?;
+        let parts = split_path(path, "publish_new", self.mode)?;
         let Some((name, parents)) = parts.split_last() else {
             return Err(err(
                 VfsErrorKind::InvalidInput,
