@@ -134,8 +134,7 @@ pub(crate) mod lock_trace_execution;
 mod lock_trace_execution_tests;
 // The integration target consumes the live runner; this target exercises its pure helpers.
 #[cfg(feature = "model-trace")]
-#[allow(dead_code)]
-mod lock_trace_validation;
+pub(crate) use crate::trace_validation as lock_trace_validation;
 #[cfg(feature = "model-trace")]
 mod lock_trace_validation_tests;
 mod locks;

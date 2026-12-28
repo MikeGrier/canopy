@@ -77,6 +77,34 @@ view or guard ends. A range is checked in each maximal overlap it participates i
 exclusive holders remain separate model resources. Integers above TLC's signed 32-bit JSON
 limit are recorded as decimal strings and deserialize back to their original values.
 
+With `model-trace`, every `MemFs` also records durability from construction, even if its caller
+never requests the sink. `MemFs::trace_durability()` returns that history, including mutations
+before the call. Forks get independent histories with their initial state copied; process views
+and restarts share a sink. A trace explicitly validated by acadia's test helper is not validated
+again on drop. Empty traces do not start TLC.
+
+Canopy's tests enable this feature in their dev dependency. By default each test process prints
+its seed and samples 1% of its non-empty durability traces; `ACADIA_DURABILITY_SEED` sets the
+`u64` seed (decimal or `0x` hex), and `ACADIA_DURABILITY_SAMPLE` sets a percentage from `0` to
+`100` (`none`/`off` or `all`/`full` also work). `ACADIA_DURABILITY_SAMPLE_SIZE` and
+`ACADIA_DURABILITY_SAMPLE_SEED` are aliases. Selection is stable for named test threads and
+each filesystem's ordinal in that thread; a fixed seed reproduces it across runs. `0` records
+but does not validate. `all` requires TLC; it is the milestone gate:
+
+```powershell
+$env:ACADIA_DURABILITY_SAMPLE = 'all'
+$env:ACADIA_REQUIRE_TLC = '1'
+cargo test -p canopy --features model-trace
+```
+
+Each selected, non-empty trace reports its event count and validation time. Four traces can be
+validated concurrently by default; `ACADIA_DURABILITY_JOBS` sets the positive limit. Automatic
+traces up to eight events use the DFS/BFS pair; longer ones use
+BFS alone, whose postcondition checks that every event was consumed. Explicit validation retains
+both searches. Progress reports completed, active and queued validations and their rate; set
+`ACADIA_DURABILITY_PROGRESS` to a directory to also publish per-process JSON snapshots there.
+Rejected traces and TLC logs stay under `target/acadia-model-traces/`.
+
 The public durability contract has a separate [VfsDurabilityTrace.tla](spec/VfsDurabilityTrace.tla)
 adapter. Its NDJSON header is `{"event":"Metadata","model":"VfsDurability","paths":[...],
 "parents":[...],"moves":[...],"staging":[...]}`; each parent entry names `path` and `parent`

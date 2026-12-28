@@ -45,6 +45,8 @@ use crate::{
     validate_path_components,
 };
 
+#[cfg(feature = "model-trace")]
+mod auto_trace;
 mod copy;
 mod crash;
 #[cfg(feature = "model-trace")]
@@ -129,6 +131,8 @@ struct Inner {
     boots: u64,
     #[cfg(feature = "model-trace")]
     durability: Option<crate::model_trace::DurabilityTrace>,
+    #[cfg(feature = "model-trace")]
+    auto_durability: bool,
 }
 
 /// An in-memory [`Vfs`] that models write-vs-durable ordering.
@@ -140,7 +144,8 @@ struct Inner {
 /// A `MemFs` value is one simulated process's view of its filesystem:
 /// [`another_process`](MemFs::another_process) gives a second process over the same tree, and
 /// [`abandon`](MemFs::abandon) is a process's death.
-#[derive(Debug, Default)]
+#[derive(Debug)]
+#[cfg_attr(not(feature = "model-trace"), derive(Default))]
 pub struct MemFs {
     inner: Arc<Mutex<Inner>>,
     mode: CaseMode,
@@ -171,36 +176,18 @@ impl MemFs {
         self.table().trace_locks()
     }
 
-    /// Starts a durability recorder on an untouched filesystem, or returns its existing sink.
+    /// Returns the durability recorder that has followed this filesystem since construction.
     ///
     /// The sink is shared by process views and survives a simulated restart. A fork starts
-    /// independently. A filesystem with prior mutations cannot be reconstructed from an empty
-    /// model state, so it is refused rather than emitting an incomplete trace.
+    /// independently with a copy of the history. It remains available after mutations; the
+    /// feature records from construction, without requiring this call.
     #[cfg(feature = "model-trace")]
     pub fn trace_durability(&self) -> VfsResult<crate::model_trace::DurabilityTrace> {
-        let mut inner = self.tree();
-        if let Some(trace) = &inner.durability {
-            return Ok(trace.clone());
-        }
-        if !inner.live.is_empty()
-            || !inner.durable.is_empty()
-            || !inner.live_data.is_empty()
-            || !inner.durable_data.is_empty()
-            || !inner.carried.is_empty()
-            || !inner.replaced.is_empty()
-            || !inner.unnamed.is_empty()
-            || inner.next_inode != 0
-        {
-            return Err(err(
-                VfsErrorKind::InvalidInput,
-                "trace_durability",
-                Path::new(""),
-                "durability tracing must start on an untouched filesystem",
-            ));
-        }
-        let trace = crate::model_trace::DurabilityTrace::new();
-        inner.durability = Some(trace.clone());
-        Ok(trace)
+        Ok(self
+            .tree()
+            .durability
+            .clone()
+            .expect("MemFs records durability from construction"))
     }
 
     /// A filesystem whose directory syncs reconcile every entry, ignoring the change tracking.
@@ -242,6 +229,7 @@ impl MemFs {
                 .durability
                 .as_ref()
                 .map(crate::model_trace::DurabilityTrace::fork),
+            auto_durability: auto_trace::selected(),
             ..inner
         };
         Self {

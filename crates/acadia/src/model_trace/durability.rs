@@ -174,6 +174,7 @@ struct Records {
     paths: BTreeMap<Vec<OsString>, u32>,
     moves: BTreeSet<MoveKey>,
     events: Vec<DurabilityEvent>,
+    manual: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -183,7 +184,7 @@ struct MoveKey {
     pairs: Vec<(u32, u32)>,
 }
 
-/// An opt-in recorder for a MemFs's durability transitions.
+/// A recorder for a MemFs's durability transitions.
 #[derive(Clone, Debug)]
 pub struct DurabilityTrace(Arc<Mutex<Records>>);
 
@@ -195,6 +196,7 @@ impl DurabilityTrace {
             paths: BTreeMap::new(),
             moves: BTreeSet::new(),
             events: Vec::new(),
+            manual: false,
         })))
     }
 
@@ -229,6 +231,18 @@ impl DurabilityTrace {
         gaps
     }
 
+    pub(crate) fn mark_manual(&self) {
+        self.records().manual = true;
+    }
+
+    pub(crate) fn is_manual(&self) -> bool {
+        self.records().manual
+    }
+
+    pub(crate) fn event_count(&self) -> usize {
+        self.records().events.len()
+    }
+
     pub(crate) fn fork(&self) -> Self {
         let id = NEXT_SOURCE.fetch_add(1, Ordering::AcqRel);
         let source = format!("memfs-durability-{}-{id}", std::process::id());
@@ -245,6 +259,7 @@ impl DurabilityTrace {
             paths,
             moves,
             events,
+            manual: false,
         })))
     }
 

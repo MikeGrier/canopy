@@ -77,6 +77,10 @@ pub mod os;
 pub mod read_root;
 pub mod record_log;
 pub mod signal;
+#[cfg(feature = "model-trace")]
+#[allow(dead_code)]
+#[path = "tests/lock_trace_validation.rs"]
+pub(crate) mod trace_validation;
 
 #[cfg(test)]
 mod tests;

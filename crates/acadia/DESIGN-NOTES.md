@@ -3124,6 +3124,27 @@ if measuring its cost shows a full run is too slow for development; if it is che
 in full every time. Rationale is in
 [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#sampled-validation-with-a-full-run-at-the-milestone).
 
+## <a id="automatic-durability-traces-sample-per-test-process"></a>Automatic durability traces sample per test process, 2026-12-28
+
+With `model-trace`, each [MemFs](src/mem.rs) records from construction; a caller may request its
+sink after mutations without losing earlier evidence. Process views and restarts share the sink;
+forks carry an independent copy of the history. The [automatic driver](src/mem/auto_trace.rs)
+selects by a seeded hash of the named test thread and the ordinal of each filesystem in that
+thread. Each process prints its seed once and samples 1% by default; `0` records without
+validation, and `all` requires TLC and validates every non-empty trace. A trace explicitly
+validated by acadia's test helper is marked so drop does not validate it again. Empty traces do
+not start TLC. Four automatic validations may run concurrently by default; `ACADIA_DURABILITY_JOBS`
+sets a positive limit. Each process reports completed, active and queued validations and their
+rate, and can publish that state to a configured progress directory. Canopy enables the feature in its
+dev dependency so ordinary canopy tests contribute
+evidence without wiring individual tests. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#automatic-durability-traces-sample-per-test-process).
+
+The replay runner keeps its DFS/BFS cross-check for explicit validation and automatic traces
+with at most eight events. Longer automatic traces use BFS alone: its postcondition checks that
+the cursor consumed the entire trace, while DFS iterative deepening repeats the prefix at every
+depth and makes large traces disproportionately expensive.
+
 ## <a id="the-vfs-durability-contract-model"></a>The Vfs durability contract model, 2026-12-22
 
 > **SUPERSEDED in part, 2026-12-26, by

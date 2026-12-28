@@ -19,6 +19,7 @@ exclude = ["PLANS.md", "COMPLETED-CHECKLIST.md", "COMPLETED-PLANS.md", "DESIGN-N
 # A nonce source drawing 128 bits from the operating system's entropy source, for embedders
 # who do not supply their own.
 random-nonce = ["dep:getrandom"]
+model-trace = ["acadia/model-trace"]
 
 [dependencies]
 acadia.workspace = true
@@ -29,6 +30,7 @@ sha2 = "0.11"
 tracing = "0.1"
 
 [dev-dependencies]
+acadia = { workspace = true, features = ["model-trace"] }
 getrandom = "0.4"
 test-timers = { path = "../test-timers" }
 komorebi = { path = "../komorebi" }

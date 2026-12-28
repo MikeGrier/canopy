@@ -37,7 +37,7 @@ THEOREM BridgeTruncate == \A p, n : Vfs!Truncate(p, n) => VA!Truncate(p, n)
 
 THEOREM BridgeSyncFile == \A p : Vfs!SyncFile(p) => VA!SyncFile(p)
   BY BridgeValues DEF Vfs!SyncFile, VA!SyncFile, Vfs!Parent, VA!Parent, Vfs!Below, VA!Below,
-     Vfs!Ancestors, VA!Ancestors, Vfs!AncestorsOf, VA!AncestorsOf, Vfs!Walk, VA!Walk,
+     Vfs!BelowOf, VA!BelowOf, Vfs!Ancestors, VA!Ancestors, Vfs!AncestorsOf, VA!AncestorsOf, Vfs!Walk, VA!Walk,
      Vfs!ExtendChain, VA!ExtendChain, Vfs!Cardinality, VA!Cardinality
 
 THEOREM BridgeTree ==

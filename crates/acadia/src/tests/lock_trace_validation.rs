@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 const PIN: &str = include_str!("../../../../tools/lib/tlc-toolchain.json");
 static NEXT_ARTIFACT: AtomicU64 = AtomicU64::new(0);
 const MAX_DFS_EVENTS: i32 = 32;
+const AUTO_DFS_EVENTS: i32 = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Model {
@@ -271,6 +272,10 @@ impl Tlc {
         self.validate_model(trace, Model::MemFsDurability)
     }
 
+    pub(super) fn validate_durability_auto(&self, trace: &Path) -> Result<Validation, String> {
+        self.validate_model_mode(trace, Model::MemFsDurability, true)
+    }
+
     pub(super) fn validate_vfs_durability(&self, trace: &Path) -> Result<Validation, String> {
         self.validate_model(trace, Model::VfsDurability)
     }
@@ -280,6 +285,15 @@ impl Tlc {
     }
 
     fn validate_model(&self, trace: &Path, model: Model) -> Result<Validation, String> {
+        self.validate_model_mode(trace, model, false)
+    }
+
+    fn validate_model_mode(
+        &self,
+        trace: &Path,
+        model: Model,
+        automatic: bool,
+    ) -> Result<Validation, String> {
         let dir =
             artifact_dir().map_err(|error| format!("could not create TLC artifact: {error}"))?;
         let copied = dir.join("trace.ndjson");
@@ -291,21 +305,27 @@ impl Tlc {
             )
         })?;
         let depth = trace_depth(&copied)?;
-        let (dfs_trace, dfs_depth, truncated) = Self::dfs_prefix(&copied, &dir, depth)?;
-        let (dfs, bfs) = std::thread::scope(|scope| {
-            let dfs = scope.spawn(|| self.run(&dir, &dfs_trace, Some(dfs_depth), model));
-            let bfs = self.run(&dir, &copied, None, model);
-            (dfs.join().expect("TLC depth-first thread"), bfs)
-        });
-        let (dfs_code, dfs_output) = dfs?;
-        let search = dfs_verdict(dfs_code, &dfs_output).map_err(|error| {
-            format!(
-                "{error}; trace: {}; DFS log: {}",
-                copied.display(),
-                dir.join("dfs.log").display()
-            )
-        })?;
-        let (code, output) = bfs?;
+        let (search, truncated, code, output) = if automatic && depth > AUTO_DFS_EVENTS {
+            let (code, output) = self.run(&dir, &copied, None, model)?;
+            (None, false, code, output)
+        } else {
+            let (dfs_trace, dfs_depth, truncated) = Self::dfs_prefix(&copied, &dir, depth)?;
+            let (dfs, bfs) = std::thread::scope(|scope| {
+                let dfs = scope.spawn(|| self.run(&dir, &dfs_trace, Some(dfs_depth), model));
+                let bfs = self.run(&dir, &copied, None, model);
+                (dfs.join().expect("TLC depth-first thread"), bfs)
+            });
+            let (dfs_code, dfs_output) = dfs?;
+            let search = dfs_verdict(dfs_code, &dfs_output).map_err(|error| {
+                format!(
+                    "{error}; trace: {}; DFS log: {}",
+                    copied.display(),
+                    dir.join("dfs.log").display()
+                )
+            })?;
+            let (code, output) = bfs?;
+            (Some(search), truncated, code, output)
+        };
         let verdict = verdict(code, &output).map_err(|error| {
             format!(
                 "{error}; trace: {}; TLC log: {}",
@@ -313,13 +333,15 @@ impl Tlc {
                 dir.join("tlc.log").display()
             )
         })?;
-        reconcile(search, verdict, truncated).map_err(|error| {
-            format!(
-                "{error}; trace: {}; logs: {}",
-                copied.display(),
-                dir.display()
-            )
-        })?;
+        if let Some(search) = search {
+            reconcile(search, verdict, truncated).map_err(|error| {
+                format!(
+                    "{error}; trace: {}; logs: {}",
+                    copied.display(),
+                    dir.display()
+                )
+            })?;
+        }
         if verdict == Verdict::Rejected {
             report(&format!("TLC rejected trace: {}", copied.display()));
             return Ok(Validation {

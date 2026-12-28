@@ -97,7 +97,8 @@ DefaultParent(p) ==
 DefaultParentTable == [p \in Paths |-> DefaultParent(p)]
 Parent(p) == IF p \in DOMAIN ParentTable THEN ParentTable[p] ELSE 0
 
-DirectChildren(p) == {q \in Paths : Parent(q) = p}
+DirectChildrenOf == [p \in Paths \cup {0} |-> {q \in Paths : Parent(q) = p}]
+DirectChildren(p) == IF p \in DOMAIN DirectChildrenOf THEN DirectChildrenOf[p] ELSE {}
 
 RECURSIVE WalkParents(_, _)
 WalkParents(p, seen) ==
@@ -105,10 +106,12 @@ WalkParents(p, seen) ==
     ELSE LET parent == Parent(p)
          IN IF parent = 0 THEN {} ELSE {parent} \cup WalkParents(parent, seen \cup {p})
 
-Ancestors(p) == WalkParents(p, {})
+AncestorsOf == [p \in Paths |-> WalkParents(p, {})]
+Ancestors(p) == IF p \in Paths THEN AncestorsOf[p] ELSE {}
 ASSUME \A p \in Paths : p \notin Ancestors(p)
 
-Below(root) == {q \in Paths : q = root \/ root \in Ancestors(q)}
+BelowOf == [root \in Paths |-> {q \in Paths : q = root \/ root \in Ancestors(q)}]
+Below(root) == IF root \in Paths THEN BelowOf[root] ELSE {}
 
 DefaultMoves == {
     [from |-> 8, to |-> 6,

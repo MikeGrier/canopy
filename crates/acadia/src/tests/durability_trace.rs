@@ -10,6 +10,7 @@ use crate::{CrashOutcome, CrashPolicy, MemFs, PathMatcher, Vfs, VfsErrorKind};
 static TLC: OnceLock<Option<Tlc>> = OnceLock::new();
 
 fn validate(trace: &DurabilityTrace) -> Option<Verdict> {
+    trace.mark_manual();
     let gaps = trace.gaps();
     if !gaps.is_empty() {
         eprintln!("DURABILITY COVERAGE GAPS: {}", gaps.join(", "));
@@ -372,13 +373,15 @@ fn a_fork_keeps_independent_history_and_process_views_share_the_sink() {
 }
 
 #[test]
-fn a_sink_must_start_on_an_untouched_filesystem() {
+fn a_sink_includes_mutations_before_it_was_requested() {
     let fs = MemFs::new();
     fs.write(Path::new("prior"), b"x").unwrap();
-    assert_eq!(
-        fs.trace_durability().unwrap_err().kind(),
-        VfsErrorKind::InvalidInput
-    );
+    let trace = fs.trace_durability().unwrap();
+    assert!(matches!(
+        trace.events()[0].action,
+        DurabilityAction::CreateFile { .. }
+    ));
+    assert_modeled(&trace);
 }
 
 #[test]

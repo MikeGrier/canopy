@@ -17,10 +17,9 @@ impl MemFs {
     /// view, fork and restart of this filesystem.
     #[must_use]
     pub fn new_case_insensitive() -> Self {
-        Self {
-            mode: CaseMode::Insensitive,
-            ..Self::default()
-        }
+        let mut fs = Self::default();
+        fs.mode = CaseMode::Insensitive;
+        fs
     }
 
     #[cfg(test)]

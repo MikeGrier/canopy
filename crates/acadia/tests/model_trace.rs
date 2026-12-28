@@ -57,6 +57,24 @@ fn memfs_case_only_renames_replay_as_in_place() {
 }
 
 #[test]
+fn automatic_long_durability_trace_replays_every_event() {
+    let fs = MemFs::new();
+    let trace = fs.trace_durability().unwrap();
+    for n in 0..10 {
+        fs.write(Path::new("file"), &[n]).unwrap();
+    }
+    assert_eq!(trace.events().len(), 10);
+    if let Some(tlc) = Tlc::for_test() {
+        let dir = artifact_dir().unwrap();
+        let path = dir.join("automatic-long.ndjson");
+        trace.write_to(&path).unwrap();
+        let verdict = tlc.validate_durability_auto(&path).unwrap();
+        assert_eq!(verdict.verdict, Verdict::Accepted, "{}", verdict.output);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn wsl_trace_handoff() {
     if let Some(dir) = directory("ACADIA_TLC_RECORD_DIR") {
         if std::env::consts::OS != "linux" {

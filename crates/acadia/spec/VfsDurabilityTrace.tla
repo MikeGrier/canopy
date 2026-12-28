@@ -32,13 +32,10 @@ TraceMoves ==
     (IF "moves" \in DOMAIN Header THEN {TraceMove(move) : move \in ToSet(Header.moves)} ELSE {})
     \cup {TraceMove(event) : event \in {e \in ToSet(Trace) : e.event = "Move"}}
 
-RECURSIVE Bytes(_)
 Bytes(value) ==
-    IF Len(value) = 0 THEN <<>>
-    ELSE LET size == IF Len(value) = 1 THEN 1 ELSE 2
-             token == SubSeq(value, 1, size)
-         IN <<IF token = "00" THEN "0" ELSE token>> \o
-            IF size = Len(value) THEN <<>> ELSE Bytes(SubSeq(value, size + 1, Len(value)))
+    [i \in 1..((Len(value) + 1) \div 2) |->
+        LET token == SubSeq(value, 2 * i - 1, IF 2 * i <= Len(value) THEN 2 * i ELSE 2 * i - 1)
+        IN IF token = "00" THEN "0" ELSE token]
 
 FieldValues(field) ==
     UNION {IF field \in DOMAIN event

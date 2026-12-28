@@ -96,27 +96,27 @@ Init ==
 \* @type: (Int) => Int;
 Parent(p) == IF p \in DOMAIN ParentTable THEN ParentTable[p] ELSE 0
 \* @type: (Int) => Set(Int);
-Children(p) == {q \in Paths : Parent(q) = p}
+ChildrenOf == [p \in Paths \cup {0} |-> {q \in Paths : Parent(q) = p}]
+Children(p) == IF p \in DOMAIN ChildrenOf THEN ChildrenOf[p] ELSE {}
 
 \* Recursive functions, not recursive operators, keep this contract importable by TLAPS.
 \* @type: (Seq(Int)) => Seq(Int);
 ExtendChain(chain) == Append(chain, Parent(chain[Len(chain)]))
 \* @type: (Int, Set(Int)) => Set(Int);
 Walk(p, seen) ==
-    \* The parent chain is built once as a sequence; chain[k + 1] is the k-th parent of p.
-    LET
-        \* @type: () => (Int -> Seq(Int));
-        walk[k \in 0..Cardinality(Paths)] == IF k = 0 THEN <<p>> ELSE ExtendChain(walk[k - 1])
-        chain == walk[Cardinality(Paths)]
-    IN {q \in Paths : \E n \in 1..Cardinality(Paths) :
-           q = chain[n + 1] /\ \A k \in 0..n - 1 : chain[k + 1] # 0 /\ chain[k + 1] \notin seen}
+    \* Follow only actual parents; a trace can name thousands of paths but only a few ancestors.
+    LET walk[q \in Paths] ==
+        IF q \in seen \/ Parent(q) = 0 \/ Parent(q) \in seen THEN {}
+        ELSE {Parent(q)} \cup walk[Parent(q)]
+    IN IF p \in Paths THEN walk[p] ELSE {}
 \* Ancestors depend only on constants, so they are tabulated once rather than walked per use.
 \* @type: Int -> Set(Int);
 AncestorsOf == [p \in Paths |-> Walk(p, {})]
 \* @type: (Int) => Set(Int);
 Ancestors(p) == IF p \in Paths THEN AncestorsOf[p] ELSE {}
 ASSUME \A p \in Paths : p \notin Ancestors(p)
-Below(root) == {q \in Paths : q = root \/ root \in Ancestors(q)}
+BelowOf == [root \in Paths |-> {q \in Paths : q = root \/ root \in Ancestors(q)}]
+Below(root) == IF root \in Paths THEN BelowOf[root] ELSE {}
 
 DefaultParent(p) ==
     CASE p = 1 -> 0

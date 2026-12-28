@@ -113,12 +113,14 @@ Init ==
 \* @type: (Int) => Int;
 Parent(p) == IF p \in DOMAIN ParentTable THEN ParentTable[p] ELSE 0
 \* @type: (Int) => Set(Int);
-Children(p) == {q \in Paths : Parent(q) = p}
+ChildrenOf == [p \in Paths \cup {0} |-> {q \in Paths : Parent(q) = p}]
+Children(p) == IF p \in DOMAIN ChildrenOf THEN ChildrenOf[p] ELSE {}
 
 \* @type: (Int) => Set(Int);
 Ancestors(p) == IF p \in DOMAIN AncestorTable THEN AncestorTable[p] ELSE {}
 ASSUME \A p \in Paths : p \notin Ancestors(p)
-Below(root) == {q \in Paths : q = root \/ root \in Ancestors(q)}
+BelowOf == [root \in Paths |-> {q \in Paths : q = root \/ root \in Ancestors(q)}]
+Below(root) == IF root \in Paths THEN BelowOf[root] ELSE {}
 
 DefaultParent(p) ==
     CASE p = 1 -> 0

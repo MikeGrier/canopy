@@ -1176,6 +1176,25 @@ every build (too slow for the development loop); a fixed hand-picked subset (che
 forever, which is the weakness `MR-2` names); validating only at milestones (defects found late,
 in bulk).
 
+## <a id="automatic-durability-traces-sample-per-test-process"></a>Automatic durability traces sample per test process
+
+The canonical decision is
+[DESIGN-NOTES.md](DESIGN-NOTES.md#automatic-durability-traces-sample-per-test-process).
+Recording at construction is necessary because a caller can request the sink after mutations;
+starting at that request would silently omit earlier evidence. Sampling at construction makes
+selection independent of whether the filesystem later has events. The percentage setting is
+deliberately not a process-wide counter: a fixed count selected in completion order would change
+with parallel test scheduling, even with the same seed. Named test threads and an ordinal within
+each thread instead give a stable key across runs. The 1% default keeps ordinary development
+bounded, while `all` is explicit and fails if TLC cannot run. The existing test helper marks
+manual validation to prevent a second run on drop, without suppressing other automatic traces.
+
+The first full canopy run exposed the replay cost on traces with roughly a hundred events:
+BFS finished in minutes, while DFS remained busy on a prefix because iterative deepening repeats
+the prefix at every level. The automatic path keeps both searches for small traces and uses BFS
+for longer ones; BFS's postcondition checks that every event was consumed, so this is not a
+sample of the trace itself. The explicit checker retains both searches for every trace.
+
 ## <a id="the-abstract-durability-state"></a>The abstract durability state
 
 The canonical decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#the-vfs-durability-contract-model).
