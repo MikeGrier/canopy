@@ -71,3 +71,11 @@ Per [DESIGN-NOTES.md](DESIGN-NOTES.md#memfs-case-modes-follow-the-windows-upcase
 - [ ] **CC-3** -- Trace validation of Coordination: record the shared implementation's steps
   through its step hook, one log per process with a per-process counter, merge them, and validate
   against a Coordination trace spec.
+
+## M-infinity -- Horizon
+
+- [ ] **SR-1** -- Reduce the TLC sweep's run time, starting with `MemFsDurability-Extended`, whose
+  closure takes hours of exploration. Look for new quotients (a `VIEW` or symmetry that keeps only
+  what its properties read), smaller configurations that reach the same rules, or other
+  reductions, and re-tier any configuration whose cost stays in hours. Its run time was accepted
+  as it is at the M3P boundary.
