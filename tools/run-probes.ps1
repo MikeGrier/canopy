@@ -363,14 +363,24 @@ foreach ($item in $prepared) {
 
 # Each run is a child process, so that one that cannot start is an error and not the end of the run.
 $finished = @()
+$progress = New-TlcProgress $ready.Count
+Write-TlcProgress $progress $specName 'ready'
 if ($Parallel -gt 1) {
     $ready | ForEach-Object -ThrottleLimit $Parallel -Parallel {
-        & pwsh -NoProfile -File $using:runTlc -Spec $_.Spec -Config $_.Cfg -Workers $using:workers -Jar $using:Jar *> $null
+        . (Join-Path (Split-Path -Parent $using:runTlc) 'lib/Tlc.ps1')
+        $name = $_.Run.Name
+        Write-TlcProgress $using:progress $name 'start'
+        & pwsh -NoProfile -File $using:runTlc -Spec $_.Spec -Config $_.Cfg -Workers $using:workers -Jar $using:Jar 2>&1 |
+            ForEach-Object { Write-TlcChildProgress $name "$_" }
+        Write-TlcProgress $using:progress $name 'finish'
     }
 }
 foreach ($item in $ready) {
     if ($Parallel -le 1) {
-        & pwsh -NoProfile -File $runTlc -Spec $item.Spec -Config $item.Cfg -Workers $workers -Jar $Jar *> $null
+        Write-TlcProgress $progress $item.Run.Name 'start'
+        & pwsh -NoProfile -File $runTlc -Spec $item.Spec -Config $item.Cfg -Workers $workers -Jar $Jar 2>&1 |
+            ForEach-Object { Write-TlcChildProgress $item.Run.Name "$_" }
+        Write-TlcProgress $progress $item.Run.Name 'finish'
     }
     $verdict = Get-Verdict $item.Run (Get-Outcome $item.Out)
     Report ('{0,-10} {1,-50} {2}' -f $verdict.Word, $item.Run.Name, $verdict.Detail)

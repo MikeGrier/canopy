@@ -137,6 +137,24 @@ edits (`tpu_replace_in_file` / `tpu_edit_file`), not only to PowerShell/shell.
 - Do not use `less`, `more`, or any other interactive pager.
 - Never use PowerShell multi-line string operators (`@"…"@`) in terminal commands.
 
+## Long-running commands must show live progress
+
+- A Python or PowerShell supervisor for a long run must emit progress as the work happens, not
+  only a final summary. Write to the appropriate log under `.scratch/` and also to the terminal;
+  flush after each progress line. At a useful cadence, report elapsed time, completed work, active
+  work, queued work when the underlying runner exposes it, and a rate when it can be measured.
+  If a quantity is unavailable (for example, a test harness does not expose its queue), say
+  `queued=unknown`; never infer it from a timeout or from the number of artifacts seen.
+- When Copilot launches such a script, keep its stdout/stderr visible and log it with `Tee-Object`
+  (PowerShell) or an equivalent tee that writes and forwards each line immediately. Never pipe live
+  progress through `Select-Object -Last`, `tail`, `Select-String` without forwarding every line, or
+  any other buffering/filtering command that hides it until the process exits. Those commands are
+  for inspecting a completed log, not for displaying a live run. Use `Tee-Object` before any
+  optional filter; if a filter is needed, forward the original line as well.
+- Existing wrappers must not suppress a child runner's output with `*> $null` when doing so hides
+  progress. Emit a start line, live child progress (labelled by configuration or probe when
+  parallel), and a completion line with the verdict and elapsed time; retain the full child log.
+
 ## Cargo commands — use cargo-mcp tools, never the terminal
 
 Always use the `cargo_*` MCP tools instead of running `cargo` commands in a terminal.

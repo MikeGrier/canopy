@@ -30,7 +30,7 @@
 # in the log binds its stamp; a later non-profile run cannot inherit it.
 # -TimeLimitMinutes M stops TLC after M minutes; a breadth-first run stopped there has still checked
 # every state shallower than the depth it reached, so it finds defects without being a closure. Its
-# output is written to the log only, and its tail is printed when it ends. -Simulate runs TLC's
+# output is teed live to the terminal and log. -Simulate runs TLC's
 # random simulation instead of a breadth-first search: walks of at most -Depth states (TLC's default
 # 100 when -Depth is 0), from -Seed when given. It reaches far deeper than a breadth-first run and
 # proves nothing, so it needs a time limit and is refused with -Profile or a liveness property.
@@ -217,13 +217,38 @@ if ($Profile) {
 
 # The marker precedes TLC's output in both ordinary and timed runs, including when profiling is off.
 Write-TlcRunMarker $outFile $runId $false
-function Copy-TlcRunOutput([IO.FileStream]$source, [IO.FileStream]$destination) {
+$progressDecoder = [Text.UTF8Encoding]::new($false).GetDecoder()
+$progressText = ''
+function Write-TlcRunLines([bool]$final) {
+    $end = $script:progressText.IndexOf("`n")
+    while ($end -ge 0) {
+        $line = $script:progressText.Substring(0, $end).TrimEnd([char]13)
+        Write-Output $line
+        $script:progressText = $script:progressText.Substring($end + 1)
+        $end = $script:progressText.IndexOf("`n")
+    }
+    if ($final -and $script:progressText) {
+        Write-Output $script:progressText
+        $script:progressText = ''
+    }
+}
+function Copy-TlcRunOutput([IO.FileStream]$source, [IO.FileStream]$destination, [bool]$final = $false) {
     $buffer = [byte[]]::new(65536)
     $read = $source.Read($buffer, 0, $buffer.Length)
     while ($read -gt 0) {
         $destination.Write($buffer, 0, $read)
         $destination.Flush()
+        $chars = [char[]]::new($read + 4)
+        $count = $script:progressDecoder.GetChars($buffer, 0, $read, $chars, 0, $false)
+        $script:progressText += [string]::new($chars, 0, $count)
+        Write-TlcRunLines $false
         $read = $source.Read($buffer, 0, $buffer.Length)
+    }
+    if ($final) {
+        $chars = [char[]]::new(8)
+        $count = $script:progressDecoder.GetChars([byte[]]@(), 0, 0, $chars, 0, $true)
+        $script:progressText += [string]::new($chars, 0, $count)
+        Write-TlcRunLines $true
     }
 }
 
@@ -274,7 +299,7 @@ try {
                 }
             }
             $process.WaitForExit()
-            Copy-TlcRunOutput $source $destination
+            Copy-TlcRunOutput $source $destination $true
         } finally {
             $source.Dispose()
             $destination.Dispose()
@@ -283,13 +308,15 @@ try {
         $code = $process.ExitCode
         $stderrText = if (Test-Path -LiteralPath $errFile) { [IO.File]::ReadAllText($errFile) } else { '' }
         Remove-Item -LiteralPath $errFile -ErrorAction SilentlyContinue
-        if ($stderrText) { [IO.File]::AppendAllText($outFile, $stderrText) }
+        if ($stderrText) {
+            [IO.File]::AppendAllText($outFile, $stderrText)
+            Write-Output $stderrText
+        }
         if ($stopped) {
             [IO.File]::AppendAllText($outFile,
                 "run-tlc: stopped at the time limit of $TimeLimitMinutes minutes with no violation reported`n")
             $code = $StoppedAtTimeLimit
         }
-        Get-Content -LiteralPath $outFile -Tail 20
     } else {
         & java @arguments 2>&1 | Tee-Object -FilePath $outFile -Append
         $code = $LASTEXITCODE

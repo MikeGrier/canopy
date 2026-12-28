@@ -18,8 +18,8 @@
 # configuration runs when any of them matches. -FailFast stops after the first mismatch. -List
 # prints what would run, with each tier, and stops.
 #
-# -Parallel N runs N configurations at once and reports them in the usual order once all have
-# run; it cannot be combined with -FailFast. TLC's liveness check uses about one thread per
+# -Parallel N runs N configurations at once, streams labelled progress and reports the verdicts
+# in the usual order once all have run; it cannot be combined with -FailFast. TLC's liveness check uses about one thread per
 # branch, so liveness configurations run side by side use cores a single run leaves idle. Each
 # run then gets an equal share of the processors as its workers, unless -Workers says otherwise,
 # and an equal share of three quarters of physical memory as its heap, unless -HeapGB does.
@@ -227,12 +227,20 @@ foreach ($config in $configs) {
     $checked += [pscustomobject]@{ Config = $config; Expected = $expected; Out = $outFile; Seconds = 0 }
 }
 
+$progress = New-TlcProgress $checked.Count
+Write-TlcProgress $progress $specName 'ready'
+
 # Each run is a child process, so that one that cannot start is a mismatch, not the end of the sweep.
 if ($Parallel -gt 1) {
     $checked | ForEach-Object -ThrottleLimit $Parallel -Parallel {
+        . (Join-Path (Split-Path -Parent $using:runTlc) 'lib/Tlc.ps1')
+        $name = $_.Config.Name
+        Write-TlcProgress $using:progress $name 'start'
         $clock = [Diagnostics.Stopwatch]::StartNew()
-        & pwsh -NoProfile -File $using:runTlc -Spec $using:specPath -Config $_.Config.FullName -Workers $using:workers -HeapGB $using:heap -Jar $using:Jar -Profile:$using:Profile -ProfileInstruments $using:ProfileInstruments -ProfileEvery $using:ProfileEvery -CoverageMinutes $using:CoverageMinutes *> $null
+        & pwsh -NoProfile -File $using:runTlc -Spec $using:specPath -Config $_.Config.FullName -Workers $using:workers -HeapGB $using:heap -Jar $using:Jar -Profile:$using:Profile -ProfileInstruments $using:ProfileInstruments -ProfileEvery $using:ProfileEvery -CoverageMinutes $using:CoverageMinutes 2>&1 |
+            ForEach-Object { Write-TlcChildProgress $name "$_" }
         $_.Seconds = [int]$clock.Elapsed.TotalSeconds
+        Write-TlcProgress $using:progress $name 'finish'
     }
 }
 foreach ($item in $checked) {
@@ -241,9 +249,12 @@ foreach ($item in $checked) {
     $outFile = $item.Out
     $seconds = $item.Seconds
     if ($Parallel -le 1) {
+        Write-TlcProgress $progress $config.Name 'start'
         $clock = [Diagnostics.Stopwatch]::StartNew()
-        & pwsh -NoProfile -File $runTlc -Spec $specPath -Config $config.FullName -Workers $workers -HeapGB $heap -Jar $Jar -Profile:$Profile -ProfileInstruments $ProfileInstruments -ProfileEvery $ProfileEvery -CoverageMinutes $CoverageMinutes *> $null
+        & pwsh -NoProfile -File $runTlc -Spec $specPath -Config $config.FullName -Workers $workers -HeapGB $heap -Jar $Jar -Profile:$Profile -ProfileInstruments $ProfileInstruments -ProfileEvery $ProfileEvery -CoverageMinutes $CoverageMinutes 2>&1 |
+            ForEach-Object { Write-TlcChildProgress $config.Name "$_" }
         $seconds = [int]$clock.Elapsed.TotalSeconds
+        Write-TlcProgress $progress $config.Name 'finish'
     }
     $actual = Get-Outcome $outFile
     $ran++

@@ -30,6 +30,37 @@ function Write-TlcRunMarker([string]$path, [string]$runId, [bool]$append) {
     else { [IO.File]::WriteAllText($path, $text, $utf8) }
 }
 
+function New-TlcProgress([int]$total) {
+    return [hashtable]::Synchronized(@{
+        total = $total; started = 0; completed = 0; clock = [Diagnostics.Stopwatch]::StartNew()
+    })
+}
+
+function Write-TlcProgress($progress, [string]$label, [string]$event) {
+    [Threading.Monitor]::Enter($progress.SyncRoot)
+    try {
+        if ($event -eq 'start') { $progress.started++ }
+        elseif ($event -eq 'finish') { $progress.completed++ }
+        $started = $progress.started
+        $completed = $progress.completed
+        $total = $progress.total
+        $minutes = [Math]::Max(1.0 / 60, $progress.clock.Elapsed.TotalMinutes)
+    } finally {
+        [Threading.Monitor]::Exit($progress.SyncRoot)
+    }
+    $queued = $total - $started
+    $active = $started - $completed
+    $rate = $completed / $minutes
+    Write-Output ('progress: {0} {1}; completed={2} active={3} queued={4} rate={5:N2}/min' -f
+        $event, $label, $completed, $active, $queued, $rate)
+}
+
+function Write-TlcChildProgress([string]$label, [string]$line) {
+    if ($line -match '^(Progress|Starting|Finished|TLC:|Error:|Warning:|run-tlc: stopped)') {
+        Write-Output "[$label] $line"
+    }
+}
+
 # Multiple markers are valid only when a resumed log keeps the same run identity throughout.
 function Get-TlcLogRunId([string]$text) {
     $ids = @([regex]::Matches($text, '(?m)^run-tlc: run (\S+)$') |

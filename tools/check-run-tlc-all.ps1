@@ -114,6 +114,7 @@ Check 'a control that stops failing is a mismatch' ($all.Text -match "(?m)^MISMA
 Check 'a control that fails on another property is a mismatch' ($all.Text -match "(?m)^MISMATCH Coordination-Control-WrongProperty\.cfg\s+expected $otherProperty, got $property")
 Check 'the tally is three checked, two mismatched, one unchecked' ($all.Text -match '(?m)^checked: 3, mismatched: 2, unchecked: 1$')
 Check 'a header with no outcome is listed as unchecked' ($all.Text -match '(?m)^unchecked \(header states no outcome\): Coordination-NoOutcome\.cfg$')
+Check 'a sweep reports its queue and each start and finish' ($all.Text -match '(?m)^progress: ready Coordination; completed=0 active=0 queued=3 rate=' -and $all.Text -match '(?m)^progress: start Coordination-Control-Correct\.cfg; completed=0 active=1 queued=2 rate=' -and $all.Text -match '(?m)^progress: finish Coordination-Control-WrongProperty\.cfg; completed=3 active=0 queued=0 rate=')
 
 $parallel = Run-Sweep @('-Spec', $spec, '-Parallel', '2')
 Check '-Parallel reports what the sequential sweep reports' ($parallel.Exit -eq 1 -and $parallel.Text -match '(?m)^checked: 3, mismatched: 2, unchecked: 1$' -and $parallel.Text -match "(?m)^MISMATCH Coordination-Control-StopsFailing\.cfg\s+expected $property, got PASS") "exit $($parallel.Exit)"
@@ -210,6 +211,7 @@ Check 'an edit to a .cfg selects that configuration only' ($cfg.Text -match '(?m
 $probe = @('-Spec', $toy, '-Record', $probeRecord)
 $caught = Run-Probes $probe
 Check 'the toy probe is caught' ($caught.Exit -eq 0 -and $caught.Text -match '(?m)^CAUGHT\s+step-past-the-bound') "exit $($caught.Exit)"
+Check 'a probe reports its queue and start and finish' ($caught.Text -match '(?m)^progress: ready Toy; completed=0 active=0 queued=1 rate=' -and $caught.Text -match '(?m)^progress: start step-past-the-bound; completed=0 active=1 queued=0 rate=' -and $caught.Text -match '(?m)^progress: finish step-past-the-bound; completed=1 active=0 queued=0 rate=')
 $probeCfg = Get-Content -LiteralPath (Join-Path $repoRoot '.scratch/probes/step-past-the-bound/probe-step-past-the-bound.cfg') -Raw
 Check 'a property-restricted probe keeps its base constraint and view' ($probeCfg -match '(?m)^CONSTRAINT Focus$' -and $probeCfg -match '(?m)^VIEW ToyView$')
 $noProbe = Run-Probes ($probe + @('-Changed', '-List'))
@@ -217,6 +219,9 @@ Check 'nothing changed: no probe is selected' ($noProbe.Text -match '(?m)^select
 Edit-Toy $toy 'Flip == y'' = 1 - y' 'Flip == y'' = (1 - y) % 2'
 $flip = Run-Probes ($probe + @('-Changed', '-List'))
 Check 'an edit to a definition the base reaches selects the probe' ($flip.Text -match '(?m)^selected: 1 of 1$')
+
+$timed = @(& pwsh -NoProfile -File (Join-Path $PSScriptRoot 'run-tlc.ps1') -Spec $toy -Config (Join-Path $toyDir 'Toy.cfg') -TimeLimitMinutes 1 2>&1 | ForEach-Object { "$_" })
+Check 'a timed TLC run streams progress instead of only its tail' ($LASTEXITCODE -eq 0 -and ($timed -join "`n") -match '(?m)^Starting\.\.\.' -and ($timed -join "`n") -match '(?m)^Finished')
 
 Report ('check-run-tlc-all: {0} failed' -f $failures)
 $report

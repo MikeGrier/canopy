@@ -114,6 +114,11 @@ and its state files under `.scratch/tlc/states`, suppresses TLC's generated trac
 spec so nothing is written beside the spec, and exits with TLC's code: `0` when every
 invariant and property holds, non-zero otherwise (`12` for a safety violation). A spec check
 is therefore a gate like `cargo test`.
+When running TLC, sweeps or probes from Copilot, keep the live output visible: tee stdout/stderr
+to the log and do not pipe it through `Select-Object -Last` or another buffering filter. A
+wrapper reports each configuration or probe as it starts and finishes, and forwards TLC progress
+with its configuration label. Report completed, active and queued work when known, and a rate
+when it can be measured; if a runner does not expose a queue, say `queued=unknown`.
 [tools/run-tlc-resumable.ps1](../../tools/run-tlc-resumable.ps1) isolates fresh runs under
 `.scratch/tlc/states/<config-name>/<run>`; TLC's `-cleanup` can therefore delete only that
 configuration's own state. Resume reads the exact checkpoint named in that run's log.
@@ -139,7 +144,8 @@ depth it reached and reports the shallowest violation within it; with no violati
 `Get-Outcome` reads its log as `STOPPED`, never as a pass. `-Simulate` runs TLC's random simulation
 instead -- walks of at most `-Depth` states, from `-Seed` when given -- which reaches far deeper than
 a breadth-first run and proves nothing; it requires a time limit and refuses `-Profile` and
-liveness. A time-limited run writes its output to the log only and prints the tail when it ends.
+liveness. A time-limited run tees its output live to the terminal and the log; it does not wait
+until the end to show progress.
 Breadth-first search finds shallow defects that simulation can miss for half an hour, and
 simulation reaches depths breadth-first never will, so a hunt runs both.
 
