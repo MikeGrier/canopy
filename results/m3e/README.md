@@ -25,3 +25,10 @@ pwsh tools/run-m3e-projection.ps1 -Worker d -Push
 script writes the same separate directory and leaves it for a manual push. Each result holds
 `result.json` and `tlc.log`; the log is also teed live. The fixture hashes are checked before
 running. The default limit is four hours; pass `-TimeLimitMinutes` to change it.
+
+Run `pwsh tools/run-m3e-projection.ps1 -Worker <a|b|c|d> -Check` before launching. It verifies
+PowerShell 7, Git and checkout identity, Microsoft OpenJDK 25 on `PATH`, the pinned TLC jar and
+its SHA-256, the fixture and model, and that the heap fits the host. With `-Push`, it also checks
+Git identity, origin access and whether the result branch can fast-forward. Failures name the
+missing or mismatched item and the remediation command. `-PrepareOnly` runs the same checks and
+prepares the prefix/config without starting TLC.
