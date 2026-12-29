@@ -34,11 +34,10 @@ below name it unchanged.
   ```
 
   The SHA-256 must be
-  `b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7` (GitHub's published
-  digest for the asset uploaded 2026-12-16, which reports
-  `TLC2 Version 2026.12.16.022133 (rev: 7c00e6c)`). It was re-pinned on 2026-12-20 from the
-  2026-12-06 build (`28db9aef...`, rev `ee917f6`), whose asset upstream had replaced. On that date
-  this was also the jar of upstream's newest pre-release, `rolling`. Upstream's release assets
+  `660e7b331afbf57249801377f8352d12d953c838bf94e1dedd6b4c42bc6766c8` (GitHub's published
+  digest for the asset uploaded 2026-12-27, which reports
+  `TLC2 Version 2026.12.27.014309 (rev: 52a6ba2)`). The `rolling` release published the same
+  jar for this build. Upstream's release assets
   are mutable -- `v1.8.0` was a rolling pre-release until 2026-12-16 and `rolling` is replaced
   with every build -- so a digest mismatch on a fresh download means the asset moved, not that
   the download is corrupt. Re-pinning to a newer build is a deliberate change to this section and
