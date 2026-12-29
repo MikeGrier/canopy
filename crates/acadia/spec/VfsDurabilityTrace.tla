@@ -18,9 +18,21 @@ Trace == Tail(Log)
 ToSet(sequence) == {sequence[i] : i \in 1..Len(sequence)}
 
 TracePaths == ToSet(Header.paths)
-TraceParents == [p \in TracePaths |->
-    LET entries == {entry \in ToSet(Header.parents) : entry.path = p}
-    IN IF entries = {} THEN 0 ELSE (CHOOSE entry \in entries : TRUE).parent]
+\* TLC evaluates a definition substituted for a contract constant before it caches this module's
+\* definitions, so the sorted entries are bound once here; each path's entry is then found by
+\* binary search rather than by filtering every entry.
+TraceParentEntries == SortSeq(Header.parents, LAMBDA a, b : a.path < b.path)
+TraceParents ==
+    LET entries == TraceParentEntries
+        RECURSIVE Search(_, _, _)
+        Search(p, lo, hi) ==
+            IF lo > hi THEN 0
+            ELSE LET mid == (lo + hi) \div 2
+                 IN IF entries[mid].path = p THEN mid
+                    ELSE IF entries[mid].path < p THEN Search(p, mid + 1, hi)
+                    ELSE Search(p, lo, mid - 1)
+    IN [p \in TracePaths |->
+            LET i == Search(p, 1, Len(entries)) IN IF i = 0 THEN 0 ELSE entries[i].parent]
 TraceStaging == IF "staging" \in DOMAIN Header THEN ToSet(Header.staging) ELSE {}
 
 TraceMove(move) ==
@@ -48,14 +60,29 @@ TraceData ==
     \cup (IF "initial" \in DOMAIN Header
          THEN {entry.value : entry \in {e \in ToSet(Header.initial) : "value" \in DOMAIN e}}
          ELSE {})
-TraceValues == {<<>>, <<"0">>} \cup UNION {Prefixes(Bytes(value)) : value \in TraceData}
+\* Every prefix of every recorded value, as one set over (value, length) pairs so that TLC
+\* deduplicates it once, by sorting. UNION over each value's prefix set instead checks every new
+\* prefix against all those already collected, quadratic in the hundreds of thousands of prefixes
+\* a long trace records.
+TraceValues ==
+    LET data == TraceData
+        bytes == [value \in data |-> Bytes(value)]
+        lengths == {Len(bytes[value]) : value \in data}
+        longest == IF lengths = {} THEN 0 ELSE CHOOSE m \in lengths : \A k \in lengths : k <= m
+    IN {<<>>, <<"0">>} \cup
+       {IF n <= Len(bytes[value]) THEN SubSeq(bytes[value], 1, n) ELSE <<>> :
+            value \in data, n \in 1..longest}
 
 ASSUME Header.event = "Metadata" /\ Header.model = "VfsDurability"
 ASSUME Cardinality(TracePaths) = Len(Header.paths)
-ASSUME Cardinality(ToSet(Header.parents)) = Cardinality(TracePaths)
-ASSUME \A p \in TracePaths : Cardinality({entry \in ToSet(Header.parents) : entry.path = p}) = 1
-ASSUME \A entry \in ToSet(Header.parents) : entry.path \in TracePaths
-ASSUME \A entry \in ToSet(Header.parents) : entry.parent = 0 \/ entry.parent \in TracePaths
+\* Strictly increasing sorted entries, as many as the paths and each naming one, give every path
+\* exactly one parent entry. The entries are bound once so the check sorts them once.
+ASSUME LET entries == TraceParentEntries
+       IN /\ Len(entries) = Cardinality(TracePaths)
+          /\ \A i \in 1..(Len(entries) - 1) : entries[i].path < entries[i + 1].path
+          /\ \A i \in 1..Len(entries) :
+                /\ entries[i].path \in TracePaths
+                /\ entries[i].parent = 0 \/ entries[i].parent \in TracePaths
 ASSUME TraceStaging \subseteq TracePaths
 ASSUME "initial" \in DOMAIN Header =>
     \A entry \in ToSet(Header.initial) :

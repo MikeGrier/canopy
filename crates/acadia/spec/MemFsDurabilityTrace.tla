@@ -15,9 +15,20 @@ Trace == Tail(Log)
 ToSet(sequence) == {sequence[i] : i \in 1..Len(sequence)}
 
 TracePaths == ToSet(Header.paths)
-TraceParents == [p \in TracePaths |->
-    LET entries == {entry \in ToSet(Header.parents) : entry.path = p}
-    IN (CHOOSE entry \in entries : TRUE).parent]
+\* TLC evaluates a definition substituted for a model constant before it caches this module's
+\* definitions, so the sorted entries are bound once here; each path's entry is then found by
+\* binary search rather than by filtering every entry.
+TraceParentEntries == SortSeq(Header.parents, LAMBDA a, b : a.path < b.path)
+TraceParents ==
+    LET entries == TraceParentEntries
+        RECURSIVE Search(_, _, _)
+        Search(p, lo, hi) ==
+            IF lo > hi THEN 0
+            ELSE LET mid == (lo + hi) \div 2
+                 IN IF entries[mid].path = p THEN mid
+                    ELSE IF entries[mid].path < p THEN Search(p, mid + 1, hi)
+                    ELSE Search(p, lo, mid - 1)
+    IN [p \in TracePaths |-> entries[Search(p, 1, Len(entries))].parent]
 TraceMove(move) == [from |-> move.from, to |-> move.to,
     pairs |-> {[old |-> pair.old, new |-> pair.new] : pair \in ToSet(move.pairs)}]
 TraceMoves == {TraceMove(move) : move \in ToSet(Header.moves)}
@@ -26,20 +37,24 @@ TraceFieldInodes(field) == UNION {
     : event \in ToSet(Trace)}
 TraceInodes == {1, Len(Trace)} \cup
     UNION {TraceFieldInodes(field) : field \in {"live", "durable", "liveData", "durableData"}}
-TraceMaxInodes == CHOOSE n \in TraceInodes : \A m \in TraceInodes : m <= n
+TraceMaxInodes == LET inodes == TraceInodes IN CHOOSE n \in inodes : \A m \in inodes : m <= n
 TraceFieldValues(field) == UNION {
     IF field \in DOMAIN event THEN {entry.value : entry \in ToSet(event[field])} ELSE {}
     : event \in ToSet(Trace)}
 TraceValues ==
-    LET logged == {Trace[i].value : i \in {j \in 1..Len(Trace) : "value" \in DOMAIN Trace[j]}}
-                  \cup {Trace[i].suffix : i \in {j \in 1..Len(Trace) : "suffix" \in DOMAIN Trace[j]}}
+    LET trace == Trace
+        logged == {trace[i].value : i \in {j \in 1..Len(trace) : "value" \in DOMAIN trace[j]}}
+                  \cup {trace[i].suffix : i \in {j \in 1..Len(trace) : "suffix" \in DOMAIN trace[j]}}
                   \cup TraceFieldValues("liveData") \cup TraceFieldValues("durableData")
     IN logged \cup {""}
 
 ASSUME Header.event = "Metadata"
-ASSUME Cardinality(ToSet(Header.parents)) = Cardinality(TracePaths)
-ASSUME \A p \in TracePaths : Cardinality({entry \in ToSet(Header.parents) : entry.path = p}) = 1
-ASSUME \A entry \in ToSet(Header.parents) : entry.path \in TracePaths
+\* Strictly increasing sorted entries, as many as the paths and each naming one, give every path
+\* exactly one parent entry. The entries are bound once so the check sorts them once.
+ASSUME LET entries == TraceParentEntries
+       IN /\ Len(entries) = Cardinality(TracePaths)
+          /\ \A i \in 1..(Len(entries) - 1) : entries[i].path < entries[i + 1].path
+          /\ \A i \in 1..Len(entries) : entries[i].path \in TracePaths
 
 VARIABLE l
 

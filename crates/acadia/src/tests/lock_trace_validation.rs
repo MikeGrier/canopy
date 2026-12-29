@@ -463,9 +463,13 @@ impl Tlc {
         std::fs::create_dir(&states)
             .map_err(|error| format!("could not create {}: {error}", states.display()))?;
         let mut command = Command::new(&self.java);
+        // A trace configuration substitutes definitions for the model's constants. Without
+        // constant caching TLC re-evaluates such a definition at every reference, rebuilding a
+        // table over every path in the header each time the model reads one entry.
         command
             .current_dir(spec_dir())
             .arg("-XX:+UseParallelGC")
+            .arg("-Dtlc2.tool.impl.SpecProcessor.aggressiveConstantCaching=true")
             .arg("-cp")
             .arg(&self.jar)
             .args(["tlc2.TLC", "-config"])

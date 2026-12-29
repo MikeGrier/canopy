@@ -3145,6 +3145,31 @@ with at most eight events. Longer automatic traces use BFS alone: its postcondit
 the cursor consumed the entire trace, while DFS iterative deepening repeats the prefix at every
 depth and makes large traces disproportionately expensive.
 
+## <a id="trace-tables-are-built-once-per-tlc-run"></a>Trace tables are built once per TLC run, 2026-12-29
+
+A trace configuration substitutes definitions for the model's constants (`Paths <- TracePaths`,
+`ParentTable <- TraceParents`). TLC re-evaluates such a substituted definition at every reference
+unless its `tlc2.tool.impl.SpecProcessor.aggressiveConstantCaching` property is set, so a model
+that reads one parent rebuilds the whole parent table over every path in the header. Every TLC
+launch therefore sets it: the PowerShell tools through `Get-TlcJvmArguments` in
+[Tlc.ps1](../../tools/lib/Tlc.ps1), and the Rust trace validator in
+[lock_trace_validation.rs](src/tests/lock_trace_validation.rs). Caching reuses the value TLC already
+computes at startup; it differs only for a substituted definition that is itself nondeterministic,
+and none is.
+
+`TraceParents` in [MemFsDurabilityTrace.tla](spec/MemFsDurabilityTrace.tla) and
+[VfsDurabilityTrace.tla](spec/VfsDurabilityTrace.tla) sorts the header's parent entries once with
+TLC's native `SortSeq` and finds each path's entry by binary search, so the header's path
+identities may be any increasing set rather than a dense range. The sorted entries are bound in a
+LET inside `TraceParents`, because TLC evaluates the substituted definitions before it caches the
+trace module's own definitions. One assumption checks the header's shape in a single pass: the
+sorted entries strictly increase by path, are as many as the paths, and name only those paths.
+
+With both, the M3E public-contract projection of a 7,138-path header, which had spent four hours
+without reaching its initial state, checked 25, 50 and 100 events in 42, 44 and 45 seconds; about
+36 seconds of each is startup. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#trace-tables-are-built-once-per-tlc-run).
+
 ## <a id="the-vfs-durability-contract-model"></a>The Vfs durability contract model, 2026-12-22
 
 > **SUPERSEDED in part, 2026-12-26, by

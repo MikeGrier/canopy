@@ -29,6 +29,24 @@ model refines and `OsFs` is verified against, with the theorems canopy relies on
 
 - [x] **MR-2.4** -- Stop timed workers at the next checkpoint using a marker removed on start.
 
+- [x] **MR-2.5** -- TLC spends hours before its first state on a 7,138-path trace header. A
+  configuration that substitutes a definition for a constant (`ParentTable <- TraceParents`) is
+  re-evaluated at every reference unless TLC's `aggressiveConstantCaching` is set, and
+  `TraceParents` filtered, rebuilt and sorted every parent entry for each path. Launch TLC with
+  constant caching from every runner (the PowerShell tools through `Get-TlcJvmArguments`, and the
+  Rust trace validator), build `TraceParents` in `MemFsDurabilityTrace` and `VfsDurabilityTrace`
+  by one native sort and a binary search per path, and check the header's shape in one pass.
+  Measure TLC's startup on the M3E headers before relaunching the workers.
+
+- [ ] **MR-2.6** -- `MemFsDurability` checks each action against an `INSTANCE` of the public
+  contract whose substitutions include state variables, and TLC does not cache that instance's
+  derived tables (`ChildrenOf`, `AncestorsOf`, `BelowOf`): on a 7,138-path header a single
+  `SyncDir` rebuilds them for minutes. **BLOCKER:** a design decision. TLC's module-specific
+  override (`BelowOf <- [VfsDurability] BelowOf`) would make the instance read MemFs's cached,
+  identically defined tables, but then the contract side of the refinement check reads
+  implementation-model tables; the alternative is to restate the contract's tables so that they
+  need no instance-level caching, which touches the proved contract. Decide with the engineer.
+
 ## Gated -- waiting on infrastructure this checklist does not provide
 
 - [ ] **OV-5** -- A Windows crash suite: the contract's scenarios run through `OsFs` against NTFS

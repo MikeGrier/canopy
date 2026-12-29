@@ -12,6 +12,15 @@ function Get-PinnedTlcToolchain {
     }
 }
 
+# The JVM arguments every TLC launch shares. TLC re-evaluates a definition substituted for a
+# CONSTANT (`C <- Def` in a configuration) at every reference unless aggressiveConstantCaching is
+# set (documented in TLC's SpecProcessor); a trace model's tables over thousands of paths are then
+# rebuilt on every lookup. Caching reuses the value TLC already computes at startup, which differs
+# only for a substituted definition that is itself nondeterministic, such as RandomElement.
+function Get-TlcJvmArguments {
+    return @('-XX:+UseParallelGC', '-Dtlc2.tool.impl.SpecProcessor.aggressiveConstantCaching=true')
+}
+
 # The action splitter reads the raw publication source, including when the requested spec is its checked facade.
 function Get-PublicationSourceSpec([string]$spec) {
     $path = Join-Path (Split-Path -Parent $spec) 'SharedPublication.tla'

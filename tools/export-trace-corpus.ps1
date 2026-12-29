@@ -62,6 +62,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'lib/Tlc.ps1')
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $specDir = $SpecDirectory
 $tableRoot = Join-Path $specDir 'timelines'
@@ -190,7 +191,7 @@ function Invoke-Trace([string]$module, [string]$cfgPath, [string]$name, [string[
     $dump = Join-Path $workDir "$name.json"
     $log = Join-Path $workDir "$name.out"
     if (Test-Path -LiteralPath $dump) { Remove-Item -LiteralPath $dump }
-    $jvm = @('-XX:+UseParallelGC')
+    $jvm = @(Get-TlcJvmArguments)
     if ($library) { $jvm += "-DTLA-Library=$library" }
     Push-Location (Split-Path -Parent $module)
     try {
@@ -391,7 +392,8 @@ foreach ($sim in @($corpus.Simulations)) {
         $log = Join-Path $workDir "$spec-$name-walks.out"
         Push-Location $specDir
         try {
-            & java -XX:+UseParallelGC -cp $Jar tlc2.TLC -config $walkCfg -workers 1 -metadir (Join-Path $workDir 'states') `
+            $jvm = @(Get-TlcJvmArguments)
+            & java @jvm -cp $Jar tlc2.TLC -config $walkCfg -workers 1 -metadir (Join-Path $workDir 'states') `
                 -cleanup -noGenerateSpecTE -simulate "num=$walks,file=$(Join-Path $seedDir 'walk')" `
                 -depth $sim.Depth -seed $seed (Join-Path $specDir "$spec.tla") *> $log
             $code = $LASTEXITCODE

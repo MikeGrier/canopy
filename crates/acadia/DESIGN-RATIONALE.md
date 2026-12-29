@@ -1195,6 +1195,32 @@ the prefix at every level. The automatic path keeps both searches for small trac
 for longer ones; BFS's postcondition checks that every event was consumed, so this is not a
 sample of the trace itself. The explicit checker retains both searches for every trace.
 
+## <a id="trace-tables-are-built-once-per-tlc-run"></a>Trace tables are built once per TLC run
+
+The canonical decision is
+[DESIGN-NOTES.md](DESIGN-NOTES.md#trace-tables-are-built-once-per-tlc-run).
+Four M3E workers stopped at their four-hour limit without TLC reporting an initial state. A thread
+dump showed the single TLC thread in constant processing, sorting a set inside `TraceParents`.
+The original definition filtered every parent entry for each path, rebuilding and sorting the
+entry set each time; TLC's source then showed that a definition substituted for a constant is
+re-evaluated at every reference, so each lookup of one parent rebuilt that whole table.
+
+Alternatives considered:
+
+- Emit headers in dense identity order and index parents directly. Both recorders assign dense
+  identities, but hand-written fixtures use sparse ones on purpose; requiring density would have
+  rewritten them and tied the models to the recorders' numbering. A native sort and a binary
+  search accept any increasing identities at a cost of N log N.
+- Wrap the substituted definitions in `TLCEval`. A small probe suggested it cached them, but a
+  thread dump of the real model showed `TLCEval` evaluating its argument again at each reference:
+  it forces evaluation, it does not cache.
+- Precompute the tables outside TLC and share them across workers as a cache. Not needed once
+  startup is about half a minute.
+
+Binding the sorted entries in a LET inside `TraceParents` matters independently of caching: TLC
+evaluates the substituted definitions before the trace module's own definitions are cached, so a
+top-level helper was sorted again at every step of every binary search.
+
 ## <a id="the-abstract-durability-state"></a>The abstract durability state
 
 The canonical decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#the-vfs-durability-contract-model).

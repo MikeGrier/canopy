@@ -16,6 +16,9 @@ impl MemFs {
     /// locale-independent UTF-16 code-unit uppercasing. The mode is fixed for every process
     /// view, fork and restart of this filesystem.
     #[must_use]
+    // MemFs implements Drop when model-trace records its durability, so the mode cannot be set
+    // with struct-update syntax.
+    #[allow(clippy::field_reassign_with_default)]
     pub fn new_case_insensitive() -> Self {
         let mut fs = Self::default();
         fs.mode = CaseMode::Insensitive;

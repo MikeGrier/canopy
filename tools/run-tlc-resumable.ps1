@@ -419,7 +419,7 @@ if ($Fp -ge 0) {
     $tlcArgs += @('-fp', $Fp)
 }
 
-$jvm = @('-XX:+UseParallelGC')
+$jvm = @(Get-TlcJvmArguments)
 if ($HeapGB -gt 0) { $jvm += "-Xmx$($HeapGB)g" }
 if ($tlcLibraries.Count -gt 0) { $jvm += "-DTLA-Library=$($tlcLibraries -join [IO.Path]::PathSeparator)" }
 if ($FingerprintGB -gt 0) {

@@ -231,7 +231,7 @@ Write-TlcRunMarker $outFile $runId $false
 # generated module finds the specification through TLA-Library.
 Push-Location (Split-Path -Parent $specPath)
 try {
-    $jvm = @('-XX:+UseParallelGC')
+    $jvm = @(Get-TlcJvmArguments)
     if ($HeapGB -gt 0) { $jvm += "-Xmx$($HeapGB)g" }
     if ($tlcLibrary) { $jvm += "-DTLA-Library=$tlcLibrary" }
     $tlc = @()
