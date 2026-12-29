@@ -12,7 +12,7 @@ param(
     [string]$Worker,
     [string]$Jar = (Join-Path $env:USERPROFILE '.tla\1.8.0\tla2tools.jar'),
     [int]$HeapGB = 12,
-    [double]$TimeLimitMinutes = 240,
+    [double]$TimeLimitMinutes = 480,
     [int]$ProgressSeconds = 15,
     [int]$CheckpointMinutes = 30,
     [switch]$List,
@@ -109,7 +109,7 @@ $spec = Join-Path $repo "crates\acadia\spec\$($job.Model).tla"
 Check 'spec' (Test-Path -LiteralPath $spec) "Missing $spec; fetch and check out the pushed benchmark branch." $spec
 Check 'TLC runner' (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'run-tlc-resumable.ps1')) 'Missing tools/run-tlc-resumable.ps1; restore it from Git.'
 Check 'heap' ($HeapGB -gt 0) 'HeapGB must be positive.' "$HeapGB GiB"
-Check 'time limit' ($TimeLimitMinutes -gt 0) 'TimeLimitMinutes must be positive; use 240 for the four-hour worker limit.' "$TimeLimitMinutes minutes"
+Check 'time limit' ($TimeLimitMinutes -gt 0) 'TimeLimitMinutes must be positive; use 480 for the eight-hour worker limit.' "$TimeLimitMinutes minutes"
 Check 'progress interval' ($ProgressSeconds -gt 0) 'ProgressSeconds must be positive; use 15 for a 15-second heartbeat.' "$ProgressSeconds seconds"
 Check 'checkpoint interval' ($CheckpointMinutes -gt 0) 'CheckpointMinutes must be positive; use 30 for a 30-minute checkpoint.' "$CheckpointMinutes minutes"
 if ($IsWindows) {

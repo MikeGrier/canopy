@@ -16,6 +16,9 @@ $ok = @(& pwsh -NoProfile -File $tool -Worker a -Check 2>&1 | ForEach-Object { "
 if ($LASTEXITCODE -ne 0 -or ($ok -join "`n") -notmatch 'preflight: all checks passed') {
     throw "worker preflight failed: $($ok -join "`n")"
 }
+if (($ok -join "`n") -notmatch 'preflight: ok time limit -- 480 minutes') {
+    throw "worker time limit default is missing: $($ok -join "`n")"
+}
 if (($ok -join "`n") -notmatch 'preflight: ok progress interval -- 15 seconds') {
     throw "worker heartbeat default is missing: $($ok -join "`n")"
 }

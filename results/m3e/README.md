@@ -24,7 +24,7 @@ pwsh tools/run-m3e-projection.ps1 -Worker d -Push
 `refs/heads/m3e-results-<worker>`, so the four workers cannot collide. Without `-Push`, the
 script writes the same separate directory and leaves it for a manual push. Each result holds
 `result.json` and `tlc.log`; the log is also teed live. The fixture hashes are checked before
-running. The default limit is four hours; pass `-TimeLimitMinutes` to change it. The runner
+running. The default limit is eight hours; pass `-TimeLimitMinutes` to change it. The runner
 prints a heartbeat every 15 seconds even when TLC emits nothing; `-ProgressSeconds` changes that
 interval. The heartbeat reports elapsed and remaining time and, when TLC supplies them, generated
 and distinct states, queued states, depth and rate; otherwise they are `unknown`. It also reports
