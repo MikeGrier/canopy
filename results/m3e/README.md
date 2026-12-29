@@ -42,6 +42,16 @@ if it has a separate intact directory; it refuses a potentially overwritten chec
 is no checkpoint, it starts fresh. `-Fresh` explicitly discards the local checkpoint and starts
 over. The old runs had no checkpoint or recovery manifest to resume.
 
+At the time limit the worker writes `.scratch/m3e/<worker>/tlc/stop-at-checkpoint` and waits for
+the next completed checkpoint before exiting. It deletes that marker when a new invocation starts.
+You can also create the marker yourself to request a stop at the next checkpoint. If no checkpoint
+is reached, the worker keeps running; the marker is not a hard kill. For example, after an
+eight-hour run stops at its checkpoint, run this to resume and allow another four hours:
+
+```powershell
+pwsh tools/run-m3e-projection.ps1 -Worker b -Push -TimeLimitMinutes 240
+```
+
 Run `pwsh tools/run-m3e-projection.ps1 -Worker <a|b|c|d> -Check` before launching. It verifies
 PowerShell 7, Git and checkout identity, Microsoft OpenJDK 25 on `PATH`, the pinned TLC jar and
 its SHA-256, the fixture and model, and that the heap fits the host. With `-Push`, it also checks

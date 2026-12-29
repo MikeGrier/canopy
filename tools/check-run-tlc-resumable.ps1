@@ -154,10 +154,39 @@ $otherCfg = Join-Path $toyDir 'ResumableToyOther.cfg'
 [IO.File]::WriteAllText($otherCfg, ($cfgContent -replace 'Limit = 9', 'Limit = 5' -replace "`r`n", "`n") + "`n", $utf8)
 
 $freshOut = Join-Path $work 'fresh-auto'
-$fresh = @(& pwsh -NoProfile -File $runner -Spec $toyTla -Config $toyCfg -AutoResume -TimeLimitMinutes 0.1 -ProgressSeconds 1 -OutDir $freshOut -Jar $Jar 2>&1 | ForEach-Object { "$_" })
-Assert-True ($LASTEXITCODE -eq 3 -and ($fresh -join "`n") -match 'checkpoint_minutes=30' -and ($fresh -join "`n") -match 'checkpoint=none checkpoint_age=unknown phase=') 'auto resume without a checkpoint did not start a timed fresh run'
+$fresh = @(& pwsh -NoProfile -File $runner -Spec $toyTla -Config $toyCfg -AutoResume -TimeLimitMinutes 0.1 -ProgressSeconds 1 -CheckpointMinutes 0 -OutDir $freshOut -Jar $Jar 2>&1 | ForEach-Object { "$_" })
+Assert-True ($LASTEXITCODE -eq 3 -and ($fresh -join "`n") -match 'checkpoint_minutes=0' -and ($fresh -join "`n") -match 'checkpoint=none checkpoint_age=unknown phase=') 'auto resume without a checkpoint did not start a timed fresh run'
 Assert-True (Test-Path -LiteralPath (Join-Path $freshOut 'ResumableToy.manifest.json')) 'fresh auto resume did not write its recovery manifest'
 Write-Host '   PASS: auto resume starts fresh without a checkpoint and retains timed progress.'
+
+$markerOut = Join-Path $work 'marker-run'
+$marker = Join-Path $markerOut 'stop-at-checkpoint'
+$markerLog = Join-Path $markerOut 'ResumableToy.out'
+New-Item -ItemType Directory -Force -Path $markerOut | Out-Null
+[IO.File]::WriteAllText($marker, 'old request')
+$markerProc = Start-Process pwsh -ArgumentList @('-NoProfile', '-File', $runner, '-Spec', $toyTla, '-Config', $toyCfg,
+    '-AutoResume', '-Workers', '2', '-HeapGB', '2', '-CheckpointMinutes', '1', '-TimeLimitMinutes', '0.05',
+    '-ProgressSeconds', '1', '-StopMarker', $marker, '-OutDir', $markerOut, '-Jar', $Jar) -NoNewWindow -PassThru
+try {
+    $deadline = [DateTime]::UtcNow.AddSeconds(20)
+    $cleared = $false
+    while ([DateTime]::UtcNow -lt $deadline) {
+        if (-not (Test-Path -LiteralPath $marker)) { $cleared = $true }
+        elseif ([IO.File]::ReadAllText($marker) -match 'time limit reached') { break }
+        if ($markerProc.HasExited) { break }
+        Start-Sleep -Milliseconds 200
+    }
+    Assert-True ($cleared -and (Test-Path -LiteralPath $marker) -and ([IO.File]::ReadAllText($marker) -match 'time limit reached')) 'the time limit did not replace the old marker with a new request'
+    Assert-True (-not $markerProc.HasExited) 'the deadline killed TLC before its next checkpoint'
+    $markerProc.WaitForExit(120000) | Out-Null
+    Assert-True ($markerProc.HasExited -and $markerProc.ExitCode -eq 3) 'TLC did not stop after its next checkpoint'
+    $markerText = Get-RunLog $markerLog
+    Assert-True ($markerText -match 'Checkpointing completed at ' -and $markerText -match 'stopped at checkpoint requested by marker') 'the checkpoint-friendly stop was not recorded'
+    Assert-True (Test-Path -LiteralPath $marker) 'the stop marker did not survive the completed stop'
+    Write-Host '   PASS: deadline writes a marker, waits for the next checkpoint, then stops.'
+} finally {
+    if (-not $markerProc.HasExited) { $markerProc.Kill($true); $markerProc.WaitForExit() }
+}
 
 # Start run-tlc-resumable in the background with -CheckpointMinutes 1 and stop it as soon as
 # the first checkpoint completes (so we test a genuine TLC checkpoint and recovery).

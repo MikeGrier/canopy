@@ -27,6 +27,8 @@ model refines and `OsFs` is verified against, with the theorems canopy relies on
 
 - [x] **MR-2.3** -- Default M3E projection workers to eight hours.
 
+- [x] **MR-2.4** -- Stop timed workers at the next checkpoint using a marker removed on start.
+
 ## Gated -- waiting on infrastructure this checklist does not provide
 
 - [ ] **OV-5** -- A Windows crash suite: the contract's scenarios run through `OsFs` against NTFS

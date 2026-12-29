@@ -124,7 +124,10 @@ configuration's own state. Resume reads the exact checkpoint named in that run's
 `-AutoResume` selects the latest completed checkpoint with surviving queue/settings files, falling
 back past an interrupted attempt only when its directory is separate; with no checkpoint it starts fresh. Checkpoint data without a
 manifest or completed log is preserved and reported rather than silently deleted. The resumable
-runner also accepts `-TimeLimitMinutes` and `-ProgressSeconds` for live timed runs.
+runner also accepts `-TimeLimitMinutes` and `-ProgressSeconds` for live timed runs. At the limit
+it writes `-StopMarker` (default `<output>.stop-at-checkpoint`), waits for the next completed
+checkpoint, then stops; it deletes the marker at start. An external caller may create it to request
+the same stop. With checkpoints disabled, the time limit remains immediate.
 `-Depth N` stops the breadth-first search at TLC's depth N -- behaviours of at most N states, the
 initial state counting as depth 1 -- and reports the distinct states within it. TLC's own `-depth`
 bounds only simulation, so the bound is a state constraint on `TLCGet("level")`, conjoined with the

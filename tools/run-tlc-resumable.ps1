@@ -23,7 +23,8 @@
 # must match the checkpoint's settings.chkpt. The log and stamp retain the fresh run's identifier
 # across resumes. -AutoResume selects a completed checkpoint if one exists, including an earlier
 # one in a separate directory when the latest attempt was interrupted; without a checkpoint it starts fresh.
-# -TimeLimitMinutes stops after that interval; -ProgressSeconds reports a live heartbeat (default 15).
+# -TimeLimitMinutes requests a stop at the next completed checkpoint; -ProgressSeconds reports a
+# live heartbeat (default 15). -StopMarker names the request file; it is deleted when a run starts.
 #
 # Exit code is TLC's own (0 when every invariant and property holds), or 2 for usage/manifest/
 # checkpoint validation errors.
@@ -47,6 +48,7 @@ param(
     [int]$CoverageMinutes = 5,
     [double]$TimeLimitMinutes = 0,
     [int]$ProgressSeconds = 15,
+    [string]$StopMarker,
     [string]$OutDir,
     [string]$Jar = (Join-Path $env:USERPROFILE '.tla\1.8.0\tla2tools.jar')
 )
@@ -107,6 +109,7 @@ $tlcLibraries = @(Get-TlaLibraries $originalSpecDir $originalSpecModule)
 $externalModules = @(Get-TlaModuleFiles $originalSpecDir $originalSpecModule | ForEach-Object { $_.FullName })
 $name = [IO.Path]::GetFileNameWithoutExtension($originalConfigPath)
 $outFile = Join-Path $outDirPath "$name.out"
+if (-not $StopMarker) { $StopMarker = "$outFile.stop-at-checkpoint" }
 $defaultStampPath = Get-TlcProfileStampPath $outDirPath $name
 $manifestFile = Join-Path $outDirPath "$name.manifest.json"
 $stateRoot = Join-Path $outDirPath "states\$name"
@@ -427,10 +430,14 @@ if ($FingerprintGB -gt 0) {
 # TLC resolves EXTENDS against the spec's directory, so run from there.
 Push-Location (Split-Path -Parent $effectiveSpecPath)
 try {
+    if ($TimeLimitMinutes -eq 0 -or $CheckpointMinutes -eq 0) {
+        Remove-Item -LiteralPath $StopMarker -Force -ErrorAction SilentlyContinue
+    }
     $javaArguments = @($jvm) + @('-cp', $Jar, 'tlc2.TLC') + $tlcArgs + @($effectiveSpecPath)
     if ($TimeLimitMinutes -gt 0) {
-        $timed = @{ code = 0; stopped = $false }
-        Invoke-TlcTimedRun $javaArguments $outFile $effectiveSpecPath $effectiveConfigPath $TimeLimitMinutes $ProgressSeconds $CheckpointMinutes $Resume $timed
+        $timed = @{ code = 0; stopped = $false; checkpoint = $false }
+        $effectiveStopMarker = if ($CheckpointMinutes -gt 0) { $StopMarker } else { '' }
+        Invoke-TlcTimedRun $javaArguments $outFile $effectiveSpecPath $effectiveConfigPath $TimeLimitMinutes $ProgressSeconds $CheckpointMinutes $Resume $effectiveStopMarker $timed
         $code = $timed.code
     } else {
         & java @javaArguments 2>&1 | Tee-Object -FilePath $outFile -Append
@@ -442,7 +449,8 @@ finally {
 }
 
 if ($TimeLimitMinutes -gt 0 -and $timed.stopped) {
-    Write-Host "TLC: stopped at the time limit with no violation reported, not a closure ($Config). Output: $outFile"
+    if ($timed.checkpoint) { Write-Host "TLC: stopped at checkpoint requested by marker, not a closure ($Config). Output: $outFile" }
+    else { Write-Host "TLC: stopped at the time limit with no violation reported, not a closure ($Config). Output: $outFile" }
 } elseif ($code -eq 0) {
     Write-Host "TLC: no violations ($Config). Output: $outFile"
 } else {

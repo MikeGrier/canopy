@@ -31,7 +31,9 @@
 # -TimeLimitMinutes M stops TLC after M minutes; a breadth-first run stopped there has still checked
 # every state shallower than the depth it reached, so it finds defects without being a closure. Its
 # output is teed live to the terminal and log. -ProgressSeconds reports a heartbeat even when TLC
-# is silent (default 15 seconds); it names the latest TLC state counts when available. -Simulate runs TLC's
+# is silent (default 15 seconds); it names the latest TLC state counts when available.
+# -StopMarker optionally waits for the next checkpoint instead of killing TLC at the time limit.
+# -Simulate runs TLC's
 # random simulation instead of a breadth-first search: walks of at most -Depth states (TLC's default
 # 100 when -Depth is 0), from -Seed when given. It reaches far deeper than a breadth-first run and
 # proves nothing, so it needs a time limit and is refused with -Profile or a liveness property.
@@ -59,6 +61,7 @@ param(
     [int]$CoverageMinutes = 1,
     [double]$TimeLimitMinutes = 0,
     [int]$ProgressSeconds = 15,
+    [string]$StopMarker,
     [switch]$Simulate,
     [string]$Seed,
     [string]$Jar = (Join-Path $env:USERPROFILE '.tla\1.8.0\tla2tools.jar')
@@ -249,8 +252,8 @@ try {
         $specPath
     )
     if ($TimeLimitMinutes -gt 0) {
-        $timed = @{ code = 0; stopped = $false }
-        Invoke-TlcTimedRun $arguments $outFile $specPath $configPath $TimeLimitMinutes $ProgressSeconds 30 $false $timed
+        $timed = @{ code = 0; stopped = $false; checkpoint = $false }
+        Invoke-TlcTimedRun $arguments $outFile $specPath $configPath $TimeLimitMinutes $ProgressSeconds 30 $false $StopMarker $timed
         $code = $timed.code
         $stopped = $timed.stopped
     } else {

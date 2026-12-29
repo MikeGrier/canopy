@@ -25,6 +25,9 @@ if (($ok -join "`n") -notmatch 'preflight: ok progress interval -- 15 seconds') 
 if (($ok -join "`n") -notmatch 'preflight: ok checkpoint interval -- 30 minutes') {
     throw "worker checkpoint default is missing: $($ok -join "`n")"
 }
+if (($ok -join "`n") -notmatch 'preflight: ok stop marker -- .*m3e.a.tlc.stop-at-checkpoint') {
+    throw "worker stop marker is missing: $($ok -join "`n")"
+}
 
 $missing = Join-Path $scratch 'm3e-missing.jar'
 Remove-Item -LiteralPath $missing -ErrorAction SilentlyContinue
@@ -60,4 +63,11 @@ if ($checkpoint.path) { throw 'an interrupted checkpoint in the same directory w
 [IO.File]::WriteAllText($checkpointLog, $completed + "Checkpointing of run $second`nCheckpointing completed at second`n")
 $checkpoint = Get-TlcCheckpoint $checkpointLog
 if ($checkpoint.path -ne $second -or $checkpoint.interrupted) { throw 'the latest completed checkpoint was not selected' }
+$marker = Join-Path $checkpointRoot 'stop-at-checkpoint'
+$now = [DateTime]::UtcNow
+Set-TlcStopMarker $marker 'test'
+[IO.File]::SetLastWriteTimeUtc($marker, $now)
+if (Test-TlcCheckpointStop @{ checkpoint = 'completed'; checkpointAt = $now.AddSeconds(-1) } $marker) { throw 'a checkpoint before the marker stopped the run' }
+if (-not (Test-TlcCheckpointStop @{ checkpoint = 'completed'; checkpointAt = $now.AddSeconds(1) } $marker)) { throw 'a checkpoint after the marker did not stop the run' }
+Remove-Item -LiteralPath $marker
 Write-Output 'M3E worker preflight checks passed.'

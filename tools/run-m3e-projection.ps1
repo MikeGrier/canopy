@@ -28,6 +28,7 @@ $repo = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'lib/Impact.ps1')
 $work = Join-Path $repo ".scratch\m3e\$Worker"
 $runnerOut = Join-Path $work 'tlc'
+$stopMarker = Join-Path $runnerOut 'stop-at-checkpoint'
 $result = Join-Path $repo "results\m3e\$Worker"
 $relative = "results/m3e/$Worker"
 
@@ -112,6 +113,7 @@ Check 'heap' ($HeapGB -gt 0) 'HeapGB must be positive.' "$HeapGB GiB"
 Check 'time limit' ($TimeLimitMinutes -gt 0) 'TimeLimitMinutes must be positive; use 480 for the eight-hour worker limit.' "$TimeLimitMinutes minutes"
 Check 'progress interval' ($ProgressSeconds -gt 0) 'ProgressSeconds must be positive; use 15 for a 15-second heartbeat.' "$ProgressSeconds seconds"
 Check 'checkpoint interval' ($CheckpointMinutes -gt 0) 'CheckpointMinutes must be positive; use 30 for a 30-minute checkpoint.' "$CheckpointMinutes minutes"
+Check 'stop marker' $true '' $stopMarker
 if ($IsWindows) {
     $memory = (Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB
     Check 'heap fits host' ($HeapGB -le [Math]::Floor($memory * 0.75)) `
@@ -198,7 +200,7 @@ Write-Host $attempt
 $env:JAVA_TOOL_OPTIONS = '-Xss8m'
 $runnerArgs = @('-Spec', $spec, '-Config', $config, '-Workers', '1', '-HeapGB', $HeapGB,
     '-TimeLimitMinutes', $TimeLimitMinutes, '-ProgressSeconds', $ProgressSeconds,
-    '-CheckpointMinutes', $CheckpointMinutes, '-OutDir', $runnerOut, '-Jar', $Jar)
+    '-CheckpointMinutes', $CheckpointMinutes, '-StopMarker', $stopMarker, '-OutDir', $runnerOut, '-Jar', $Jar)
 if (-not $Fresh) { $runnerArgs += '-AutoResume' }
 & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'run-tlc-resumable.ps1') @runnerArgs 2>&1 |
     Tee-Object -FilePath $log -Append
@@ -222,7 +224,7 @@ $resultData = [ordered]@{
     started = $started.ToString('o'); ended = $ended.ToString('o'); elapsed_ms = [int64]$clock.ElapsedMilliseconds
     exit = $code; outcome = $outcome; distinct_states = $states
     time_limit_minutes = $TimeLimitMinutes; progress_seconds = $ProgressSeconds; checkpoint_minutes = $CheckpointMinutes
-    checkpoint = $checkpoint.path; resumed_from = $resumedFrom
+    checkpoint = $checkpoint.path; resumed_from = $resumedFrom; stop_marker = $stopMarker
     commit = (& git -C $repo rev-parse HEAD).Trim(); host = $env:COMPUTERNAME
     powershell = $PSVersionTable.PSVersion.ToString(); java = $javaVersion.Text; tlc_sha256 = $pin.Sha256
 }
