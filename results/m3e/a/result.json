@@ -1,0 +1,20 @@
+{
+  "worker": "a",
+  "model": "MemFsDurabilityTrace",
+  "depth": 25,
+  "fixture": "M3E-25k-memfs.ndjson.gz",
+  "fixture_sha256": "98AD740E27E443A9835E07AAD9C38A82F480527920441F742BA168A4D0CB2403",
+  "events": 25,
+  "paths": 7138,
+  "started": "2026-12-29T00:56:37.6889808+00:00",
+  "ended": "2026-12-29T04:56:39.0698277+00:00",
+  "elapsed_ms": 14401407,
+  "exit": 3,
+  "outcome": "OTHER",
+  "distinct_states": null,
+  "commit": "3c1ce76ee97531f5f7821434bc1f00cc4985be7d",
+  "host": "MICGRIER-ANACHR",
+  "powershell": "7.6.11",
+  "java": "openjdk version \"25.0.5.1\" 2026-11-17 LTS\nOpenJDK Runtime Environment Microsoft-16142610 (build 25.0.5.1+2-LTS)\nOpenJDK 64-Bit Server VM Microsoft-16142610 (build 25.0.5.1+2-LTS, mixed mode, sharing)",
+  "tlc_sha256": "660E7B331AFBF57249801377F8352D12D953C838BF94E1DEDD6B4C42BC6766C8"
+}
