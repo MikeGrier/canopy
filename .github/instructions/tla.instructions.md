@@ -144,7 +144,10 @@ depth it reached and reports the shallowest violation within it; with no violati
 instead -- walks of at most `-Depth` states, from `-Seed` when given -- which reaches far deeper than
 a breadth-first run and proves nothing; it requires a time limit and refuses `-Profile` and
 liveness. A time-limited run tees its output live to the terminal and the log; it does not wait
-until the end to show progress.
+until the end to show progress. It emits a heartbeat every 15 seconds (`-ProgressSeconds` changes
+it), including elapsed and remaining time, and the latest TLC state counts, queue, depth and rate
+when available; unavailable values are `unknown`. The stop marker is emitted to stdout as well as
+the log so an outer tee records it.
 Breadth-first search finds shallow defects that simulation can miss for half an hour, and
 simulation reaches depths breadth-first never will, so a hunt runs both.
 

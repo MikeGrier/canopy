@@ -89,6 +89,7 @@ Check 'cross-component probes copy the external contract' ($crossDeps.Contains('
 $postconditionOut = Join-Path $dir 'postcondition.out'
 [IO.File]::WriteAllText($postconditionOut, "Error: Postcondition TraceAccepted at line 1, col 1 to line 2, col 2 of module BoundedLockTrace is false.`n", (New-Object Text.UTF8Encoding($false)))
 Check 'a failed postcondition names the operator' ((Get-Outcome $postconditionOut) -eq 'TraceAccepted')
+Check 'a sweep forwards a timed heartbeat' ((Write-TlcChildProgress 'Toy' 'run-tlc: progress elapsed=15s remaining=225s active=1 completed=0 queued=unknown rate=unknown') -match '^\[Toy\] run-tlc: progress')
 
 # A configuration made from the real control: its header lines replaced, and optionally its
 # Control constant set to something that breaks no rule.

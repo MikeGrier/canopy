@@ -30,7 +30,8 @@
 # in the log binds its stamp; a later non-profile run cannot inherit it.
 # -TimeLimitMinutes M stops TLC after M minutes; a breadth-first run stopped there has still checked
 # every state shallower than the depth it reached, so it finds defects without being a closure. Its
-# output is teed live to the terminal and log. -Simulate runs TLC's
+# output is teed live to the terminal and log. -ProgressSeconds reports a heartbeat even when TLC
+# is silent (default 15 seconds); it names the latest TLC state counts when available. -Simulate runs TLC's
 # random simulation instead of a breadth-first search: walks of at most -Depth states (TLC's default
 # 100 when -Depth is 0), from -Seed when given. It reaches far deeper than a breadth-first run and
 # proves nothing, so it needs a time limit and is refused with -Profile or a liveness property.
@@ -57,6 +58,7 @@ param(
     [int]$ProfileEvery = 10000,
     [int]$CoverageMinutes = 1,
     [double]$TimeLimitMinutes = 0,
+    [int]$ProgressSeconds = 15,
     [switch]$Simulate,
     [string]$Seed,
     [string]$Jar = (Join-Path $env:USERPROFILE '.tla\1.8.0\tla2tools.jar')
@@ -98,6 +100,10 @@ if ($CoverageMinutes -lt 1) {
 }
 if ($TimeLimitMinutes -lt 0) {
     Write-Error "-TimeLimitMinutes must be non-negative: $TimeLimitMinutes" -ErrorAction Continue
+    exit 2
+}
+if ($ProgressSeconds -lt 1) {
+    Write-Error "-ProgressSeconds must be positive: $ProgressSeconds" -ErrorAction Continue
     exit 2
 }
 if ($Simulate -and $TimeLimitMinutes -eq 0) {
@@ -217,39 +223,74 @@ if ($Profile) {
 
 # The marker precedes TLC's output in both ordinary and timed runs, including when profiling is off.
 Write-TlcRunMarker $outFile $runId $false
-$progressDecoder = [Text.UTF8Encoding]::new($false).GetDecoder()
-$progressText = ''
-function Write-TlcRunLines([bool]$final) {
-    $end = $script:progressText.IndexOf("`n")
-    while ($end -ge 0) {
-        $line = $script:progressText.Substring(0, $end).TrimEnd([char]13)
-        Write-Output $line
-        $script:progressText = $script:progressText.Substring($end + 1)
-        $end = $script:progressText.IndexOf("`n")
-    }
-    if ($final -and $script:progressText) {
-        Write-Output $script:progressText
-        $script:progressText = ''
+$progressStreams = @{
+    stdout = @{ decoder = [Text.UTF8Encoding]::new($false).GetDecoder(); text = '' }
+    stderr = @{ decoder = [Text.UTF8Encoding]::new($false).GetDecoder(); text = '' }
+}
+$lastTlcProgress = $null
+$lastTlcProgressAt = $null
+function Read-TlcRunProgress([string]$line) {
+    if ($line -match '^Progress\((?<depth>\d+)\) at [^:]+:\d\d:\d\d: (?<generated>[\d,]+) states generated(?: \((?<rate>[\d,]+) s/min\))?, (?<distinct>[\d,]+) distinct states found(?: \([^)]+\))?, (?<queue>[\d,]+) states left on queue\.') {
+        $script:lastTlcProgress = [ordered]@{
+            depth = $Matches.depth; generated = $Matches.generated; distinct = $Matches.distinct
+            queued = $Matches.queue; rate = if ($Matches.rate) { "$($Matches.rate)/min" } else { 'unknown' }
+        }
+        $script:lastTlcProgressAt = [DateTime]::UtcNow
     }
 }
-function Copy-TlcRunOutput([IO.FileStream]$source, [IO.FileStream]$destination, [bool]$final = $false) {
+function Write-TlcRunLines([string]$stream, [bool]$final) {
+    $state = $script:progressStreams[$stream]
+    $end = $state.text.IndexOf("`n")
+    while ($end -ge 0) {
+        $line = $state.text.Substring(0, $end).TrimEnd([char]13)
+        Read-TlcRunProgress $line
+        Write-Output $line
+        $state.text = $state.text.Substring($end + 1)
+        $end = $state.text.IndexOf("`n")
+    }
+    if ($final -and $state.text) {
+        Read-TlcRunProgress $state.text
+        Write-Output $state.text
+        $state.text = ''
+    }
+}
+function Copy-TlcRunOutput([IO.FileStream]$source, [IO.FileStream]$destination, [string]$stream, [bool]$final = $false) {
+    $state = $script:progressStreams[$stream]
     $buffer = [byte[]]::new(65536)
     $read = $source.Read($buffer, 0, $buffer.Length)
     while ($read -gt 0) {
         $destination.Write($buffer, 0, $read)
         $destination.Flush()
         $chars = [char[]]::new($read + 4)
-        $count = $script:progressDecoder.GetChars($buffer, 0, $read, $chars, 0, $false)
-        $script:progressText += [string]::new($chars, 0, $count)
-        Write-TlcRunLines $false
+        $count = $state.decoder.GetChars($buffer, 0, $read, $chars, 0, $false)
+        $state.text += [string]::new($chars, 0, $count)
+        Write-TlcRunLines $stream $false
         $read = $source.Read($buffer, 0, $buffer.Length)
     }
     if ($final) {
         $chars = [char[]]::new(8)
-        $count = $script:progressDecoder.GetChars([byte[]]@(), 0, 0, $chars, 0, $true)
-        $script:progressText += [string]::new($chars, 0, $count)
-        Write-TlcRunLines $true
+        $count = $state.decoder.GetChars([byte[]]@(), 0, 0, $chars, 0, $true)
+        $state.text += [string]::new($chars, 0, $count)
+        Write-TlcRunLines $stream $true
     }
+}
+function Write-TlcRunHeartbeat([IO.FileStream]$destination, [Diagnostics.Stopwatch]$clock, [DateTime]$deadline) {
+    $elapsed = [int]$clock.Elapsed.TotalSeconds
+    $remaining = [Math]::Max(0, [int]($deadline - [DateTime]::UtcNow).TotalSeconds)
+    $depth = $generated = $distinct = $queued = $rate = $age = 'unknown'
+    if ($script:lastTlcProgress) {
+        $depth = $script:lastTlcProgress.depth
+        $generated = $script:lastTlcProgress.generated
+        $distinct = $script:lastTlcProgress.distinct
+        $queued = $script:lastTlcProgress.queued
+        $rate = $script:lastTlcProgress.rate
+        $age = "$([int]([DateTime]::UtcNow - $script:lastTlcProgressAt).TotalSeconds)s"
+    }
+    $line = "run-tlc: progress elapsed=${elapsed}s remaining=${remaining}s active=1 completed=0 queued=$queued rate=$rate generated=$generated distinct=$distinct depth=$depth tlc_age=$age"
+    $bytes = [Text.Encoding]::UTF8.GetBytes("$line`n")
+    $destination.Write($bytes, 0, $bytes.Length)
+    $destination.Flush()
+    Write-Output $line
 }
 
 # TLC resolves EXTENDS against the spec's directory, so run from there; a depth-bounded run's
@@ -277,6 +318,10 @@ try {
         $specPath
     )
     if ($TimeLimitMinutes -gt 0) {
+        $startLine = "run-tlc: started spec=$specPath config=$configPath time_limit_minutes=$TimeLimitMinutes progress_seconds=$ProgressSeconds"
+        [IO.File]::AppendAllText($outFile, "$startLine`n")
+        Write-Output $startLine
+        $clock = [Diagnostics.Stopwatch]::StartNew()
         $errFile = "$outFile.stderr"
         $rawFile = "$outFile.stdout"
         $quoted = $arguments | ForEach-Object {
@@ -287,11 +332,18 @@ try {
         # The exit code is only retained once the handle has been opened.
         $null = $process.Handle
         $source = [IO.File]::Open($rawFile, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+        $errorSource = [IO.File]::Open($errFile, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
         $destination = [IO.File]::Open($outFile, [IO.FileMode]::Append, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite)
         try {
             $deadline = [DateTime]::UtcNow.AddMinutes($TimeLimitMinutes)
+            $nextProgress = $ProgressSeconds
             while (-not $process.WaitForExit(200)) {
-                Copy-TlcRunOutput $source $destination
+                Copy-TlcRunOutput $source $destination 'stdout'
+                Copy-TlcRunOutput $errorSource $destination 'stderr'
+                if ($clock.Elapsed.TotalSeconds -ge $nextProgress) {
+                    Write-TlcRunHeartbeat $destination $clock $deadline
+                    $nextProgress += $ProgressSeconds
+                }
                 if ([DateTime]::UtcNow -ge $deadline) {
                     $stopped = $true
                     $process.Kill($true)
@@ -299,22 +351,20 @@ try {
                 }
             }
             $process.WaitForExit()
-            Copy-TlcRunOutput $source $destination $true
+            Copy-TlcRunOutput $source $destination 'stdout' $true
+            Copy-TlcRunOutput $errorSource $destination 'stderr' $true
         } finally {
             $source.Dispose()
+            $errorSource.Dispose()
             $destination.Dispose()
             Remove-Item -LiteralPath $rawFile -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $errFile -ErrorAction SilentlyContinue
         }
         $code = $process.ExitCode
-        $stderrText = if (Test-Path -LiteralPath $errFile) { [IO.File]::ReadAllText($errFile) } else { '' }
-        Remove-Item -LiteralPath $errFile -ErrorAction SilentlyContinue
-        if ($stderrText) {
-            [IO.File]::AppendAllText($outFile, $stderrText)
-            Write-Output $stderrText
-        }
         if ($stopped) {
-            [IO.File]::AppendAllText($outFile,
-                "run-tlc: stopped at the time limit of $TimeLimitMinutes minutes with no violation reported`n")
+            $stopLine = "run-tlc: stopped at the time limit of $TimeLimitMinutes minutes with no violation reported"
+            [IO.File]::AppendAllText($outFile, "$stopLine`n")
+            Write-Output $stopLine
             $code = $StoppedAtTimeLimit
         }
     } else {

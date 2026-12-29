@@ -12,6 +12,7 @@ param(
     [string]$Jar = (Join-Path $env:USERPROFILE '.tla\1.8.0\tla2tools.jar'),
     [int]$HeapGB = 12,
     [double]$TimeLimitMinutes = 240,
+    [int]$ProgressSeconds = 15,
     [switch]$List,
     [switch]$Check,
     [switch]$PrepareOnly,
@@ -105,6 +106,7 @@ Check 'spec' (Test-Path -LiteralPath $spec) "Missing $spec; fetch and check out 
 Check 'TLC runner' (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'run-tlc.ps1')) 'Missing tools/run-tlc.ps1; restore it from Git.'
 Check 'heap' ($HeapGB -gt 0) 'HeapGB must be positive.' "$HeapGB GiB"
 Check 'time limit' ($TimeLimitMinutes -gt 0) 'TimeLimitMinutes must be positive; use 240 for the four-hour worker limit.' "$TimeLimitMinutes minutes"
+Check 'progress interval' ($ProgressSeconds -gt 0) 'ProgressSeconds must be positive; use 15 for a 15-second heartbeat.' "$ProgressSeconds seconds"
 if ($IsWindows) {
     $memory = (Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB
     Check 'heap fits host' ($HeapGB -le [Math]::Floor($memory * 0.75)) `
@@ -183,10 +185,10 @@ if ($PrepareOnly) {
 $log = Join-Path $result 'tlc.log'
 $started = [DateTimeOffset]::UtcNow
 $clock = [Diagnostics.Stopwatch]::StartNew()
-Write-Host "worker=$Worker model=$($job.Model) depth=$($job.Depth) output=$result"
+Write-Host "worker=$Worker model=$($job.Model) depth=$($job.Depth) time_limit_minutes=$TimeLimitMinutes progress_seconds=$ProgressSeconds output=$result"
 $env:JAVA_TOOL_OPTIONS = '-Xss8m'
 & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'run-tlc.ps1') -Spec $spec -Config $config `
-    -Workers 1 -HeapGB $HeapGB -TimeLimitMinutes $TimeLimitMinutes -Jar $Jar 2>&1 |
+    -Workers 1 -HeapGB $HeapGB -TimeLimitMinutes $TimeLimitMinutes -ProgressSeconds $ProgressSeconds -Jar $Jar 2>&1 |
     Tee-Object -FilePath $log
 $code = $LASTEXITCODE
 $clock.Stop()
@@ -201,6 +203,7 @@ $resultData = [ordered]@{
     fixture_sha256 = $job.Hash; events = $count; paths = (Get-Content $prefix -TotalCount 1 | ConvertFrom-Json).paths.Count
     started = $started.ToString('o'); ended = $ended.ToString('o'); elapsed_ms = [int64]$clock.ElapsedMilliseconds
     exit = $code; outcome = $outcome; distinct_states = $states
+    time_limit_minutes = $TimeLimitMinutes; progress_seconds = $ProgressSeconds
     commit = (& git -C $repo rev-parse HEAD).Trim(); host = $env:COMPUTERNAME
     powershell = $PSVersionTable.PSVersion.ToString(); java = $javaVersion.Text; tlc_sha256 = $pin.Sha256
 }

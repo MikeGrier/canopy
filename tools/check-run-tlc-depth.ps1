@@ -116,6 +116,11 @@ function Run-Tlc([string]$config, [string[]]$extra = @()) {
     }
 }
 function Within([int]$n) { return [long]($n * ($n + 1) / 2) }
+function Read-LiveText([string]$path) {
+    $stream = [IO.File]::Open($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+    $reader = [IO.StreamReader]::new($stream)
+    try { return $reader.ReadToEnd() } finally { $reader.Dispose() }
+}
 
 $r = Run-Tlc 'DepthGrid-Plain' @('-Depth', '20')
 Check '-Depth 20 stops at depth 20' ($r.Exit -eq 0 -and $r.Depth -eq 20) "exit $($r.Exit), depth $($r.Depth)"
@@ -157,6 +162,41 @@ Check 'and holds unbounded' ($r.Exit -eq 0 -and $r.Outcome -eq 'PASS') "exit $($
 $r = Run-Tlc 'DepthGrid-Large' @('-TimeLimitMinutes', '0.1')
 Check 'a breadth-first run stopped at its time limit exits 3' ($r.Exit -eq 3) "exit $($r.Exit)"
 Check 'and is read as STOPPED, not as a pass' ($r.Outcome -eq 'STOPPED' -and $r.Text -match 'stopped at the time limit') $r.Outcome
+
+$liveDir = Join-Path $dir 'live'
+New-Item -ItemType Directory -Force -Path $liveDir | Out-Null
+$historical = Join-Path $liveDir 'historical.log'
+Write-Text $historical @('TLC: stopped at the time limit with no violation reported, not a closure (projection.cfg).')
+Check 'the historical outer-tee stop is also read as STOPPED' ((Get-Outcome $historical) -eq 'STOPPED')
+
+$live = Join-Path $liveDir 'live.log'
+$liveError = Join-Path $liveDir 'live.err'
+$liveArgs = @('-NoProfile', '-File', $tool, '-Spec', $spec, '-Config', (Join-Path $dir 'DepthGrid-Large.cfg'), '-Workers', '1', '-TimeLimitMinutes', '0.15', '-ProgressSeconds', '1')
+$process = Start-Process pwsh -ArgumentList $liveArgs -NoNewWindow -PassThru -RedirectStandardOutput $live -RedirectStandardError $liveError
+$null = $process.Handle
+$liveClock = [Diagnostics.Stopwatch]::StartNew()
+$seen = $false
+try {
+    while (-not $process.WaitForExit(200) -and $liveClock.Elapsed.TotalSeconds -lt 6) {
+        if (Test-Path -LiteralPath $live) {
+            $text = Read-LiveText $live
+            if ($text -match '(?m)^run-tlc: progress elapsed=\d+s remaining=\d+s active=1 completed=0 queued=unknown rate=unknown') {
+                $seen = $true
+                break
+            }
+        }
+    }
+    Check 'a timed run streams its heartbeat before it exits, even without TLC progress' ($seen -and -not $process.HasExited)
+    $null = $process.WaitForExit(15000)
+    if (-not $process.HasExited) { $process.Kill($true); $process.WaitForExit() }
+    $liveText = Read-LiveText $live
+    Check 'the start and stop markers are also on stdout' ($process.ExitCode -eq 3 -and $liveText -match '(?m)^run-tlc: started .*time_limit_minutes=0\.15 progress_seconds=1\r?$' -and $liveText -match '(?m)^run-tlc: stopped at the time limit' -and (Get-Outcome $live) -eq 'STOPPED') "exit $($process.ExitCode)"
+    if ($liveText -match '(?m)^Progress\(') {
+        Check 'a heartbeat retains the latest native TLC state counts and rate' ($liveText -match 'run-tlc: progress .*queued=[\d,]+ rate=[\d,]+/min generated=[\d,]+ distinct=[\d,]+ depth=\d+ tlc_age=\d+s')
+    }
+} finally {
+    if (-not $process.HasExited) { $process.Kill($true) }
+}
 
 $r = Run-Tlc 'DepthGrid-Deep' @('-Simulate', '-Depth', '200', '-TimeLimitMinutes', '1')
 Check 'a simulation finds a violation at depth 71 or deeper' ($r.Exit -ne 0 -and $r.Outcome -eq 'SumBelowSeventy') "exit $($r.Exit), $($r.Outcome)"

@@ -56,7 +56,7 @@ function Write-TlcProgress($progress, [string]$label, [string]$event) {
 }
 
 function Write-TlcChildProgress([string]$label, [string]$line) {
-    if ($line -match '^(Progress|Starting|Finished|TLC:|Error:|Warning:|run-tlc: stopped)') {
+    if ($line -match '^(Progress|Starting|Finished|TLC:|Error:|Warning:|run-tlc:)') {
         Write-Output "[$label] $line"
     }
 }
@@ -99,7 +99,7 @@ function Get-Outcome([string]$outFile) {
     $clean = Select-String -LiteralPath $outFile -Pattern 'No error has been found' |
         Select-Object -First 1
     if ($clean) { return 'PASS' }
-    $stopped = Select-String -LiteralPath $outFile -Pattern '^run-tlc: stopped at the time limit' |
+    $stopped = Select-String -LiteralPath $outFile -Pattern '^(run-tlc|TLC): stopped at the time limit' |
         Select-Object -First 1
     if ($stopped) { return 'STOPPED' }
     return 'OTHER'

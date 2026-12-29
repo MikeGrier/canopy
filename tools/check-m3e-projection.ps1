@@ -15,6 +15,9 @@ $ok = @(& pwsh -NoProfile -File $tool -Worker a -Check 2>&1 | ForEach-Object { "
 if ($LASTEXITCODE -ne 0 -or ($ok -join "`n") -notmatch 'preflight: all checks passed') {
     throw "worker preflight failed: $($ok -join "`n")"
 }
+if (($ok -join "`n") -notmatch 'preflight: ok progress interval -- 15 seconds') {
+    throw "worker heartbeat default is missing: $($ok -join "`n")"
+}
 
 $missing = Join-Path $scratch 'm3e-missing.jar'
 Remove-Item -LiteralPath $missing -ErrorAction SilentlyContinue

@@ -21,6 +21,8 @@ model refines and `OsFs` is verified against, with the theorems canopy relies on
   a full run at the milestone's end, before its commit. Document how to select the full run, and
   measure its cost on canopy's suite.
 
+- [x] **MR-2.1** -- Emit timed TLC heartbeats and classify worker timeouts; verify live output.
+
 ## Gated -- waiting on infrastructure this checklist does not provide
 
 - [ ] **OV-5** -- A Windows crash suite: the contract's scenarios run through `OsFs` against NTFS
