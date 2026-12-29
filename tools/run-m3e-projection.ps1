@@ -3,6 +3,7 @@
 # Run one M3E projection benchmark. Workers a, b, c and d have distinct output directories and
 # optional result branches, so they can run from the same checkout without colliding.
 # Run with -Check to validate the host and pinned tools without starting TLC.
+# A completed checkpoint is resumed automatically; -Fresh discards it and starts over.
 
 [CmdletBinding()]
 param(
@@ -13,9 +14,11 @@ param(
     [int]$HeapGB = 12,
     [double]$TimeLimitMinutes = 240,
     [int]$ProgressSeconds = 15,
+    [int]$CheckpointMinutes = 30,
     [switch]$List,
     [switch]$Check,
     [switch]$PrepareOnly,
+    [switch]$Fresh,
     [switch]$Push
 )
 
@@ -24,6 +27,7 @@ $repo = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'lib/Tlc.ps1')
 . (Join-Path $PSScriptRoot 'lib/Impact.ps1')
 $work = Join-Path $repo ".scratch\m3e\$Worker"
+$runnerOut = Join-Path $work 'tlc'
 $result = Join-Path $repo "results\m3e\$Worker"
 $relative = "results/m3e/$Worker"
 
@@ -103,10 +107,11 @@ if (Test-Path -LiteralPath $fixture) {
 }
 $spec = Join-Path $repo "crates\acadia\spec\$($job.Model).tla"
 Check 'spec' (Test-Path -LiteralPath $spec) "Missing $spec; fetch and check out the pushed benchmark branch." $spec
-Check 'TLC runner' (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'run-tlc.ps1')) 'Missing tools/run-tlc.ps1; restore it from Git.'
+Check 'TLC runner' (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'run-tlc-resumable.ps1')) 'Missing tools/run-tlc-resumable.ps1; restore it from Git.'
 Check 'heap' ($HeapGB -gt 0) 'HeapGB must be positive.' "$HeapGB GiB"
 Check 'time limit' ($TimeLimitMinutes -gt 0) 'TimeLimitMinutes must be positive; use 240 for the four-hour worker limit.' "$TimeLimitMinutes minutes"
 Check 'progress interval' ($ProgressSeconds -gt 0) 'ProgressSeconds must be positive; use 15 for a 15-second heartbeat.' "$ProgressSeconds seconds"
+Check 'checkpoint interval' ($CheckpointMinutes -gt 0) 'CheckpointMinutes must be positive; use 30 for a 30-minute checkpoint.' "$CheckpointMinutes minutes"
 if ($IsWindows) {
     $memory = (Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB
     Check 'heap fits host' ($HeapGB -le [Math]::Floor($memory * 0.75)) `
@@ -183,27 +188,41 @@ if ($PrepareOnly) {
 }
 
 $log = Join-Path $result 'tlc.log'
+$runnerLog = Join-Path $runnerOut 'projection.out'
+$manifestFile = Join-Path $runnerOut 'projection.manifest.json'
 $started = [DateTimeOffset]::UtcNow
 $clock = [Diagnostics.Stopwatch]::StartNew()
-Write-Host "worker=$Worker model=$($job.Model) depth=$($job.Depth) time_limit_minutes=$TimeLimitMinutes progress_seconds=$ProgressSeconds output=$result"
+$attempt = "worker=$Worker model=$($job.Model) depth=$($job.Depth) time_limit_minutes=$TimeLimitMinutes progress_seconds=$ProgressSeconds checkpoint_minutes=$CheckpointMinutes fresh=$([bool]$Fresh) output=$result"
+[IO.File]::AppendAllText($log, "$attempt`n")
+Write-Host $attempt
 $env:JAVA_TOOL_OPTIONS = '-Xss8m'
-& pwsh -NoProfile -File (Join-Path $PSScriptRoot 'run-tlc.ps1') -Spec $spec -Config $config `
-    -Workers 1 -HeapGB $HeapGB -TimeLimitMinutes $TimeLimitMinutes -ProgressSeconds $ProgressSeconds -Jar $Jar 2>&1 |
-    Tee-Object -FilePath $log
+$runnerArgs = @('-Spec', $spec, '-Config', $config, '-Workers', '1', '-HeapGB', $HeapGB,
+    '-TimeLimitMinutes', $TimeLimitMinutes, '-ProgressSeconds', $ProgressSeconds,
+    '-CheckpointMinutes', $CheckpointMinutes, '-OutDir', $runnerOut, '-Jar', $Jar)
+if (-not $Fresh) { $runnerArgs += '-AutoResume' }
+& pwsh -NoProfile -File (Join-Path $PSScriptRoot 'run-tlc-resumable.ps1') @runnerArgs 2>&1 |
+    Tee-Object -FilePath $log -Append
 $code = $LASTEXITCODE
 $clock.Stop()
 $ended = [DateTimeOffset]::UtcNow
 
 . (Join-Path $PSScriptRoot 'lib/Tlc.ps1')
 . (Join-Path $PSScriptRoot 'lib/Impact.ps1')
-$states = Get-DistinctStates $log
-$outcome = Get-Outcome $log
+$states = Get-DistinctStates $runnerLog
+$outcome = Get-Outcome $runnerLog
+$checkpoint = Get-TlcCheckpoint $runnerLog
+$resumedFrom = $null
+if (Test-Path -LiteralPath $manifestFile) {
+    $manifest = Get-Content -LiteralPath $manifestFile -Raw | ConvertFrom-Json
+    if ($manifest.resumes -and $manifest.resumes.Count -gt 0) { $resumedFrom = $manifest.resumes[-1].runDir }
+}
 $resultData = [ordered]@{
     worker = $Worker; model = $job.Model; depth = $job.Depth; fixture = $job.Fixture
     fixture_sha256 = $job.Hash; events = $count; paths = (Get-Content $prefix -TotalCount 1 | ConvertFrom-Json).paths.Count
     started = $started.ToString('o'); ended = $ended.ToString('o'); elapsed_ms = [int64]$clock.ElapsedMilliseconds
     exit = $code; outcome = $outcome; distinct_states = $states
-    time_limit_minutes = $TimeLimitMinutes; progress_seconds = $ProgressSeconds
+    time_limit_minutes = $TimeLimitMinutes; progress_seconds = $ProgressSeconds; checkpoint_minutes = $CheckpointMinutes
+    checkpoint = $checkpoint.path; resumed_from = $resumedFrom
     commit = (& git -C $repo rev-parse HEAD).Trim(); host = $env:COMPUTERNAME
     powershell = $PSVersionTable.PSVersion.ToString(); java = $javaVersion.Text; tlc_sha256 = $pin.Sha256
 }

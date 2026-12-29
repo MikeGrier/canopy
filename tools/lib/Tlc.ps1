@@ -74,6 +74,179 @@ function Get-TlcProfileStampPath([string]$outDir, [string]$name) {
     return Join-Path $outDir "profile\$name\stamp.json"
 }
 
+# A checkpoint is usable only when TLC reported completion and both state files survived.
+function Get-TlcCheckpoint([string]$outFile) {
+    $state = @{ candidates = @(); latest = $null; interrupted = $false }
+    if (-not (Test-Path -LiteralPath $outFile)) { return $state }
+    $pending = $null
+    foreach ($line in (Get-Content -LiteralPath $outFile)) {
+        if ($line -match '^Checkpointing of run (.+)$') {
+            $pending = $Matches[1].Trim()
+            $state.latest = $pending
+            $state.interrupted = $true
+        } elseif ($line -match '^Checkpointing completed at ' -and $pending) {
+            $state.candidates += $pending
+            $state.interrupted = $false
+            $pending = $null
+        }
+    }
+    $state.completed = @($state.candidates | Where-Object {
+        (-not $state.interrupted -or $_ -ine $state.latest) -and
+        (Test-Path -LiteralPath (Join-Path $_ 'queue.chkpt')) -and
+        (Test-Path -LiteralPath (Join-Path $_ 'settings.chkpt'))
+    })
+    $state.path = if ($state.completed.Count -gt 0) { $state.completed[-1] } else { $null }
+    return $state
+}
+
+function Test-TlcCheckpointFiles([string]$stateRoot) {
+    if (-not (Test-Path -LiteralPath $stateRoot)) { return $false }
+    return [bool]@(Get-ChildItem -LiteralPath $stateRoot -Recurse -Force -File -Filter 'queue.chkpt' -ErrorAction SilentlyContinue).Count
+}
+
+function Read-TlcTimedLine($state, [string]$line) {
+    if ($line -match '^Progress\((?<depth>\d+)\) at [^:]+:\d\d:\d\d: (?<generated>[\d,]+) states generated(?: \((?<rate>[\d,]+) s/min\))?, (?<distinct>[\d,]+) distinct states found(?: \([^)]+\))?, (?<queue>[\d,]+) states left on queue\.') {
+        $state.progress = [ordered]@{
+            depth = $Matches.depth; generated = $Matches.generated; distinct = $Matches.distinct
+            queued = $Matches.queue; rate = if ($Matches.rate) { "$($Matches.rate)/min" } else { 'unknown' }
+        }
+        $state.progressAt = [DateTime]::UtcNow
+        $state.phase = 'searching'
+    } elseif ($line -match '^Starting\.\.\.') {
+        $state.phase = 'starting'
+    } elseif ($line -match '^Computing initial states') {
+        $state.phase = 'initial-states'
+    } elseif ($line -match '^Finished computing initial states') {
+        $state.phase = 'searching'
+    } elseif ($line -match '^Checkpointing of run ') {
+        $state.checkpoint = 'started'
+    } elseif ($line -match '^Checkpointing completed at ') {
+        $state.checkpoint = 'completed'
+        $state.checkpointAt = [DateTime]::UtcNow
+    } elseif ($line -match '^Model checking completed') {
+        $state.phase = 'finished'
+    }
+}
+
+function Write-TlcTimedLines($state, [string]$stream, [bool]$final) {
+    $source = $state.streams[$stream]
+    $end = $source.text.IndexOf("`n")
+    while ($end -ge 0) {
+        $line = $source.text.Substring(0, $end).TrimEnd([char]13)
+        Read-TlcTimedLine $state $line
+        Write-Output $line
+        $source.text = $source.text.Substring($end + 1)
+        $end = $source.text.IndexOf("`n")
+    }
+    if ($final -and $source.text) {
+        Read-TlcTimedLine $state $source.text
+        Write-Output $source.text
+        $source.text = ''
+    }
+}
+
+function Copy-TlcTimedOutput($state, [IO.FileStream]$source, [IO.FileStream]$destination, [string]$stream, [bool]$final = $false) {
+    $inputState = $state.streams[$stream]
+    $buffer = [byte[]]::new(65536)
+    $read = $source.Read($buffer, 0, $buffer.Length)
+    while ($read -gt 0) {
+        $destination.Write($buffer, 0, $read)
+        $destination.Flush()
+        $chars = [char[]]::new($read + 4)
+        $count = $inputState.decoder.GetChars($buffer, 0, $read, $chars, 0, $false)
+        $inputState.text += [string]::new($chars, 0, $count)
+        Write-TlcTimedLines $state $stream $false
+        $read = $source.Read($buffer, 0, $buffer.Length)
+    }
+    if ($final) {
+        $chars = [char[]]::new(8)
+        $count = $inputState.decoder.GetChars([byte[]]@(), 0, 0, $chars, 0, $true)
+        $inputState.text += [string]::new($chars, 0, $count)
+        Write-TlcTimedLines $state $stream $true
+    }
+}
+
+function Write-TlcTimedHeartbeat($state, [IO.FileStream]$destination, [Diagnostics.Stopwatch]$clock, [DateTime]$deadline) {
+    $elapsed = [int]$clock.Elapsed.TotalSeconds
+    $remaining = [Math]::Max(0, [int]($deadline - [DateTime]::UtcNow).TotalSeconds)
+    $depth = $generated = $distinct = $queued = $rate = $age = $checkpointAge = 'unknown'
+    if ($state.progress) {
+        $depth = $state.progress.depth
+        $generated = $state.progress.generated
+        $distinct = $state.progress.distinct
+        $queued = $state.progress.queued
+        $rate = $state.progress.rate
+        $age = "$([int]([DateTime]::UtcNow - $state.progressAt).TotalSeconds)s"
+    }
+    if ($state.checkpointAt) { $checkpointAge = "$([int]([DateTime]::UtcNow - $state.checkpointAt).TotalSeconds)s" }
+    $line = "run-tlc: progress elapsed=${elapsed}s remaining=${remaining}s active=1 completed=0 queued=$queued rate=$rate generated=$generated distinct=$distinct depth=$depth tlc_age=$age checkpoint=$($state.checkpoint) checkpoint_age=$checkpointAge phase=$($state.phase)"
+    $bytes = [Text.Encoding]::UTF8.GetBytes("$line`n")
+    $destination.Write($bytes, 0, $bytes.Length)
+    $destination.Flush()
+    Write-Output $line
+}
+
+function Invoke-TlcTimedRun([string[]]$javaArguments, [string]$outFile, [string]$spec, [string]$config,
+    [double]$minutes, [int]$progressSeconds, [int]$checkpointMinutes, [bool]$resumed, $status) {
+    $state = @{
+        streams = @{
+            stdout = @{ decoder = [Text.UTF8Encoding]::new($false).GetDecoder(); text = '' }
+            stderr = @{ decoder = [Text.UTF8Encoding]::new($false).GetDecoder(); text = '' }
+        }
+        progress = $null; progressAt = $null
+        checkpoint = if ($resumed) { 'completed' } else { 'none' }; checkpointAt = $null
+        phase = 'launching'
+    }
+    $startLine = "run-tlc: started spec=$spec config=$config checkpoint_minutes=$checkpointMinutes time_limit_minutes=$minutes progress_seconds=$progressSeconds"
+    [IO.File]::AppendAllText($outFile, "$startLine`n")
+    Write-Output $startLine
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $errFile = "$outFile.stderr"
+    $rawFile = "$outFile.stdout"
+    $quoted = $javaArguments | ForEach-Object {
+        if ("$_" -match '[\s"]') { '"' + ("$_" -replace '"', '\"') + '"' } else { "$_" }
+    }
+    $process = Start-Process java -ArgumentList ($quoted -join ' ') -NoNewWindow -PassThru `
+        -RedirectStandardOutput $rawFile -RedirectStandardError $errFile
+    $null = $process.Handle
+    $source = [IO.File]::Open($rawFile, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+    $errorSource = [IO.File]::Open($errFile, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+    $destination = [IO.File]::Open($outFile, [IO.FileMode]::Append, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite)
+    try {
+        $deadline = [DateTime]::UtcNow.AddMinutes($minutes)
+        $nextProgress = $progressSeconds
+        while (-not $process.WaitForExit(200)) {
+            Copy-TlcTimedOutput $state $source $destination 'stdout'
+            Copy-TlcTimedOutput $state $errorSource $destination 'stderr'
+            if ($clock.Elapsed.TotalSeconds -ge $nextProgress) {
+                Write-TlcTimedHeartbeat $state $destination $clock $deadline
+                $nextProgress += $progressSeconds
+            }
+            if ([DateTime]::UtcNow -ge $deadline) {
+                $status.stopped = $true
+                $process.Kill($true)
+                break
+            }
+        }
+        $process.WaitForExit()
+        Copy-TlcTimedOutput $state $source $destination 'stdout' $true
+        Copy-TlcTimedOutput $state $errorSource $destination 'stderr' $true
+    } finally {
+        $source.Dispose()
+        $errorSource.Dispose()
+        $destination.Dispose()
+        Remove-Item -LiteralPath $rawFile -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $errFile -ErrorAction SilentlyContinue
+    }
+    $status.code = $process.ExitCode
+    if ($status.stopped) {
+        $stopLine = "run-tlc: stopped at the time limit of $minutes minutes with no violation reported"
+        [IO.File]::AppendAllText($outFile, "$stopLine`n")
+        Write-Output $stopLine
+        $status.code = 3
+    }
+}
+
 # The outcome TLC's output records: PASS, the name of the first violated invariant or
 # property, DEADLOCK when it found a state with no successor, STOPPED when run-tlc.ps1 stopped it
 # at its time limit with none reported, NO-OUTPUT when TLC never wrote one, or OTHER for anything

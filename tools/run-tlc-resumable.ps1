@@ -7,6 +7,7 @@
 # Usage:
 #   pwsh tools/run-tlc-resumable.ps1 -Spec <spec.tla> -Config <cfg> -Workers 8 -HeapGB 12
 #   pwsh tools/run-tlc-resumable.ps1 -Spec <spec.tla> -Config <cfg> -Resume -Workers 8 -HeapGB 12
+#   pwsh tools/run-tlc-resumable.ps1 -Spec <spec.tla> -Config <cfg> -AutoResume -TimeLimitMinutes 240
 #   pwsh tools/run-tlc-resumable.ps1 -Spec <spec.tla> -Config <cfg> -Profile -ProfileEvery 10000 -Workers 8 -HeapGB 12
 #
 # A fresh run writes:
@@ -20,7 +21,9 @@
 # TLC jar, JDK, and checkpoint settings, refusing with exit code 2 after any incompatible change
 # or an interrupted checkpoint. HeapGB and FingerprintGB may be changed on resume; workers and fp
 # must match the checkpoint's settings.chkpt. The log and stamp retain the fresh run's identifier
-# across resumes.
+# across resumes. -AutoResume selects a completed checkpoint if one exists, including an earlier
+# one in a separate directory when the latest attempt was interrupted; without a checkpoint it starts fresh.
+# -TimeLimitMinutes stops after that interval; -ProgressSeconds reports a live heartbeat (default 15).
 #
 # Exit code is TLC's own (0 when every invariant and property holds), or 2 for usage/manifest/
 # checkpoint validation errors.
@@ -31,6 +34,7 @@ param(
     [string]$Spec,
     [string]$Config,
     [switch]$Resume,
+    [switch]$AutoResume,
     [string]$Workers = 'auto',
     [int]$HeapGB = 0,
     [int]$FingerprintGB = 0,
@@ -41,6 +45,8 @@ param(
     [string]$ProfileInstruments = 'all',
     [int]$ProfileEvery = 10000,
     [int]$CoverageMinutes = 5,
+    [double]$TimeLimitMinutes = 0,
+    [int]$ProgressSeconds = 15,
     [string]$OutDir,
     [string]$Jar = (Join-Path $env:USERPROFILE '.tla\1.8.0\tla2tools.jar')
 )
@@ -68,6 +74,14 @@ if (-not (Get-Command java -ErrorAction SilentlyContinue)) {
 }
 if ($CheckpointMinutes -lt 0) {
     Write-Error "-CheckpointMinutes must be non-negative: $CheckpointMinutes" -ErrorAction Continue
+    exit 2
+}
+if ($AutoResume -and $Resume) {
+    Write-Error '-AutoResume and -Resume are mutually exclusive' -ErrorAction Continue
+    exit 2
+}
+if ($TimeLimitMinutes -lt 0 -or $ProgressSeconds -lt 1) {
+    Write-Error '-TimeLimitMinutes must be non-negative and -ProgressSeconds must be positive' -ErrorAction Continue
     exit 2
 }
 if ($Profile -and $ProfileEvery -lt 1) {
@@ -98,6 +112,21 @@ $manifestFile = Join-Path $outDirPath "$name.manifest.json"
 $stateRoot = Join-Path $outDirPath "states\$name"
 $utf8 = New-Object Text.UTF8Encoding($false)
 $runId = $null
+if ($AutoResume) {
+    $hasManifest = Test-Path -LiteralPath $manifestFile
+    $hasState = Test-TlcCheckpointFiles $stateRoot
+    if ($hasManifest) {
+        $checkpoint = Get-TlcCheckpoint $outFile
+        if ($checkpoint.path) { $Resume = $true }
+        elseif ($hasState) {
+            Write-Error "checkpoint files exist but $outFile has no completed checkpoint to recover safely; preserving $stateRoot" -ErrorAction Continue
+            exit 2
+        }
+    } elseif ($hasState) {
+        Write-Error "checkpoint files exist without a recovery manifest at $manifestFile; preserving $stateRoot" -ErrorAction Continue
+        exit 2
+    }
+}
 
 function Get-EffectiveInputs([string]$spec, [string]$config) {
     $modules = [ordered]@{}
@@ -219,19 +248,18 @@ if ($Resume) {
             exit 2
         }
     }
-    $begun = @($lines | Select-String -Pattern '^Checkpointing of run (.+)$')
-    $completed = @($lines | Select-String -Pattern '^Checkpointing completed at ')
-    if ($begun.Count -eq 0 -or $completed.Count -eq 0) {
+    $checkpoint = Get-TlcCheckpoint $outFile
+    if ($checkpoint.candidates.Count -eq 0) {
         Write-Error "$outFile records no completed checkpoint" -ErrorAction Continue
         exit 2
     }
     # A checkpoint begun after the last completed one may have been cut short by the stop.
-    if ($begun[-1].LineNumber -gt $completed[-1].LineNumber) {
+    if (-not $AutoResume -and $checkpoint.interrupted) {
         Write-Error "the last checkpoint in $outFile did not complete; resuming from it is unsafe" -ErrorAction Continue
         exit 2
     }
-    $runDir = $begun[-1].Matches[0].Groups[1].Value.Trim()
-    if (-not (Test-Path -LiteralPath (Join-Path $runDir 'queue.chkpt'))) {
+    $runDir = if ($AutoResume) { $checkpoint.path } else { $checkpoint.candidates[-1] }
+    if (-not $runDir -or -not (Test-Path -LiteralPath (Join-Path $runDir 'queue.chkpt'))) {
         Write-Error "no checkpoint in $runDir (queue.chkpt missing)" -ErrorAction Continue
         exit 2
     }
@@ -297,7 +325,9 @@ if ($Resume) {
     if ($effectiveProfile -and $effectiveInstruments -in @('all', 'coverage')) {
         $tlcArgs += @('-coverage', $effectiveCoverageMinutes)
     }
-    Add-Content -LiteralPath $outFile -Value "=== resumed $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') from $runDir with fp $Fp, workers $Workers, heap ${HeapGB}g, fingerprints ${FingerprintGB}g"
+    $resumeLine = "=== resumed $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') from $runDir with fp $Fp, workers $Workers, heap ${HeapGB}g, fingerprints ${FingerprintGB}g"
+    Add-Content -LiteralPath $outFile -Value $resumeLine
+    Write-Output $resumeLine
 } else {
     $runId = [guid]::NewGuid().ToString()
     if ($effectiveProfile) {
@@ -397,14 +427,23 @@ if ($FingerprintGB -gt 0) {
 # TLC resolves EXTENDS against the spec's directory, so run from there.
 Push-Location (Split-Path -Parent $effectiveSpecPath)
 try {
-    & java @jvm -cp $Jar tlc2.TLC @tlcArgs $effectiveSpecPath 2>&1 | Tee-Object -FilePath $outFile -Append
-    $code = $LASTEXITCODE
+    $javaArguments = @($jvm) + @('-cp', $Jar, 'tlc2.TLC') + $tlcArgs + @($effectiveSpecPath)
+    if ($TimeLimitMinutes -gt 0) {
+        $timed = @{ code = 0; stopped = $false }
+        Invoke-TlcTimedRun $javaArguments $outFile $effectiveSpecPath $effectiveConfigPath $TimeLimitMinutes $ProgressSeconds $CheckpointMinutes $Resume $timed
+        $code = $timed.code
+    } else {
+        & java @javaArguments 2>&1 | Tee-Object -FilePath $outFile -Append
+        $code = $LASTEXITCODE
+    }
 }
 finally {
     Pop-Location
 }
 
-if ($code -eq 0) {
+if ($TimeLimitMinutes -gt 0 -and $timed.stopped) {
+    Write-Host "TLC: stopped at the time limit with no violation reported, not a closure ($Config). Output: $outFile"
+} elseif ($code -eq 0) {
     Write-Host "TLC: no violations ($Config). Output: $outFile"
 } else {
     Write-Host "TLC: exit code $code ($Config). Output: $outFile"

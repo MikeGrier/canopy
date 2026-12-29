@@ -121,6 +121,10 @@ when it can be measured; if a runner does not expose a queue, say `queued=unknow
 [tools/run-tlc-resumable.ps1](../../tools/run-tlc-resumable.ps1) isolates fresh runs under
 `.scratch/tlc/states/<config-name>/<run>`; TLC's `-cleanup` can therefore delete only that
 configuration's own state. Resume reads the exact checkpoint named in that run's log.
+`-AutoResume` selects the latest completed checkpoint with surviving queue/settings files, falling
+back past an interrupted attempt only when its directory is separate; with no checkpoint it starts fresh. Checkpoint data without a
+manifest or completed log is preserved and reported rather than silently deleted. The resumable
+runner also accepts `-TimeLimitMinutes` and `-ProgressSeconds` for live timed runs.
 `-Depth N` stops the breadth-first search at TLC's depth N -- behaviours of at most N states, the
 initial state counting as depth 1 -- and reports the distinct states within it. TLC's own `-depth`
 bounds only simulation, so the bound is a state constraint on `TLCGet("level")`, conjoined with the

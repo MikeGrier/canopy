@@ -153,6 +153,12 @@ CHECK_DEADLOCK FALSE
 $otherCfg = Join-Path $toyDir 'ResumableToyOther.cfg'
 [IO.File]::WriteAllText($otherCfg, ($cfgContent -replace 'Limit = 9', 'Limit = 5' -replace "`r`n", "`n") + "`n", $utf8)
 
+$freshOut = Join-Path $work 'fresh-auto'
+$fresh = @(& pwsh -NoProfile -File $runner -Spec $toyTla -Config $toyCfg -AutoResume -TimeLimitMinutes 0.1 -ProgressSeconds 1 -OutDir $freshOut -Jar $Jar 2>&1 | ForEach-Object { "$_" })
+Assert-True ($LASTEXITCODE -eq 3 -and ($fresh -join "`n") -match 'checkpoint_minutes=30' -and ($fresh -join "`n") -match 'checkpoint=none checkpoint_age=unknown phase=') 'auto resume without a checkpoint did not start a timed fresh run'
+Assert-True (Test-Path -LiteralPath (Join-Path $freshOut 'ResumableToy.manifest.json')) 'fresh auto resume did not write its recovery manifest'
+Write-Host '   PASS: auto resume starts fresh without a checkpoint and retains timed progress.'
+
 # Start run-tlc-resumable in the background with -CheckpointMinutes 1 and stop it as soon as
 # the first checkpoint completes (so we test a genuine TLC checkpoint and recovery).
 $toyLog = Join-Path $toyOut 'ResumableToy.out'
@@ -213,8 +219,13 @@ $savedLog = [IO.File]::ReadAllText($toyLog)
 [IO.File]::WriteAllText($toyLog, $savedLog + "`nCheckpointing of run Z:\nonexistent\interrupted`n", $utf8)
 & pwsh -NoProfile -File $runner -Spec $toyTla -Config $toyCfg -Resume -Workers 2 -HeapGB 2 -OutDir $toyOut -Jar $Jar *> $null
 Assert-True ($LASTEXITCODE -eq 2) "interrupted checkpoint should fail with exit 2, got $LASTEXITCODE"
+$auto = @(& pwsh -NoProfile -File $runner -Spec $toyTla -Config $toyCfg -AutoResume -Workers 4 -HeapGB 2 -OutDir $toyOut -Jar $Jar 2>&1 | ForEach-Object { "$_" })
+Assert-True ($LASTEXITCODE -eq 2 -and ($auto -join "`n") -match 'checkpoint was made with 2 workers') 'auto resume did not select the earlier completed checkpoint'
+[IO.File]::WriteAllText($toyLog, $savedLog + "`nCheckpointing of run $firstRunDir`n", $utf8)
+$same = @(& pwsh -NoProfile -File $runner -Spec $toyTla -Config $toyCfg -AutoResume -Workers 2 -HeapGB 2 -OutDir $toyOut -Jar $Jar 2>&1 | ForEach-Object { "$_" })
+Assert-True ($LASTEXITCODE -eq 2 -and ($same -join "`n") -match 'no completed checkpoint to recover safely') 'auto resume trusted a possibly overwritten checkpoint in the same directory'
 [IO.File]::WriteAllText($toyLog, $savedLog, $utf8)
-Write-Host '   PASS: interrupted checkpoint refused.'
+Write-Host '   PASS: explicit resume refuses interruption; auto resume selects only a separate intact checkpoint.'
 
 # 2b. Modified config must be refused (exit 2).
 $savedCfg = [IO.File]::ReadAllText($toyCfg)

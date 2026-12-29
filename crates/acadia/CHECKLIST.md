@@ -23,6 +23,8 @@ model refines and `OsFs` is verified against, with the theorems canopy relies on
 
 - [x] **MR-2.1** -- Emit timed TLC heartbeats and classify worker timeouts; verify live output.
 
+- [x] **MR-2.2** -- Auto-resume M3E workers from completed checkpoints and emit them every 30 minutes.
+
 ## Gated -- waiting on infrastructure this checklist does not provide
 
 - [ ] **OV-5** -- A Windows crash suite: the contract's scenarios run through `OsFs` against NTFS

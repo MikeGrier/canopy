@@ -27,9 +27,20 @@ script writes the same separate directory and leaves it for a manual push. Each 
 running. The default limit is four hours; pass `-TimeLimitMinutes` to change it. The runner
 prints a heartbeat every 15 seconds even when TLC emits nothing; `-ProgressSeconds` changes that
 interval. The heartbeat reports elapsed and remaining time and, when TLC supplies them, generated
-and distinct states, queued states, depth and rate; otherwise they are `unknown`. The result
+and distinct states, queued states, depth and rate; otherwise they are `unknown`. It also reports
+the latest TLC phase and checkpoint status. The result
 records the requested limit and heartbeat interval. Exit `3` / `STOPPED` means the timeout was
 reached without a reported violation, not that the prefix passed.
+
+The worker automatically resumes a completed checkpoint from its own scratch directory when the
+same command is run again. TLC is configured to checkpoint every 30 minutes; `-CheckpointMinutes`
+changes that interval. The local recovery manifest and state are under
+`.scratch/m3e/<worker>/tlc/`; the public result directory contains only the log and result JSON.
+The result records the latest checkpoint and, when resumed, the checkpoint it resumed from.
+If the latest checkpoint was interrupted, automatic resume selects a previous completed one only
+if it has a separate intact directory; it refuses a potentially overwritten checkpoint. If there
+is no checkpoint, it starts fresh. `-Fresh` explicitly discards the local checkpoint and starts
+over. The old runs had no checkpoint or recovery manifest to resume.
 
 Run `pwsh tools/run-m3e-projection.ps1 -Worker <a|b|c|d> -Check` before launching. It verifies
 PowerShell 7, Git and checkout identity, Microsoft OpenJDK 25 on `PATH`, the pinned TLC jar and

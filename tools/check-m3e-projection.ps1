@@ -10,6 +10,7 @@ $repo = Split-Path -Parent $PSScriptRoot
 $tool = Join-Path $PSScriptRoot 'run-m3e-projection.ps1'
 $scratch = Join-Path $repo '.scratch'
 New-Item -ItemType Directory -Force -Path $scratch | Out-Null
+. (Join-Path $PSScriptRoot 'lib/Tlc.ps1')
 
 $ok = @(& pwsh -NoProfile -File $tool -Worker a -Check 2>&1 | ForEach-Object { "$_" })
 if ($LASTEXITCODE -ne 0 -or ($ok -join "`n") -notmatch 'preflight: all checks passed') {
@@ -17,6 +18,9 @@ if ($LASTEXITCODE -ne 0 -or ($ok -join "`n") -notmatch 'preflight: all checks pa
 }
 if (($ok -join "`n") -notmatch 'preflight: ok progress interval -- 15 seconds') {
     throw "worker heartbeat default is missing: $($ok -join "`n")"
+}
+if (($ok -join "`n") -notmatch 'preflight: ok checkpoint interval -- 30 minutes') {
+    throw "worker checkpoint default is missing: $($ok -join "`n")"
 }
 
 $missing = Join-Path $scratch 'm3e-missing.jar'
@@ -33,4 +37,24 @@ if ($LASTEXITCODE -ne 2 -or ($bad -join "`n") -notmatch 'expected=' -or ($bad -j
     throw "wrong jar diagnostic failed: $($bad -join "`n")"
 }
 Remove-Item -LiteralPath $wrong
+
+$checkpointRoot = Join-Path $scratch 'm3e-checkpoint-test'
+$first = Join-Path $checkpointRoot 'first'
+$second = Join-Path $checkpointRoot 'second'
+New-Item -ItemType Directory -Force -Path $first, $second | Out-Null
+foreach ($dir in @($first, $second)) {
+    [IO.File]::WriteAllText((Join-Path $dir 'queue.chkpt'), '')
+    [IO.File]::WriteAllText((Join-Path $dir 'settings.chkpt'), '')
+}
+$checkpointLog = Join-Path $checkpointRoot 'run.out'
+$completed = "Checkpointing of run $first`nCheckpointing completed at first`n"
+[IO.File]::WriteAllText($checkpointLog, $completed + "Checkpointing of run $second`n")
+$checkpoint = Get-TlcCheckpoint $checkpointLog
+if ($checkpoint.path -ne $first -or -not $checkpoint.interrupted) { throw 'a separate intact checkpoint was not selected' }
+[IO.File]::WriteAllText($checkpointLog, $completed + "Checkpointing of run $first`n")
+$checkpoint = Get-TlcCheckpoint $checkpointLog
+if ($checkpoint.path) { throw 'an interrupted checkpoint in the same directory was trusted' }
+[IO.File]::WriteAllText($checkpointLog, $completed + "Checkpointing of run $second`nCheckpointing completed at second`n")
+$checkpoint = Get-TlcCheckpoint $checkpointLog
+if ($checkpoint.path -ne $second -or $checkpoint.interrupted) { throw 'the latest completed checkpoint was not selected' }
 Write-Output 'M3E worker preflight checks passed.'

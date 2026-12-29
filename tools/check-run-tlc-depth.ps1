@@ -191,6 +191,7 @@ try {
     if (-not $process.HasExited) { $process.Kill($true); $process.WaitForExit() }
     $liveText = Read-LiveText $live
     Check 'the start and stop markers are also on stdout' ($process.ExitCode -eq 3 -and $liveText -match '(?m)^run-tlc: started .*time_limit_minutes=0\.15 progress_seconds=1\r?$' -and $liveText -match '(?m)^run-tlc: stopped at the time limit' -and (Get-Outcome $live) -eq 'STOPPED') "exit $($process.ExitCode)"
+    Check 'a heartbeat reports the latest TLC phase and checkpoint status' ($liveText -match 'checkpoint=none checkpoint_age=unknown phase=(starting|initial-states|searching)')
     if ($liveText -match '(?m)^Progress\(') {
         Check 'a heartbeat retains the latest native TLC state counts and rate' ($liveText -match 'run-tlc: progress .*queued=[\d,]+ rate=[\d,]+/min generated=[\d,]+ distinct=[\d,]+ depth=\d+ tlc_age=\d+s')
     }
