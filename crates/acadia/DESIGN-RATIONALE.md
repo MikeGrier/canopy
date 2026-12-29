@@ -1221,6 +1221,40 @@ Binding the sorted entries in a LET inside `TraceParents` matters independently 
 evaluates the substituted definitions before the trace module's own definitions are cached, so a
 top-level helper was sorted again at every step of every binary search.
 
+## <a id="the-contract-computes-path-relations-per-use"></a>The contract computes path relations per use
+
+The canonical decision is
+[DESIGN-NOTES.md](DESIGN-NOTES.md#the-contract-computes-path-relations-per-use).
+With trace tables cached, MemFs worker `a` reached its initial state in about ten minutes and then
+stayed on its first directory sync until its limit. A thread dump showed TLC rebuilding the
+contract's tabulated `ChildrenOf`, `AncestorsOf` and `BelowOf` inside the `Vfs` instance: TLC's
+constant caching does not reach definitions of a module instantiated with variable substitutions.
+
+Alternatives considered:
+
+- A module-specific override in the trace configuration (`BelowOf <- [VfsDurability] BelowOf`)
+  pointing the instance at MemFs's own, identically defined and cached tables. Cheap, but the
+  contract side of the refinement check would then read the implementation model's definitions,
+  so a defect shared by both would check itself.
+- Precompute the tables outside TLC and supply them as constants. It moves the contract's meaning
+  into a generator that no proof covers.
+- Restate the relations per use (chosen). It keeps each layer's definitions its own; the cost is
+  re-proving the contract, whose proofs needed only their definition lists adjusted. One instance
+  proof about record-log paths had assumed the earlier chain-based ancestor walk and was rewritten
+  for the parent-following walk.
+
+Restating the tables cut MemFs startup from about ten minutes to one. Two further costs then
+showed. The first sync still ran for minutes because `SyncDir` searched the synced directory's
+children inside its per-path constructor. Binding those children once in a LET did not help: a
+thread dump showed TLC evaluating the LET again for every element of the constructor, so the test
+is instead made per path, over that path's ancestors. Separately, the public projection slowed
+from 45 seconds to 108 at 100 events. A small probe showed why: TLC answered 200 membership tests
+against a 20,000-element comprehension with 4,000,000 predicate evaluations, enumerating the set
+for each test. Membership tests in `Below` became `Under`. With both, the full 25,709-event public
+trace checked in 28 minutes, against 33 with the tabulated contract, while sharing the machine with
+a TLAPS run. What remains for MemFs is the
+implementation model's own state, recorded separately as a blocked checklist item.
+
 ## <a id="the-abstract-durability-state"></a>The abstract durability state
 
 The canonical decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#the-vfs-durability-contract-model).

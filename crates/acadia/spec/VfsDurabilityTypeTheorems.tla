@@ -409,7 +409,7 @@ THEOREM MoveSource ==
 <1> DEFINE old == SourceOf(move, q).old
 <1>1. SourceOf(move, q) \in move.pairs /\ old \in Paths
   BY SourceInPaths
-<1>2. old \in Below(move.from)
+<1>2. Under(old, move.from)
   BY <1>1, MovesTakeSubtree
 <1>3. live[old] # Absent
   BY <1>1, <1>2 DEF Move

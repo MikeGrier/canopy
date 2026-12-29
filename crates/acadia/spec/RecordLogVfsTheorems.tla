@@ -37,14 +37,14 @@ THEOREM BridgeTruncate == \A p, n : Vfs!Truncate(p, n) => VA!Truncate(p, n)
 
 THEOREM BridgeSyncFile == \A p : Vfs!SyncFile(p) => VA!SyncFile(p)
   BY BridgeValues DEF Vfs!SyncFile, VA!SyncFile, Vfs!Parent, VA!Parent, Vfs!Below, VA!Below,
-     Vfs!BelowOf, VA!BelowOf, Vfs!Ancestors, VA!Ancestors, Vfs!AncestorsOf, VA!AncestorsOf, Vfs!Walk, VA!Walk,
+     Vfs!Under, VA!Under, Vfs!Ancestors, VA!Ancestors, Vfs!Walk, VA!Walk,
      Vfs!ExtendChain, VA!ExtendChain, Vfs!Cardinality, VA!Cardinality
 
 THEOREM BridgeTree ==
     /\ \A p : Vfs!Ancestors(p) = VA!Ancestors(p)
     /\ \A p, tree : Vfs!Named(p, tree) = VA!Named(p, tree)
     /\ \A tree : Vfs!TreeShape(tree) = VA!TreeShape(tree)
-  BY DEF Vfs!Ancestors, VA!Ancestors, Vfs!AncestorsOf, VA!AncestorsOf, Vfs!Walk, VA!Walk,
+  BY DEF Vfs!Ancestors, VA!Ancestors, Vfs!Walk, VA!Walk,
      Vfs!ExtendChain, VA!ExtendChain, Vfs!Parent, VA!Parent, Vfs!Cardinality, VA!Cardinality,
      Vfs!Named, VA!Named, Vfs!TreeShape, VA!TreeShape
 
@@ -132,7 +132,7 @@ THEOREM VAAssumptions ==
                    "append-loses-prefix", "publish-skips-data", "dir-sync-keeps-staging"}
     /\ VA!MaxLen \in Nat /\ \A v \in LogValues : Len(v) <= VA!MaxLen
     /\ \A p \in LogPaths : p \notin VA!Ancestors(p)
-    /\ \A move \in VA!AvailableMoves : \A pair \in move.pairs : pair.old \in VA!Below(move.from)
+    /\ \A move \in VA!AvailableMoves : \A pair \in move.pairs : VA!Under(pair.old, move.from)
 <1>1. VA!IsFiniteSet(LogPaths)
   <2>1. IsFiniteSet(LogPaths)
     BY VfsInstanceAssumptions

@@ -265,44 +265,28 @@ THEOREM LogMaxLen == Vfs!MaxLen \in Nat /\ \A v \in LogValues : Len(v) <= Vfs!Ma
 THEOREM LogAncestors == \A p \in LogPaths : Vfs!Ancestors(p) = {}
 <1> SUFFICES ASSUME NEW p \in LogPaths PROVE Vfs!Ancestors(p) = {}
   OBVIOUS
-<1> DEFINE C == Vfs!Cardinality(LogPaths)
-           Def(v, k) == Vfs!ExtendChain(v)
-           W == CHOOSE walk : walk = [k \in 0..C |-> IF k = 0 THEN <<p>> ELSE Def(walk[k - 1], k)]
-<1>0. C = Cardinality(LogPaths)
-  BY Zenon DEF Vfs!Cardinality, Cardinality
-<1>1. p = PathId /\ PathId \in Nat \ {0} /\ C = 1
-  BY <1>0, PathIdPositive, FS_Singleton DEF LogPaths
-<1>2. W = [k \in 0..C |-> IF k = 0 THEN <<p>> ELSE Def(W[k - 1], k)]
-  <2>1. C \in Nat
-    BY <1>1
-  <2> HIDE DEF W, Def, C
+<1>1. \A q \in LogPaths : Vfs!Parent(q) = 0
+  BY DEF Vfs!Parent, LogParents
+\* The walk's recursive function is the CHOOSE TLAPS reads a LET-defined function as; every log
+\* path's parent is 0, so its body does not consult the function and its fixed point is unique.
+<1> DEFINE Body(f) == [q \in LogPaths |->
+               IF q \in {} \/ Vfs!Parent(q) = 0 \/ Vfs!Parent(q) \in {} THEN {}
+               ELSE {Vfs!Parent(q)} \cup f[Vfs!Parent(q)]]
+           W == CHOOSE f : f = Body(f)
+<1>2. \A f : Body(f) = [q \in LogPaths |-> {}]
+  BY <1>1
+<1>3. W = [q \in LogPaths |-> {}]
+  <2>1. \A f : (f = Body(f)) <=> (f = [q \in LogPaths |-> {}])
+    BY <1>2
+  <2>2. \E f : f = Body(f)
+    BY <2>1
+  <2> HIDE DEF Body
   <2> QED
-    BY ONLY <2>1, GenNatDef DEF W
-<1>3. Vfs!Ancestors(p) =
-        {q \in LogPaths : \E n \in 1..C :
-            q = W[C][n + 1] /\ \A k \in 0..n - 1 : W[C][k + 1] # 0 /\ W[C][k + 1] \notin {}}
-  BY Zenon DEF Vfs!Ancestors, Vfs!AncestorsOf, Vfs!Walk
-<1>4. W[C] = Append(<<p>>, 0)
-  <2>1. W[1] = Vfs!ExtendChain(W[0]) /\ W[0] = <<p>>
-    <3>1. 1 \in 0..C /\ 0 \in 0..C /\ 1 # 0 /\ 1 - 1 = 0
-      BY <1>1
-    <3> HIDE DEF C
-    <3> QED
-      BY <1>2, <3>1
-  <2>2. Vfs!ExtendChain(<<p>>) = Append(<<p>>, Vfs!Parent(<<p>>[Len(<<p>>)]))
-    BY DEF Vfs!ExtendChain
-  <2>3. <<p>>[Len(<<p>>)] = p /\ Vfs!Parent(p) = 0
-    BY <1>1 DEF Vfs!Parent, LogParents, LogPaths
-  <2> QED
-    BY <1>1, <2>1, <2>2, <2>3
-<1>5. Append(<<p>>, 0)[2] = 0
-  <2>1. <<p>> \in Seq(Nat) /\ Len(<<p>>) = 1 /\ 0 \in Nat
-    BY <1>1, Tuple1
-  <2> QED
-    BY <2>1, AppendProperties
-<1> HIDE DEF W
+    BY Zenon, <2>1, <2>2
+<1>4. Vfs!Ancestors(p) = W[p]
+  BY Zenon DEF Vfs!Ancestors, Vfs!Walk
 <1> QED
-  BY <1>1, <1>3, <1>4, <1>5 DEF LogPaths
+  BY <1>3, <1>4
 
 \* The record log's Vfs instance meets every assumption the Vfs model makes.
 THEOREM VfsInstanceAssumptions ==

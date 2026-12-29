@@ -95,9 +95,11 @@ Init ==
 
 \* @type: (Int) => Int;
 Parent(p) == IF p \in DOMAIN ParentTable THEN ParentTable[p] ELSE 0
+\* Children, ancestors and the paths below a root are computed per use, not tabulated over every
+\* path: TLC caches a tabulated constant only in a module it does not reach through an INSTANCE
+\* that substitutes variables, and MemFsDurability reaches this contract through one.
 \* @type: (Int) => Set(Int);
-ChildrenOf == [p \in Paths \cup {0} |-> {q \in Paths : Parent(q) = p}]
-Children(p) == IF p \in DOMAIN ChildrenOf THEN ChildrenOf[p] ELSE {}
+Children(p) == {q \in Paths : Parent(q) = p}
 
 \* Recursive functions, not recursive operators, keep this contract importable by TLAPS.
 \* @type: (Seq(Int)) => Seq(Int);
@@ -109,14 +111,16 @@ Walk(p, seen) ==
         IF q \in seen \/ Parent(q) = 0 \/ Parent(q) \in seen THEN {}
         ELSE {Parent(q)} \cup walk[Parent(q)]
     IN IF p \in Paths THEN walk[p] ELSE {}
-\* Ancestors depend only on constants, so they are tabulated once rather than walked per use.
-\* @type: Int -> Set(Int);
-AncestorsOf == [p \in Paths |-> Walk(p, {})]
 \* @type: (Int) => Set(Int);
-Ancestors(p) == IF p \in Paths THEN AncestorsOf[p] ELSE {}
+Ancestors(p) == Walk(p, {})
 ASSUME \A p \in Paths : p \notin Ancestors(p)
-BelowOf == [root \in Paths |-> {q \in Paths : q = root \/ root \in Ancestors(q)}]
-Below(root) == IF root \in Paths THEN BelowOf[root] ELSE {}
+\* Whether a path lies in root's subtree, by walking that path's own ancestors. TLC tests membership
+\* in a set comprehension by enumerating the set, so a per-path test is stated with Under, not as
+\* membership in Below.
+\* @type: (Int, Int) => Bool;
+Under(q, root) == q = root \/ root \in Ancestors(q)
+\* @type: (Int) => Set(Int);
+Below(root) == {q \in Paths : Under(q, root)}
 
 DefaultParent(p) ==
     CASE p = 1 -> 0
@@ -142,7 +146,7 @@ AvailableMoves == {move \in Moves :
     /\ \A pair \in move.pairs : pair.old \in Paths /\ pair.new \in Paths}
 
 ASSUME MovesTakeSubtree ==
-    \A move \in AvailableMoves : \A pair \in move.pairs : pair.old \in Below(move.from)
+    \A move \in AvailableMoves : \A pair \in move.pairs : Under(pair.old, move.from)
 
 ParentLive(parent) == IF parent = 0 THEN TRUE ELSE live[parent].kind = "dir"
 \* @type: (Int, Int -> {kind: Str, value: Seq(Str), tail: Bool, limit: Int}) => Bool;
@@ -245,7 +249,7 @@ RemoveFile(p) ==
     /\ UNCHANGED <<durable, synced, same, staging>>
 
 UnreachableBelow(p, q) ==
-    q # p /\ q \in Below(p) /\ \E a \in Ancestors(q) : a \in Below(p) /\ durable[a] = Absent
+    q # p /\ Under(q, p) /\ \E a \in Ancestors(q) : Under(a, p) /\ durable[a] = Absent
 
 RemoveDir(p) ==
     /\ CanName(p) /\ live[p] = Directory
@@ -257,8 +261,8 @@ RemoveDir(p) ==
 
 RemoveTree(p) ==
     /\ CanName(p) /\ live[p] = Directory
-    /\ live' = [q \in Paths |-> IF q \in Below(p) THEN Absent ELSE live[q]]
-    /\ pending' = [q \in Paths |-> IF q \in Below(p) THEN "remove" ELSE pending[q]]
+    /\ live' = [q \in Paths |-> IF Under(q, p) THEN Absent ELSE live[q]]
+    /\ pending' = [q \in Paths |-> IF Under(q, p) THEN "remove" ELSE pending[q]]
     /\ durable' = [q \in Paths |-> IF UnreachableBelow(p, q) THEN Absent ELSE durable[q]]
     /\ UNCHANGED <<synced, same, staging>>
 
@@ -269,7 +273,7 @@ SyncFile(p) ==
                        ELSE [synced EXCEPT ![p] = data]
           /\ durable' = IF Parent(p) = 0
                         THEN [q \in Paths |-> IF q = p THEN live[p]
-                                              ELSE IF q \in Below(p) THEN Absent ELSE durable[q]]
+                                              ELSE IF Under(q, p) THEN Absent ELSE durable[q]]
                         ELSE IF same[p] /\ durable[p].kind = "file" /\ Control # "file-sync-skips-data"
                              THEN [durable EXCEPT ![p] = File(data)]
                              ELSE durable
@@ -284,6 +288,13 @@ SyncFile(p) ==
 MovedSnapshot(p) == pending[p] = "rename" /\ \E q \in Below(p) :
     q # p /\ same[q] /\ durable[q] # Absent
 
+\* A synced directory's entry whose durable descendants the sync discards.
+SyncHides(p, child) ==
+    /\ Parent(child) = p
+    /\ \/ live[child] = Absent
+       \/ (live[child] = Directory /\ ~same[child] /\ ~MovedSnapshot(child)
+           /\ durable[child] = Directory)
+
 SyncDir(p) ==
     /\ live[p] = Directory
     /\ durable' = [q \in Paths |->
@@ -293,12 +304,8 @@ SyncDir(p) ==
             ELSE IF live[q].kind = "file"
                  THEN File(IF synced[q].kind = "data" THEN synced[q] ELSE Unknown)
             ELSE Directory
-        ELSE IF (\E child \in Children(p) :
-                    /\ q \in Below(child) /\ q # child
-                    /\ (live[child] = Absent
-                        \/ (live[child] = Directory /\ ~same[child] /\ ~MovedSnapshot(child)
-                            /\ durable[child] = Directory)))
-             THEN Absent
+        \* Testing the path's own ancestors keeps the cost per path independent of the tree.
+        ELSE IF \E child \in Ancestors(q) : SyncHides(p, child) THEN Absent
         ELSE durable[q]]
     /\ same' = [q \in Paths |-> IF q = p /\ Parent(p) = 0 THEN TRUE
                                   ELSE IF Parent(q) = p THEN live[q] # Absent ELSE same[q]]
@@ -326,7 +333,7 @@ Mixed(old, new) ==
 Move(move) ==
     /\ move \in AvailableMoves /\ move.from # move.to
     /\ live[move.from].kind \in {"file", "dir"} /\ ParentLive(Parent(move.to))
-    /\ \A pair \in move.pairs : live[pair.old] # Absent <=> pair.old \in Below(move.from)
+    /\ \A pair \in move.pairs : live[pair.old] # Absent <=> Under(pair.old, move.from)
     /\ \A pair \in move.pairs : Parent(pair.new) = Parent(move.to)
        \/ \E ancestor \in move.pairs : ancestor.new = Parent(pair.new)
     /\ live[move.to] = Absent \/ live[move.to].kind = live[move.from].kind

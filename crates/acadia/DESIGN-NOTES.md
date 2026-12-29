@@ -3170,6 +3170,32 @@ without reaching its initial state, checked 25, 50 and 100 events in 42, 44 and 
 36 seconds of each is startup. Rationale is in
 [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#trace-tables-are-built-once-per-tlc-run).
 
+## <a id="the-contract-computes-path-relations-per-use"></a>The contract computes path relations per use, 2026-12-29
+
+[VfsDurability.tla](spec/VfsDurability.tla) defines `Children(p)`, `Ancestors(p)` and `Below(root)`
+as expressions evaluated where they are used, not as tables over every path. TLC caches a
+zero-arity definition built over the constants only in a module it does not reach through an
+`INSTANCE` that substitutes variables, and [MemFsDurability.tla](spec/MemFsDurability.tla) checks
+each action against the contract through exactly such an instance; there a table is rebuilt at
+every reference, so one directory sync on a 7,138-path header rebuilt N x N tables for longer than
+a worker's time limit. Per use, `Ancestors` follows actual parents, a handful of steps.
+
+Whether one path lies in another's subtree is `Under(q, root)`, which walks `q`'s own ancestors.
+TLC answers membership in a set comprehension by enumerating the whole set, so `q \in Below(root)`
+costs a walk for every path; each per-path test is therefore stated with `Under`, and `Below` is
+kept for the places that enumerate a subtree. For the same reason a directory sync decides, for
+each path, whether one of that path's ancestors is an entry of the synced directory whose durable
+descendants the sync discards (`SyncHides`), rather than searching the directory's children for
+every path. Both forms are equivalent to the set forms because the parent relation is acyclic,
+which the contract assumes.
+
+The contract's theorems are re-proved by TLAPS over these definitions; the contract's meaning is
+unchanged, and the finite Apalache projection keeps its own tabulated ancestors. With them, the
+M3E public-contract projection of 100 events on the 7,138-path header checks in about ten seconds
+and starts in a few, where the tabulated contract needed about three quarters of a minute.
+Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#the-contract-computes-path-relations-per-use).
+
 ## <a id="the-vfs-durability-contract-model"></a>The Vfs durability contract model, 2026-12-22
 
 > **SUPERSEDED in part, 2026-12-26, by

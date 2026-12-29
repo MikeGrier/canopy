@@ -38,7 +38,7 @@ THEOREM SyncFileOther ==
            q \in DOMAIN synced, q \in DOMAIN pending, q \in DOMAIN same, q \in DOMAIN durable, SyncFile(p)
     PROVE live'[q] = live[q] /\ synced'[q] = synced[q] /\ pending'[q] = pending[q] /\
         same'[q] = same[q] /\ (durable'[q] = durable[q] \/ durable'[q] = Absent)
-  BY UpdateOther DEF SyncFile, Below
+  BY UpdateOther DEF SyncFile, Below, Under
 
 THEOREM NodeShapeInstance ==
     ASSUME NEW p \in Paths, NodeShape

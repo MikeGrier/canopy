@@ -38,14 +38,23 @@ model refines and `OsFs` is verified against, with the theorems canopy relies on
   by one native sort and a binary search per path, and check the header's shape in one pass.
   Measure TLC's startup on the M3E headers before relaunching the workers.
 
-- [ ] **MR-2.6** -- `MemFsDurability` checks each action against an `INSTANCE` of the public
+- [x] **MR-2.6** -- `MemFsDurability` checks each action against an `INSTANCE` of the public
   contract whose substitutions include state variables, and TLC does not cache that instance's
   derived tables (`ChildrenOf`, `AncestorsOf`, `BelowOf`): on a 7,138-path header a single
-  `SyncDir` rebuilds them for minutes. **BLOCKER:** a design decision. TLC's module-specific
-  override (`BelowOf <- [VfsDurability] BelowOf`) would make the instance read MemFs's cached,
-  identically defined tables, but then the contract side of the refinement check reads
-  implementation-model tables; the alternative is to restate the contract's tables so that they
-  need no instance-level caching, which touches the proved contract. Decide with the engineer.
+  `SyncDir` rebuilds them for minutes. Restate the contract's path relations so that they need no
+  caching: compute `Children` and `Ancestors` per use, test subtree membership per path with
+  `Under`, decide per path whether a directory sync discards it, re-prove the contract's theorems
+  with TLAPS, and re-measure the M3E workers
+  ([DESIGN-NOTES.md](DESIGN-NOTES.md#the-contract-computes-path-relations-per-use)).
+
+- [ ] **MR-2.7** -- `MemFsDurability`'s `carried` maps every path to a snapshot that is itself a
+  function over every path, so each state TLC generates fingerprints a Paths x Paths table and
+  `SnapshotEmpty` scans every path; on a 7,138-path header MemFs worker `a` advances about five
+  states a minute, which puts the full 25,709-event trace out of reach. **BLOCKER:** a
+  design decision on the implementation model's state. A sparse representation (a snapshot as a
+  function over only the paths it records, or `carried` over only the paths that carry one)
+  changes `MemFsDurability`'s variables and every action that reads them, and with them the
+  quotient and trace modules built on it. Decide with the engineer.
 
 ## Gated -- waiting on infrastructure this checklist does not provide
 
