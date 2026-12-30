@@ -465,9 +465,12 @@ impl Tlc {
         let mut command = Command::new(&self.java);
         // A trace configuration substitutes definitions for the model's constants. Without
         // constant caching TLC re-evaluates such a definition at every reference, rebuilding a
-        // table over every path in the header each time the model reads one entry.
+        // table over every path in the header each time the model reads one entry. The larger
+        // thread stack is for the contract's crash outcomes, which recurse once per path, many
+        // Java frames per level.
         command
             .current_dir(spec_dir())
+            .arg("-Xss64m")
             .arg("-XX:+UseParallelGC")
             .arg("-Dtlc2.tool.impl.SpecProcessor.aggressiveConstantCaching=true")
             .arg("-cp")

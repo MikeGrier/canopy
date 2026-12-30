@@ -82,11 +82,21 @@ TracePublish(p, value) == PublishNewAt(p, value, TraceCreatedInode(p))
 TraceChoice(p) ==
     LET entries == {entry \in ToSet(Event.choices) : entry.path = p}
     IN IF entries = {} THEN "lose" ELSE (CHOOSE entry \in entries : TRUE).outcome
+TraceOutcomeChoice == [p \in Paths |-> TraceChoice(p)]
+
+\* The bytes the event records for each surviving file; an inode it does not record holds none.
+\* CrashOutcomeWith checks them against the outcomes the model allows, so taking them from the
+\* event selects one outcome rather than enumerating every assignment of data to inodes.
+TraceOutcomeData ==
+    LET recorded == IF "durableData" \in DOMAIN Event THEN ToSet(Event.durableData) ELSE {}
+    IN [i \in Inodes |->
+        LET entries == {entry \in recorded : entry.inode = i}
+        IN IF entries = {} THEN None ELSE (CHOOSE entry \in entries : TRUE).value]
 
 TraceOutcome(choice) ==
     /\ \A entry \in ToSet(Event.choices) : entry.path \in Paths
     /\ \A p \in Paths : choice[p] = TraceChoice(p)
-    /\ OutcomeCrash(choice)
+    /\ OutcomeCrashWith(choice, TraceOutcomeData)
     /\ \A entry \in ToSet(Event.choices) :
         IF "at" \notin DOMAIN entry \/ live[entry.path].kind # "file" THEN TRUE
         ELSE LET id == live[entry.path].inode
@@ -139,7 +149,7 @@ TraceNext ==
        \/ IsEvent("Rename") /\ Event.path \in Paths /\ live[Event.path] # Absent /\
             UNCHANGED vars /\ Vfs!Rename(Event.path, Event.path)
        \/ IsEvent("Crash") /\ Crash /\ Vfs!Crash /\ ContractMatches' /\ CrashDataMatches
-       \/ IsEvent("CrashOutcome") /\ \E choice \in OutcomeChoices : TraceOutcome(choice)
+       \/ IsEvent("CrashOutcome") /\ TraceOutcome(TraceOutcomeChoice)
     /\ Observed
 
 TraceSpec == TraceInit /\ [][TraceNext]_<<vars, l>>

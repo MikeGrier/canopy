@@ -197,7 +197,6 @@ $clock = [Diagnostics.Stopwatch]::StartNew()
 $attempt = "worker=$Worker model=$($job.Model) depth=$($job.Depth) time_limit_minutes=$TimeLimitMinutes progress_seconds=$ProgressSeconds checkpoint_minutes=$CheckpointMinutes fresh=$([bool]$Fresh) output=$result"
 [IO.File]::AppendAllText($log, "$attempt`n")
 Write-Host $attempt
-$env:JAVA_TOOL_OPTIONS = '-Xss8m'
 $runnerArgs = @('-Spec', $spec, '-Config', $config, '-Workers', '1', '-HeapGB', $HeapGB,
     '-TimeLimitMinutes', $TimeLimitMinutes, '-ProgressSeconds', $ProgressSeconds,
     '-CheckpointMinutes', $CheckpointMinutes, '-StopMarker', $stopMarker, '-OutDir', $runnerOut, '-Jar', $Jar)

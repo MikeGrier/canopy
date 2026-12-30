@@ -2016,3 +2016,9 @@ resumed them from those checkpoints on the next invocation.
 
 The decision is in
 [DESIGN-NOTES.md](DESIGN-NOTES.md#memfs-value-decoding-is-not-deeply-recursive).
+
+### <a id="mr-211"></a>MR-2.11 -- Recorded adjacent appends to one file as one event and shrank the dribbled-ingest test to a 4,099-byte body. *(completed 2026-12-29 21:44:31 -05:00)*
+
+The decision is in
+[DESIGN-NOTES.md](DESIGN-NOTES.md#an-append-extends-the-write-it-follows). The dribbled-ingest test
+now records 85 events with every trace selected and its trace passes the MemFs model.

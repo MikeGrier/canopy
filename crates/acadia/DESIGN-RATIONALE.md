@@ -1316,6 +1316,62 @@ A run over `canopy_m3`'s four stress traces exported them in seconds, passed the
 the three long ones at their checkpoints when the marker appeared, and resumed them from those
 checkpoints on the next invocation.
 
+## <a id="an-append-extends-the-write-it-follows"></a>An append extends the write it directly follows
+
+The canonical decision is
+[DESIGN-NOTES.md](DESIGN-NOTES.md#an-append-extends-the-write-it-follows).
+The first full canopy run stalled in a blob test that streamed 200,000 bytes through 7-byte reads,
+one append each: every recorded append hex-encoded the whole file twice, so recording was
+quadratic in time and memory, and the trace would have carried tens of thousands of distinct
+values for the model to check. The engineer asked whether the model could eliminate intermediate
+states that are superseded, and judged that this degenerate case proved nothing about durability;
+the test now streams 4,099 bytes, and the recorder extends adjacent appends so a stream of any
+size stays linear.
+
+Alternatives considered:
+
+- Buffer canopy's ingest into larger appends. It changes canopy's I/O to suit the recorder, and
+  any other caller with many small appends would hit the same cost.
+- Describe an append by its suffix alone in the trace and the models. A larger change to the
+  trace format and both models, and large values would still reach the model elsewhere.
+- Exempt data-heavy tests from recording. It narrows "every MemFs" and hides the next such test.
+- Drop the events of a file created and removed between syncs. Unlike extending an append, that
+  changes the model's state, not only the number of steps: the contract still records the
+  removal as pending. It needs its own argument, against the quotient that already treats such a
+  path as untouched.
+
+Concatenating the recorded hex alone would have made the model's check of each extended event
+vacuous, since the value would be built from the trace rather than read from the file; keeping
+the file's bytes and comparing them keeps it real at the cost of one comparison per append.
+
+## <a id="tlc-runs-with-a-64-mib-thread-stack"></a>TLC runs with a 64 MiB thread stack
+
+The canonical decision is
+[DESIGN-NOTES.md](DESIGN-NOTES.md#tlc-runs-with-a-64-mib-thread-stack).
+A sampled in-process check of a canopy crash-boundary trace, 285 events over 74 paths, stopped at
+its `Crash` event with a Java `StackOverflowError`, so the test failed with no verdict. The same
+trace overflowed under the model as it stood before the day's changes, earlier, in the recursive
+`Bytes`; with `-Xss64m` it passed in two seconds. The M3E workers had set an 8 MiB stack through
+`JAVA_TOOL_OPTIONS` for the same reason; the shared JVM arguments replace that, so every launch has
+the same stack.
+
+Alternative considered: restate `CrashStates` without recursion. It is part of the contract that
+TLAPS proves, and the bridge proofs name it; the stack size changes no definition.
+
+## <a id="a-recorded-crash-outcome-is-checked-without-enumeration"></a>A recorded crash outcome is checked without enumerating the outcomes
+
+The canonical decision is
+[DESIGN-NOTES.md](DESIGN-NOTES.md#a-recorded-crash-outcome-is-checked-without-enumeration).
+A canopy crash-boundary trace of 84 events over 28 paths stopped at its `CrashOutcome` event for
+more than ten minutes: the trace step ranged over every function from paths to choices to find
+the one the event named, and MemFs's outcome ranged over every function from inodes to values.
+The predicates restate exactly the sets' conditions, so a recorded outcome is accepted under the
+same terms. Taking the data from the event relies on the recorder writing every surviving file's
+bytes; a file it omitted would be checked as holding none and rejected, not silently accepted.
+
+With this change the same step still does not finish, for a reason on the contract's side, which
+MR-2.13 in [CHECKLIST.md](CHECKLIST.md) records.
+
 ## <a id="the-abstract-durability-state"></a>The abstract durability state
 
 The canonical decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#the-vfs-durability-contract-model).

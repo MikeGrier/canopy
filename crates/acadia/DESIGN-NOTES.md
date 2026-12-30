@@ -3253,6 +3253,45 @@ overflowed the stack on ordinary canopy traces. The definitions are unchanged in
 MemFs configuration keeps its outcome and, where it does not depend on worker scheduling, its
 distinct-state count.
 
+## <a id="an-append-extends-the-write-it-follows"></a>An append extends the write it directly follows, 2026-12-29
+
+MemFs's durability recorder records an append that directly follows a write, creation or append
+of the same file, with no event of any kind between them, by extending that event instead of
+adding one: the event's value, live data and, for an append, suffix grow by the new suffix. A
+stream of small appends therefore costs recording time and trace space in proportion to the
+bytes appended, where one event per append, each carrying the whole file, cost the square.
+
+Nothing between the two can observe the intermediate content, since a read, sync, crash, rename
+or any other recorded event ends the extension, and both models reach the same state from
+appending `a` then `b` as from appending `a` followed by `b` at once, and from writing `v` then
+appending `s` as from writing `v` followed by `s`: the content is the concatenation, a pending
+write or append is unchanged by a further append, and only an append that creates the file
+allocates its inode or resets its synced data. The recorder keeps the extended file's bytes and
+takes the extension only when the implementation's result is exactly those bytes followed by the
+suffix, so every event still carries what the file held and the model still checks it. Rationale
+is in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#an-append-extends-the-write-it-follows).
+
+## <a id="tlc-runs-with-a-64-mib-thread-stack"></a>TLC runs with a 64 MiB thread stack, 2026-12-29
+
+Every TLC launch, through `Get-TlcJvmArguments` in [Tlc.ps1](../../tools/lib/Tlc.ps1) and in the
+Rust trace validator, passes `-Xss64m`. TLC evaluates a recursive definition on the Java stack,
+many frames per level, and the durability contract's crash outcomes (`CrashStates`) recurse once
+per path, so a crash over a namespace of a few dozen paths overflowed the default stack and TLC
+stopped without a verdict. Restating `CrashStates` without recursion would change the proved
+contract; the stack size changes nothing a proof or a check depends on.
+
+## <a id="a-recorded-crash-outcome-is-checked-without-enumeration"></a>A recorded crash outcome is checked without enumerating the outcomes, 2026-12-29
+
+`CrashOutcomeWith(choice, data)` in [MemFsDurability.tla](spec/MemFsDurability.tla) is MemFs's
+selectable crash resolution for one choice of per-path outcomes and one assignment of bytes to
+inodes, with the conditions on each stated as predicates over paths and inodes.
+`CrashOutcome(choice)` is that relation under an existential over the allowed data, so exhaustive
+configurations mean what they did. A trace's `CrashOutcome` event names every path's choice and
+records every surviving file's bytes, so [MemFsDurabilityTrace.tla](spec/MemFsDurabilityTrace.tla)
+takes both from the event and checks them with `CrashOutcomeWith`. Ranging over every function
+from paths to choices, and from inodes to values, as the existentials do, is exponential in the
+namespace: a recorded outcome over 28 paths never finished.
+
 ## <a id="the-vfs-durability-contract-model"></a>The Vfs durability contract model, 2026-12-22
 
 > **SUPERSEDED in part, 2026-12-26, by

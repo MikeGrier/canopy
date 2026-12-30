@@ -114,10 +114,13 @@ spec so nothing is written beside the spec, and exits with TLC's code: `0` when 
 invariant and property holds, non-zero otherwise (`12` for a safety violation). A spec check
 is therefore a gate like `cargo test`.
 Every TLC launch takes its JVM arguments from `Get-TlcJvmArguments` in
-[tools/lib/Tlc.ps1](../../tools/lib/Tlc.ps1) (the Rust trace validator passes the same caching
-property). They set TLC's `aggressiveConstantCaching`: without it TLC re-evaluates a definition
-substituted for a constant (`C <- Def`) at every reference, which rebuilt a trace model's tables
-over thousands of paths on every lookup. A new tool that starts `java ... tlc2.TLC` uses them too.
+[tools/lib/Tlc.ps1](../../tools/lib/Tlc.ps1) (the Rust trace validator passes the same arguments).
+They set TLC's `aggressiveConstantCaching`: without it TLC re-evaluates a definition substituted
+for a constant (`C <- Def`) at every reference, which rebuilt a trace model's tables over
+thousands of paths on every lookup. They also give TLC a 64 MiB thread stack (`-Xss64m`): TLC
+evaluates recursion on the Java stack, and the durability contract's crash outcomes recurse once
+per path, which overflows the default stack on a crash over a few dozen paths. A new tool that
+starts `java ... tlc2.TLC` uses them too.
 When running TLC, sweeps or probes from Copilot, keep the live output visible: tee stdout/stderr
 to the log and do not pipe it through `Select-Object -Last` or another buffering filter. A
 wrapper reports each configuration or probe as it starts and finishes, and forwards TLC progress

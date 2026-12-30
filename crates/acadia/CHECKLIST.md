@@ -41,14 +41,27 @@ model refines and `OsFs` is verified against, with the theorems canopy relies on
 
 - [x] **MR-2.10** -- Publish durability progress under the stats lock through a unique temporary file.
 
-- [ ] **MR-2.11** -- Canopy's `a_source_read_in_many_chunks_hashes_the_same_as_one_read` stages a
-  200,000-byte blob through 7-byte reads, and each read becomes an append whose recorded event
-  carries the file's whole content as hex, twice. Recording is quadratic in time and memory, so the
-  test runs for many minutes with every `MemFs` recording, and the trace it would produce is beyond
-  any model check. **BLOCKER:** a design decision. Canopy can buffer a stream into larger appends,
-  which changes its I/O and leaves each event carrying a large value; the recorder and the MemFs
-  model can describe an append by its suffix, which changes the trace format and the model; or a
-  data-heavy test can opt out of recording, which narrows "every MemFs". Decide with the engineer.
+- [x] **MR-2.11** -- Recorded adjacent appends to one file as one event and shrank the dribbled-ingest test to a 4,099-byte body. -> [completed 2026-12-29](COMPLETED-CHECKLIST.md#mr-211)
+
+- [ ] **MR-2.12** -- Check the composition law that extending an append rests on: in the contract and
+  in `MemFsDurability`, appending `a` then `b` reaches the state of appending `a` followed by `b`, and
+  writing `v` then appending `s` the state of writing `v` followed by `s`, from every reachable state
+  where the first step is enabled. State it as a TLAPS lemma for the contract and a TLC check for
+  MemFs ([DESIGN-NOTES.md](DESIGN-NOTES.md#an-append-extends-the-write-it-follows)).
+
+- [ ] **MR-2.13** -- Checking a trace's crash against the contract enumerates every crash state:
+  `Vfs!Crash` ranges over `CrashStates(Paths, Empty)`, the product of each path's candidate nodes,
+  and several abstract nodes (known bytes, indeterminate bytes) can match one concrete outcome, so
+  the product and the branches it leaves grow exponentially with the paths left unsynced. On a
+  canopy crash-boundary trace of 84 events over 28 paths, TLC spent more than ten minutes in the
+  contract's crash at its second crash without finishing. **BLOCKER:** a
+  design decision on how trace checking maps a concrete crash onto the contract. Options include
+  building the crash states path by path from only the candidates that match the concrete outcome
+  (the match is a conjunction over paths, so this filters the product exactly, but the
+  indeterminate-versus-known branching remains), a deterministic refinement mapping that picks the
+  most precise matching node, or checking only MemFs's own crash outcome in traces and leaving
+  the contract's crash to the exhaustive configurations and proofs. Decide with the engineer
+  ([DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#a-recorded-crash-outcome-is-checked-without-enumeration)).
 
 ## Gated -- waiting on infrastructure this checklist does not provide
 
@@ -90,3 +103,9 @@ model refines and `OsFs` is verified against, with the theorems canopy relies on
   working set rather than the header. Gated on a trace header large enough that one entry per
   header path costs more per state than the working set does; until then the per-path encoding is
   the cheaper one ([DESIGN-NOTES.md](DESIGN-NOTES.md#carried-snapshots-are-sparse)).
+
+- [ ] **SR-3** -- Drop the events of a file created and removed between syncs, with nothing observing
+  it between, from a recorded trace. Unlike extending an append this changes the model's state,
+  since the contract records the removal as pending, so it needs its own argument, against the
+  quotient's treatment of such a path as untouched. Gated on a trace whose cost comes from such
+  files ([DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#an-append-extends-the-write-it-follows)).

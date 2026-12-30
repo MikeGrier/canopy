@@ -175,6 +175,16 @@ struct Records {
     moves: BTreeSet<MoveKey>,
     events: Vec<DurabilityEvent>,
     manual: bool,
+    extendable: Option<Extendable>,
+}
+
+/// The file the last event wrote or appended to, with the content it left, so that an append
+/// directly after that event can extend it instead of recording another.
+#[derive(Debug)]
+struct Extendable {
+    path: u32,
+    inode: u64,
+    content: Vec<u8>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -197,6 +207,7 @@ impl DurabilityTrace {
             moves: BTreeSet::new(),
             events: Vec::new(),
             manual: false,
+            extendable: None,
         })))
     }
 
@@ -260,6 +271,7 @@ impl DurabilityTrace {
             moves,
             events,
             manual: false,
+            extendable: None,
         })))
     }
 
@@ -387,22 +399,94 @@ impl DurabilityTrace {
         durable_data: Vec<DataValue>,
         coverage_gap: Option<String>,
     ) {
+        self.records()
+            .push(action, live, durable, live_data, durable_data, coverage_gap);
+    }
+
+    /// Records a write or creation of `path` that left file `file` holding `content`; an append
+    /// directly after it may extend it.
+    pub(crate) fn record_content(
+        &self,
+        path: u32,
+        action: DurabilityAction,
+        file: NodeValue,
+        content: &[u8],
+    ) {
         let mut records = self.records();
-        let seq = u64::try_from(records.events.len())
-            .ok()
-            .and_then(|n| n.checked_add(1))
-            .expect("durability trace sequence exhausted");
-        let source = records.source.clone();
-        records.events.push(DurabilityEvent {
-            model: "MemFsDurability".into(),
-            source,
-            seq,
-            action,
-            live,
-            durable,
-            live_data,
-            durable_data,
-            coverage_gap,
+        let inode = file.inode;
+        let data = DataValue {
+            inode,
+            value: contents(content),
+        };
+        records.push(action, vec![file], Vec::new(), vec![data], Vec::new(), None);
+        records.extendable = Some(Extendable {
+            path,
+            inode,
+            content: content.to_vec(),
+        });
+    }
+
+    /// Records an append of `suffix` to `path` that left file `file` holding `result`.
+    ///
+    /// An append directly after a write or append of the same file, with no event between them,
+    /// extends that event instead of recording another. Nothing observes the content in between,
+    /// and both durability models reach the same state from appending `a` then `b` as from
+    /// appending `a` followed by `b` at once, and from writing `v` then appending `s` as from
+    /// writing `v` followed by `s`. The extension is taken only when `result` is the content the
+    /// event recorded followed by `suffix`, so the event still carries what the file held, and a
+    /// stream of small appends costs time and trace space in proportion to the bytes appended.
+    pub(crate) fn record_append(&self, path: u32, file: NodeValue, suffix: &[u8], result: &[u8]) {
+        let mut records = self.records();
+        let extends = records.extendable.as_ref().is_some_and(|open| {
+            open.path == path
+                && open.inode == file.inode
+                && result.len() == open.content.len() + suffix.len()
+                && result.starts_with(&open.content)
+                && result.ends_with(suffix)
+        });
+        if extends {
+            let tail = contents(suffix);
+            let event = records
+                .events
+                .last_mut()
+                .expect("an extendable file has its event");
+            match &mut event.action {
+                DurabilityAction::Append {
+                    suffix: recorded,
+                    value,
+                    ..
+                } => {
+                    recorded.push_str(&tail);
+                    value.push_str(&tail);
+                }
+                DurabilityAction::CreateFile { value, .. }
+                | DurabilityAction::WriteFile { value, .. } => value.push_str(&tail),
+                other => unreachable!("an extendable event writes or appends: {other:?}"),
+            }
+            event.live_data[0].value.push_str(&tail);
+            records
+                .extendable
+                .as_mut()
+                .expect("an extendable file was found")
+                .content
+                .extend_from_slice(suffix);
+            return;
+        }
+        let inode = file.inode;
+        let action = DurabilityAction::Append {
+            path,
+            suffix: contents(suffix),
+            value: contents(result),
+        };
+        let data = DataValue {
+            inode,
+            value: contents(result),
+        };
+        records.push(action, vec![file], Vec::new(), vec![data], Vec::new(), None);
+        records.extendable = Some(Extendable {
+            path,
+            inode,
+            content: result.to_vec(),
         });
     }
 
@@ -412,6 +496,34 @@ impl DurabilityTrace {
 }
 
 impl Records {
+    /// Appends an event; it is not one an append can extend.
+    fn push(
+        &mut self,
+        action: DurabilityAction,
+        live: Vec<NodeValue>,
+        durable: Vec<NodeValue>,
+        live_data: Vec<DataValue>,
+        durable_data: Vec<DataValue>,
+        coverage_gap: Option<String>,
+    ) {
+        let seq = u64::try_from(self.events.len())
+            .ok()
+            .and_then(|n| n.checked_add(1))
+            .expect("durability trace sequence exhausted");
+        self.events.push(DurabilityEvent {
+            model: "MemFsDurability".into(),
+            source: self.source.clone(),
+            seq,
+            action,
+            live,
+            durable,
+            live_data,
+            durable_data,
+            coverage_gap,
+        });
+        self.extendable = None;
+    }
+
     fn path(&mut self, parts: &[OsString]) -> u32 {
         if let Some(path) = self.paths.get(parts) {
             return *path;

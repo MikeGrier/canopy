@@ -27,21 +27,15 @@ pub(super) fn write(
     bytes: &[u8],
     created: bool,
 ) {
-    if let Some(path) = path(trace, parts) {
+    if let Some(trace) = trace {
+        let path = trace.path(&native(parts));
         let value = crate::model_trace::durability::contents(bytes);
         let action = if created {
             DurabilityAction::CreateFile { path, value }
         } else {
             DurabilityAction::WriteFile { path, value }
         };
-        record(
-            trace,
-            action,
-            vec![node(path, Some(&Node::File(id)))],
-            Vec::new(),
-            vec![data(id, bytes)],
-            Vec::new(),
-        );
+        trace.record_content(path, action, node(path, Some(&Node::File(id))), bytes);
     }
 }
 
@@ -159,19 +153,9 @@ pub(super) fn append(
     suffix: &[u8],
     result: &[u8],
 ) {
-    if let Some(path) = path(trace, parts) {
-        record(
-            trace,
-            DurabilityAction::Append {
-                path,
-                suffix: crate::model_trace::durability::contents(suffix),
-                value: crate::model_trace::durability::contents(result),
-            },
-            vec![node(path, Some(&Node::File(id)))],
-            Vec::new(),
-            vec![data(id, result)],
-            Vec::new(),
-        );
+    if let Some(trace) = trace {
+        let path = trace.path(&native(parts));
+        trace.record_append(path, node(path, Some(&Node::File(id))), suffix, result);
     }
 }
 

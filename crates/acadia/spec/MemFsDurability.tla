@@ -653,7 +653,10 @@ Crash ==
     /\ UNCHANGED durable
 
 \* A separate relation for selectable crash resolutions; the default Crash above stays unchanged.
-OutcomeChoices == {choice \in [Paths -> Choices] : \A p \in Paths : choice[p] \in PathChoices(live[p])}
+\* The choice and data conditions are predicates as well as sets: TLC tests membership in a set
+\* comprehension by enumerating it, which a recorded outcome over dozens of paths cannot afford.
+OutcomeChoiceAllowed(choice) == \A p \in Paths : choice[p] \in PathChoices(live[p])
+OutcomeChoices == {choice \in [Paths -> Choices] : OutcomeChoiceAllowed(choice)}
 OutcomeNames(choice) == [p \in Paths |-> Name(choice[p], live[p], durable[p])]
 
 OutcomeDataOptions(choice, selected, i) ==
@@ -661,22 +664,30 @@ OutcomeDataOptions(choice, selected, i) ==
     IN {value \in Values \cup {None} : \A p \in paths :
             value \in Data(choice[p], liveData[i], durableData[i], abstractPending[p], Values)}
 
-OutcomeData(choice, selected) ==
-    {data \in [Inodes -> Values \cup {None}] : \A i \in Inodes :
-        LET paths == {p \in Paths : selected[p].kind = "file" /\ selected[p].inode = i}
-        IN IF paths = {} THEN data[i] = None ELSE data[i] \in OutcomeDataOptions(choice, selected, i)}
+OutcomeDataAllowed(choice, selected, data) == \A i \in Inodes :
+    LET paths == {p \in Paths : selected[p].kind = "file" /\ selected[p].inode = i}
+    IN IF paths = {} THEN data[i] = None ELSE data[i] \in OutcomeDataOptions(choice, selected, i)
 
-CrashOutcome(choice) ==
-    /\ choice \in OutcomeChoices
+OutcomeData(choice, selected) ==
+    {data \in [Inodes -> Values \cup {None}] : OutcomeDataAllowed(choice, selected, data)}
+
+\* The crash resolution `choice` that leaves `data` as every surviving file's bytes.
+CrashOutcomeWith(choice, data) ==
+    /\ OutcomeChoiceAllowed(choice)
     /\ LET selected == OutcomeNames(choice)
        IN /\ \A p \in Paths : selected[p].kind # "file" \/
                 OutcomeDataOptions(choice, selected, selected[p].inode) # {}
           /\ live' = selected
           /\ durable' = selected
-          /\ \E data \in OutcomeData(choice, selected) :
-                liveData' = data /\ durableData' = data
+          /\ OutcomeDataAllowed(choice, selected, data)
+          /\ liveData' = data
+          /\ durableData' = data
     /\ carried' = NoCarried
     /\ replaced' = {}
+
+CrashOutcome(choice) ==
+    /\ choice \in OutcomeChoices
+    /\ \E data \in OutcomeData(choice, OutcomeNames(choice)) : CrashOutcomeWith(choice, data)
 
 Next ==
     /\ \/ \E p \in Paths : (CreateDir(p) /\ Vfs!CreateDir(p))
@@ -713,6 +724,11 @@ ExtendedNext == ExtendedOperations \/ (Crash /\ Vfs!Crash /\ ContractMatches' /\
 
 OutcomeCrash(choice) ==
     /\ CrashOutcome(choice)
+    /\ Vfs!Crash
+    /\ ContractMatches'
+
+OutcomeCrashWith(choice, data) ==
+    /\ CrashOutcomeWith(choice, data)
     /\ Vfs!Crash
     /\ ContractMatches'
 

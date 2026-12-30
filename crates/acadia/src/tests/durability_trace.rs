@@ -157,6 +157,8 @@ fn formerly_gapped_mutations_are_modeled_without_nested_writes_or_reads() {
     let source = Path::new("source");
     let target = Path::new("target");
     fs.write(source, b"source").unwrap();
+    // The sync keeps the append from extending the write's event, so it is recorded on its own.
+    fs.fsync(source).unwrap();
     fs.append(source, b"more").unwrap();
     fs.copy_file(source, target).unwrap();
     fs.publish_new(Path::new("published"), b"published")
@@ -165,18 +167,86 @@ fn formerly_gapped_mutations_are_modeled_without_nested_writes_or_reads() {
     fs.exists(source).unwrap();
     fs.truncate(source, 2).unwrap();
     assert!(trace.gaps().is_empty());
-    assert_eq!(trace.events().len(), 5);
+    assert_eq!(trace.events().len(), 6);
     assert!(matches!(
         trace.events()[2].action,
+        DurabilityAction::Append { .. }
+    ));
+    assert!(matches!(
+        trace.events()[3].action,
         DurabilityAction::CopyFile { .. }
     ));
     assert!(matches!(
-        trace.events()[4].action,
+        trace.events()[5].action,
         DurabilityAction::Truncate { .. }
     ));
     if let Some(verdict) = validate(&trace) {
         assert_eq!(verdict, Verdict::Accepted);
     }
+}
+
+#[test]
+fn appends_directly_after_a_write_extend_its_event() {
+    let fs = MemFs::new();
+    let trace = fs.trace_durability().unwrap();
+    let file = Path::new("file");
+    fs.write(file, b"ab").unwrap();
+    fs.append(file, b"cd").unwrap();
+    fs.append(file, b"ef").unwrap();
+    fs.fsync(file).unwrap();
+    fs.append(file, b"gh").unwrap();
+    fs.append(file, b"ij").unwrap();
+    let events = trace.events();
+    assert_eq!(events.len(), 3, "{events:#?}");
+    let DurabilityAction::CreateFile { value, .. } = &events[0].action else {
+        panic!("expected the creation to carry the appends: {events:#?}");
+    };
+    assert_eq!(value, "616263646566");
+    assert_eq!(events[0].live_data[0].value, "616263646566");
+    assert!(matches!(
+        events[1].action,
+        DurabilityAction::SyncFile { .. }
+    ));
+    let DurabilityAction::Append { suffix, value, .. } = &events[2].action else {
+        panic!("expected one append after the sync: {events:#?}");
+    };
+    assert_eq!(suffix, "6768696a");
+    assert_eq!(value, "6162636465666768696a");
+    assert_eq!(events[2].live_data[0].value, "6162636465666768696a");
+    assert_modeled(&trace);
+}
+
+#[test]
+fn an_append_after_another_files_event_is_recorded_on_its_own() {
+    let fs = MemFs::new();
+    let trace = fs.trace_durability().unwrap();
+    fs.write(Path::new("a"), b"1").unwrap();
+    fs.write(Path::new("b"), b"2").unwrap();
+    fs.append(Path::new("a"), b"3").unwrap();
+    fs.append(Path::new("b"), b"4").unwrap();
+    let events = trace.events();
+    assert_eq!(events.len(), 4, "{events:#?}");
+    assert!(matches!(events[2].action, DurabilityAction::Append { .. }));
+    assert!(matches!(events[3].action, DurabilityAction::Append { .. }));
+    assert_modeled(&trace);
+}
+
+#[test]
+fn a_stream_of_small_appends_records_one_event_in_linear_time() {
+    let fs = MemFs::new();
+    let trace = fs.trace_durability().unwrap();
+    let file = Path::new("stream");
+    fs.write(file, &[]).unwrap();
+    for n in 0..20_000u32 {
+        fs.append(file, &[(n % 251) as u8]).unwrap();
+    }
+    let events = trace.events();
+    assert_eq!(events.len(), 1);
+    let DurabilityAction::CreateFile { value, .. } = &events[0].action else {
+        panic!("expected one creation carrying the stream");
+    };
+    assert_eq!(value.len(), 40_000);
+    assert_eq!(value, &events[0].live_data[0].value);
 }
 
 #[test]

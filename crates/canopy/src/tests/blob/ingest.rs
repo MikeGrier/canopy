@@ -80,7 +80,9 @@ fn a_source_read_in_many_chunks_hashes_the_same_as_one_read() {
     let (vfs, root) = fresh_root();
     let store = Store::init_unsourced(vfs.clone(), root.clone(), test_config()).expect("init");
 
-    let body: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+    // Many SHA-256 blocks, in a length that is a multiple of neither the 7-byte read below nor
+    // the 64-byte block, so reads split blocks and the final read and block are both partial.
+    let body: Vec<u8> = (0..4_099u32).map(|i| (i % 251) as u8).collect();
     let dribbled = ingest(&store, &body, "n1");
 
     struct Dribble<'a> {
