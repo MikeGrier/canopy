@@ -490,6 +490,38 @@ timeout.
 interface, a later coordinator can lease jobs to services on several machines, which is the
 question of splitting a full trace run across systems.
 
+**A queue in git lets machines share work without a server.** A git ref update is a
+compare-and-swap: a push that is not a fast-forward is refused. A queue on its own orphan branch
+(`tlc-queue`, sharing no history with source and ignored by CI) can therefore be claimed by pushing
+a commit, with no coordinator.
+
+- Layout: `items/<id>.json` (trace digest, the model commit to check it at, configuration,
+  estimated cost), `claims/<id>.json` (worker, host, claimed at, lease expiry), and
+  `results/<id>.json` (outcome and provenance). An item is pending with neither claim nor result,
+  running with a live claim, and reclaimable when the lease has expired.
+- To claim, a worker fetches, picks an unclaimed item, commits a claim and pushes; a refused push
+  means another worker moved first, so it resets to the remote and picks again. Workers never
+  merge: a merge can combine two claims that a fast-forward would refuse.
+- A claim is a lease, renewed by pushing an updated claim every ten to twenty minutes; an expired
+  claim may be taken by any worker. The result is one commit that adds the result and removes the
+  claim.
+- Checkpoints are gigabytes of binary and stay out of git, so a reclaimed item restarts unless its
+  checkpoint is on storage both hosts reach. The original host gets first refusal on its own expired
+  claim, and another host takes it only after a longer grace period.
+- Items carry their inputs. Exported traces are not reproducible -- concurrent tests interleave
+  differently on each run, so collecting again yields a different set -- so the queue holds each
+  trace's content (text, which compresses well), not only its digest; a content-addressed store
+  keyed by digest is the fallback for much larger corpora.
+- Each item names the commit of the model it is checked at, and a worker checks that commit out,
+  so two machines never validate one trace against different models.
+- GitHub's push rate limits bound the design at scale; a few hundred items with periodic renewals
+  is well within them, while tens of thousands would call for batched claims.
+
+The projection workers' `-Push`, which commits each worker's results to its own branch, is the
+precedent. A shared directory, where renaming a file into `claims\` is the atomic step, is the
+simpler alternative for one network. The git queue, a directory queue and a local queue are
+implementations of the one queue interface, chosen when the service starts.
+
 **Decisions open for the first milestone:**
 
 - whether the service is per user, sharing capacity across repositories, or per repository,
