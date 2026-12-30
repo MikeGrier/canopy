@@ -2004,3 +2004,15 @@ The decision is in [DESIGN-NOTES.md](DESIGN-NOTES.md#carried-snapshots-are-spars
 encoding is a renaming of states: every MemFs configuration kept its outcome, and its distinct-state
 count where that count does not depend on worker scheduling. With it, the full 25,709-event MemFs
 trace on the 7,138-path header checks end to end, which it could not before.
+
+### <a id="mr-28"></a>MR-2.8 -- Exported long automatic traces and checked them in a resumable, checkpointed run, [run-mr2-durability.ps1](../../tools/run-mr2-durability.ps1). *(completed 2026-12-29 20:23:13 -05:00)*
+
+The decision is in
+[DESIGN-NOTES.md](DESIGN-NOTES.md#the-full-durability-run-checks-long-traces-outside-the-tests).
+A run over `canopy_m3` stopped its three long checks at their checkpoints on the marker and
+resumed them from those checkpoints on the next invocation.
+
+### <a id="mr-29"></a>MR-2.9 -- Decoded MemFs values and zero fills without per-byte recursion, which overflowed TLC's stack. *(completed 2026-12-29 20:23:13 -05:00)*
+
+The decision is in
+[DESIGN-NOTES.md](DESIGN-NOTES.md#memfs-value-decoding-is-not-deeply-recursive).

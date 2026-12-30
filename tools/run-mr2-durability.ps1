@@ -1,0 +1,361 @@
+# Copyright (c) Michael Grier.
+#
+# tools/run-mr2-durability.ps1 -- the full durability run: every MemFs durability trace a test
+# suite records, checked against the MemFs model, resumable across interruptions.
+#
+# Usage:
+#   pwsh tools/run-mr2-durability.ps1 -Check
+#   pwsh tools/run-mr2-durability.ps1
+#   pwsh tools/run-mr2-durability.ps1 -Jobs 6 -TimeLimitMinutes 240
+#   pwsh tools/run-mr2-durability.ps1 -Package acadia,canopy -RunDir .scratch\mr2-all
+#   pwsh tools/run-mr2-durability.ps1 -CargoArgs '--test canopy_m3' -RunDir .scratch\mr2-m3
+#
+# Collect: runs `cargo test` for -Package, with -CargoArgs and -TestFilter if given, and every trace
+# selected (ACADIA_DURABILITY_SAMPLE=all).
+# A trace short enough for the automatic DFS cross-check is checked in the test process; a longer
+# one is exported to <RunDir>\traces with the configuration the automatic check uses
+# (ACADIA_DURABILITY_EXPORT). A passing collection is recorded in <RunDir>\collected.json and is
+# not repeated until -Recollect. A failing test stops the run.
+#
+# Validate: checks each exported trace with tools/run-tlc-resumable.ps1, longest first, -Jobs at
+# a time, each on one TLC worker with a checkpoint every -CheckpointMinutes. A passed trace is
+# recorded in <RunDir>\ledger\<model>\<trace>.json, where <model> digests the TLC jar and every
+# acadia spec module: a trace is checked once per model, and a model change checks it again.
+# Running the same command again resumes: passed traces are skipped and interrupted checks resume
+# from their last completed checkpoint. A rejected or failed check is recorded under
+# <RunDir>\failures\<model> and retried by the next invocation.
+#
+# Stop: create <RunDir>\stop, or reach -TimeLimitMinutes. No new check starts and each running
+# check stops at its next completed checkpoint; small checks simply finish. The marker is deleted
+# when a run starts. Ctrl+C also stops, but kills the running checks, which then resume from their
+# last checkpoint rather than the current one.
+#
+# Progress: a heartbeat every -ProgressSeconds, on the terminal and in <RunDir>\run.log, with each
+# running check's depth. Each check's TLC output is <RunDir>\tlc\<model>\<trace>.out.
+#
+# Exit: 0 when every trace passed; 1 when a test failed or a trace was rejected or could not be
+# checked; 2 for a failed preflight; 3 when stopped before every trace was checked.
+
+[CmdletBinding()]
+param(
+    [string[]]$Package = @('canopy'),
+    [string]$CargoArgs = '',
+    [string]$TestFilter,
+    [string]$RunDir,
+    [int]$Jobs = 4,
+    [int]$HeapGB = 8,
+    [int]$CheckpointMinutes = 30,
+    [int]$ProgressSeconds = 30,
+    [double]$TimeLimitMinutes = 0,
+    [string]$Jar = (Join-Path $env:USERPROFILE '.tla\1.8.0\tla2tools.jar'),
+    [switch]$Recollect,
+    [switch]$Fresh,
+    [switch]$Check
+)
+
+$ErrorActionPreference = 'Stop'
+$repo = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'lib/Tlc.ps1')
+. (Join-Path $PSScriptRoot 'lib/Impact.ps1')
+
+$RunDir = if ($RunDir) { [IO.Path]::GetFullPath($RunDir, $repo) } else { Join-Path $repo '.scratch\mr2' }
+$spec = Join-Path $repo 'crates\acadia\spec\MemFsDurabilityTrace.tla'
+$specDir = Split-Path -Parent $spec
+$resumable = Join-Path $PSScriptRoot 'run-tlc-resumable.ps1'
+$traceDir = Join-Path $RunDir 'traces'
+$progressDir = Join-Path $RunDir 'progress'
+$collected = Join-Path $RunDir 'collected.json'
+$collectLog = Join-Path $RunDir 'collect.log'
+$stopFile = Join-Path $RunDir 'stop'
+$runLog = Join-Path $RunDir 'run.log'
+# Each check runs in timed mode, which is what gives it heartbeats and checkpoint stops; the run
+# as a whole is limited by -TimeLimitMinutes through the stop markers instead.
+$checkMinutes = 525600
+
+$failures = 0
+function Check([string]$name, [bool]$ok, [string]$detail, [string]$success = '') {
+    if ($ok) { Write-Output "preflight: ok $name$(if ($success) { " -- $success" })" }
+    else { $script:failures++; Write-Output "preflight: FAIL $name -- $detail" }
+}
+function CommandOutput([string]$command, [string[]]$arguments) {
+    $ErrorActionPreference = 'Continue'
+    $output = @(& $command @arguments 2>&1 | ForEach-Object { "$_" })
+    return [pscustomobject]@{ Exit = $LASTEXITCODE; Text = ($output -join "`n") }
+}
+
+$pwsh = Get-Command pwsh -ErrorAction SilentlyContinue
+Check 'PowerShell' ($null -ne $pwsh -and $PSVersionTable.PSVersion.Major -ge 7) `
+    "PowerShell 7+ is required; current=$($PSVersionTable.PSVersion). Install with winget install --id Microsoft.PowerShell -e." `
+    "current=$($PSVersionTable.PSVersion)"
+$git = Get-Command git -ErrorAction SilentlyContinue
+Check 'Git' ($null -ne $git) 'Git is required to record the commit each trace came from.'
+$cargo = Get-Command cargo -ErrorAction SilentlyContinue
+Check 'cargo' ($null -ne $cargo) 'cargo is required on PATH; install rustup and reopen the shell.'
+$java = Get-Command java -ErrorAction SilentlyContinue
+Check 'Java' ($null -ne $java) 'Java 25 is required on PATH; install with winget install -e --id Microsoft.OpenJDK.25, then reopen the shell.'
+if ($java) {
+    $javaVersion = CommandOutput $java.Source @('-version')
+    $major = if ($javaVersion.Text -match 'version "(\d+)') { $Matches[1] } else { '' }
+    $vendor = if ($javaVersion.Text -match 'Microsoft') { 'Microsoft' } else { 'unknown or another vendor' }
+    Check 'JDK 25' ($javaVersion.Exit -eq 0 -and $major -eq '25' -and $vendor -eq 'Microsoft') `
+        "PATH resolves to $($java.Source); major=$major vendor=$vendor. Install Microsoft OpenJDK 25 with winget install -e --id Microsoft.OpenJDK.25 and reopen the shell." `
+        "major=$major vendor=$vendor path=$($java.Source)"
+}
+$pin = Get-PinnedTlcToolchain
+Check 'TLC jar' (Test-Path -LiteralPath $Jar) "Missing $Jar. Download $($pin.DownloadUrl) to that path." $Jar
+if (Test-Path -LiteralPath $Jar) {
+    $jarHash = (Get-FileHash $Jar -Algorithm SHA256).Hash
+    Check 'TLC jar SHA-256' ($jarHash -eq $pin.Sha256) `
+        "expected=$($pin.Sha256) actual=$jarHash. Replace $Jar from $($pin.DownloadUrl); do not use another build." $jarHash
+}
+Check 'spec' (Test-Path -LiteralPath $spec) "Missing $spec." $spec
+Check 'TLC runner' (Test-Path -LiteralPath $resumable) 'Missing tools/run-tlc-resumable.ps1; restore it from Git.'
+Check 'packages' ($Package.Count -gt 0) 'Name at least one package with -Package.' ($Package -join ',')
+Check 'jobs' ($Jobs -gt 0) 'Jobs must be positive.' "$Jobs"
+Check 'heap' ($HeapGB -gt 0) 'HeapGB must be positive.' "$HeapGB GiB per check"
+Check 'checkpoint interval' ($CheckpointMinutes -gt 0) 'CheckpointMinutes must be positive; use 30.' "$CheckpointMinutes minutes"
+Check 'progress interval' ($ProgressSeconds -gt 0) 'ProgressSeconds must be positive.' "$ProgressSeconds seconds"
+Check 'time limit' ($TimeLimitMinutes -ge 0) 'TimeLimitMinutes must be 0 (none) or positive.' $(if ($TimeLimitMinutes -gt 0) { "$TimeLimitMinutes minutes" } else { 'none' })
+if ($IsWindows) {
+    $memory = (Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB
+    Check 'heap fits host' (($Jobs * $HeapGB) -le [Math]::Floor($memory * 0.75)) `
+        "Jobs x HeapGB = $($Jobs * $HeapGB) GiB; host RAM=$([Math]::Round($memory, 1)) GiB. Lower -Jobs or -HeapGB." `
+        "$($Jobs * $HeapGB) GiB of $([Math]::Round($memory, 1)) GiB"
+}
+Check 'run directory' $true '' $RunDir
+if ($failures -gt 0) { Write-Output "preflight: $failures failed; nothing started."; exit 2 }
+if ($Check) { Write-Output 'preflight: all checks passed'; exit 0 }
+
+if ($Fresh) { Remove-Item -LiteralPath $RunDir -Recurse -Force -ErrorAction SilentlyContinue }
+New-Item -ItemType Directory -Force -Path $RunDir | Out-Null
+Remove-Item -LiteralPath $stopFile -Force -ErrorAction SilentlyContinue
+
+function Log([string]$line) {
+    Write-Host $line
+    [IO.File]::AppendAllText($runLog, "$line`n")
+}
+
+function Get-ModelDigest {
+    $hash = [Security.Cryptography.IncrementalHash]::CreateHash([Security.Cryptography.HashAlgorithmName]::SHA256)
+    $hash.AppendData([Text.Encoding]::UTF8.GetBytes("jar=$jarHash`n"))
+    foreach ($file in Get-ChildItem -LiteralPath $specDir -Filter *.tla | Sort-Object Name) {
+        $hash.AppendData([Text.Encoding]::UTF8.GetBytes("$($file.Name)`n"))
+        $hash.AppendData([IO.File]::ReadAllBytes($file.FullName))
+    }
+    return -join ($hash.GetHashAndReset()[0..7] | ForEach-Object { $_.ToString('x2') })
+}
+
+function Write-Json([string]$path, $value) {
+    [IO.File]::WriteAllText($path, (($value | ConvertTo-Json -Depth 5) -replace "`r`n", "`n") + "`n", [Text.UTF8Encoding]::new($false))
+}
+
+$head = (& git -C $repo rev-parse HEAD).Trim()
+$dirty = [bool](& git -C $repo status --porcelain --untracked-files=no)
+$clock = [Diagnostics.Stopwatch]::StartNew()
+Log "mr2: started run_dir=$RunDir commit=$head dirty=$dirty packages=$($Package -join ',') jobs=$Jobs heap_gb=$HeapGB checkpoint_minutes=$CheckpointMinutes time_limit_minutes=$TimeLimitMinutes stop_marker=$stopFile"
+
+# Collect.
+if ($Recollect) { Remove-Item -LiteralPath $collected -Force -ErrorAction SilentlyContinue }
+if (Test-Path -LiteralPath $collected) {
+    $record = Get-Content -LiteralPath $collected -Raw | ConvertFrom-Json
+    Log "mr2: collection reused from $($record.ended) commit=$($record.commit) exported=$($record.exported)"
+    if ($record.commit -ne $head -or $record.dirty -or $dirty) {
+        Log "mr2: WARNING the traces were collected at $($record.commit) (dirty=$($record.dirty)); the tree is $head (dirty=$dirty). Pass -Recollect to collect from the current tree."
+    }
+} else {
+    Remove-Item -LiteralPath $traceDir, $progressDir -Recurse -Force -ErrorAction SilentlyContinue
+    New-Item -ItemType Directory -Force -Path $traceDir, $progressDir | Out-Null
+    $env:ACADIA_DURABILITY_SAMPLE = 'all'
+    $env:ACADIA_DURABILITY_EXPORT = $traceDir
+    $env:ACADIA_DURABILITY_PROGRESS = $progressDir
+    $env:ACADIA_DURABILITY_JOBS = "$Jobs"
+    $env:ACADIA_REQUIRE_TLC = '1'
+    $env:ACADIA_TLC_JAR = $Jar
+    $cargoCommand = @('test') + @($Package | ForEach-Object { '-p', $_ }) + @('--no-fail-fast') +
+        @($CargoArgs -split '\s+' | Where-Object { $_ })
+    if ($TestFilter) { $cargoCommand += $TestFilter }
+    $collectStarted = [DateTimeOffset]::UtcNow
+    Log "mr2: collect started command=cargo $($cargoCommand -join ' ') export=$traceDir log=$collectLog"
+    $ErrorActionPreference = 'Continue'
+    & cargo @cargoCommand 2>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath $collectLog -Append
+    $code = $LASTEXITCODE
+    $ErrorActionPreference = 'Stop'
+    $exported = @(Get-ChildItem -LiteralPath $traceDir -Filter *.ndjson).Count
+    $inProcess = 0
+    foreach ($file in Get-ChildItem -LiteralPath $progressDir -Filter 'progress-*.json' -ErrorAction SilentlyContinue) {
+        $inProcess += [int](Get-Content -LiteralPath $file.FullName -Raw | ConvertFrom-Json).completed
+    }
+    $ran = [int64]((Select-String -LiteralPath $collectLog -Pattern '^test result: \w+\. (\d+) passed' |
+        ForEach-Object { [int64]$_.Matches[0].Groups[1].Value } | Measure-Object -Sum).Sum)
+    if ($code -eq 0 -and $ran -eq 0) {
+        Log "mr2: collect FAILED: no test ran; check -Package, -CargoArgs and -TestFilter. See $collectLog"
+        exit 1
+    }
+    if ($code -ne 0) {
+        Log "mr2: collect FAILED exit=$code checked_in_process=$inProcess exported=$exported; a test failed or a short trace was rejected. See $collectLog"
+        Select-String -LiteralPath $collectLog -Pattern 'durability trace .* rejected|^test .* FAILED|panicked at' |
+            Select-Object -First 20 | ForEach-Object { Log "mr2:   $($_.Line)" }
+        exit 1
+    }
+    Write-Json $collected ([ordered]@{
+        commit = $head; dirty = $dirty; packages = $Package; cargo_args = $CargoArgs; test_filter = $TestFilter
+        started = $collectStarted.ToString('o'); ended = [DateTimeOffset]::UtcNow.ToString('o')
+        tests_passed = $ran; checked_in_process = $inProcess; exported = $exported
+    })
+    Log "mr2: collect passed tests=$ran checked_in_process=$inProcess exported=$exported elapsed=$([int]$clock.Elapsed.TotalSeconds)s"
+}
+
+# Validate.
+$model = Get-ModelDigest
+$ledgerDir = Join-Path $RunDir "ledger\$model"
+$failureDir = Join-Path $RunDir "failures\$model"
+$tlcDir = Join-Path $RunDir "tlc\$model"
+New-Item -ItemType Directory -Force -Path $ledgerDir, $failureDir, $tlcDir | Out-Null
+
+$items = @(foreach ($trace in Get-ChildItem -LiteralPath $traceDir -Filter *.ndjson) {
+    $describe = Join-Path $traceDir "$($trace.BaseName).json"
+    $info = if (Test-Path -LiteralPath $describe) { Get-Content -LiteralPath $describe -Raw | ConvertFrom-Json } else { $null }
+    [pscustomobject]@{
+        Name = $trace.BaseName; Trace = $trace.FullName
+        Config = Join-Path $traceDir "$($trace.BaseName).cfg"
+        Events = if ($info) { [int64]$info.events } else { [int64]0 }
+        Source = if ($info) { $info.source } else { '' }
+        Thread = if ($info) { $info.thread } else { '' }
+    }
+}) | Sort-Object @{ Expression = 'Events'; Descending = $true }, Name
+$items = @($items)
+function Test-Passed($item) { Test-Path -LiteralPath (Join-Path $ledgerDir "$($item.Name).json") }
+$totalEvents = [int64](($items | Measure-Object -Property Events -Sum).Sum)
+$queue = [Collections.Generic.Queue[object]]::new()
+foreach ($item in $items) { if (-not (Test-Passed $item)) { $queue.Enqueue($item) } }
+$passedEvents = [int64](($items | Where-Object { Test-Passed $_ } | Measure-Object -Property Events -Sum).Sum)
+$passed = $items.Count - $queue.Count
+$failed = 0
+$stopped = 0
+Log "mr2: validate started model=$model traces=$($items.Count) passed_before=$passed pending=$($queue.Count) events=$totalEvents"
+
+function Get-Depth([string]$name) {
+    $out = Join-Path $tlcDir "$name.out"
+    if (-not (Test-Path -LiteralPath $out)) { return $null }
+    $tail = @(Get-Content -LiteralPath $out -Tail 40 -ErrorAction SilentlyContinue)
+    for ($i = $tail.Count - 1; $i -ge 0; $i--) {
+        if ($tail[$i] -match 'depth=(\d+)') { return [int64]$Matches[1] }
+        if ($tail[$i] -match '^Progress\((\d+)\)') { return [int64]$Matches[1] }
+    }
+    return $null
+}
+
+function Start-TraceCheck($item) {
+    $marker = Join-Path $tlcDir "$($item.Name).stop"
+    $log = Join-Path $tlcDir "$($item.Name).runner.log"
+    $arguments = @('-NoProfile', '-File', $resumable, '-Spec', $spec, '-Config', $item.Config,
+        '-Workers', '1', '-HeapGB', $HeapGB, '-CheckpointMinutes', $CheckpointMinutes,
+        '-TimeLimitMinutes', $checkMinutes, '-ProgressSeconds', $ProgressSeconds,
+        '-StopMarker', $marker, '-OutDir', $tlcDir, '-Jar', $Jar, '-AutoResume')
+    $quoted = $arguments | ForEach-Object {
+        $text = "$_"
+        if ($text -match '[\s"]') { '"' + ($text -replace '"', '\"') + '"' } else { $text }
+    }
+    $process = Start-Process -FilePath $pwsh.Source -ArgumentList ($quoted -join ' ') -PassThru `
+        -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError "$log.err"
+    $null = $process.Handle
+    Log "mr2: check started trace=$($item.Name) events=$($item.Events) source=$($item.Source) thread=$($item.Thread)"
+    return [pscustomobject]@{ Item = $item; Process = $process; Marker = $marker; Clock = [Diagnostics.Stopwatch]::StartNew(); BaseDepth = $null }
+}
+
+$running = [ordered]@{}
+$stopping = $false
+$nextProgress = 0
+# Events checked by this invocation, for the rate: a resumed check counts only what it adds
+# beyond the first depth seen for it.
+$gainedEvents = [int64]0
+try {
+    while ($queue.Count -gt 0 -or $running.Count -gt 0) {
+        if (-not $stopping -and ((Test-Path -LiteralPath $stopFile) -or
+                ($TimeLimitMinutes -gt 0 -and $clock.Elapsed.TotalMinutes -ge $TimeLimitMinutes))) {
+            $stopping = $true
+            Log "mr2: stop requested; no new checks, and running checks stop at their next completed checkpoint"
+            foreach ($job in $running.Values) { Set-TlcStopMarker $job.Marker 'stop requested by run-mr2-durability' }
+        }
+
+        foreach ($name in @($running.Keys)) {
+            $job = $running[$name]
+            if (-not $job.Process.HasExited) { continue }
+            $running.Remove($name)
+            $item = $job.Item
+            $out = Join-Path $tlcDir "$name.out"
+            $code = $job.Process.ExitCode
+            $outcome = Get-Outcome $out
+            $elapsed = [int]$job.Clock.Elapsed.TotalSeconds
+            if ($code -eq 0 -and $outcome -eq 'PASS') {
+                $passed++
+                $passedEvents += $item.Events
+                $gainedEvents += $item.Events - $(if ($job.BaseDepth) { [Math]::Max([int64]0, $job.BaseDepth - 1) } else { 0 })
+                Write-Json (Join-Path $ledgerDir "$name.json") ([ordered]@{
+                    trace = $name; events = $item.Events; source = $item.Source; thread = $item.Thread
+                    distinct_states = Get-DistinctStates $out; elapsed_seconds = $elapsed
+                    finished = [DateTimeOffset]::UtcNow.ToString('o'); commit = $head; model = $model
+                })
+                Remove-Item -LiteralPath (Join-Path $failureDir "$name.json") -ErrorAction SilentlyContinue
+                Log "mr2: passed trace=$name events=$($item.Events) elapsed=${elapsed}s"
+            } elseif ($code -eq 3 -or $outcome -eq 'STOPPED') {
+                $stopped++
+                Log "mr2: stopped at checkpoint trace=$name events=$($item.Events); it resumes on the next run"
+            } else {
+                $failed++
+                $kind = if ($outcome -eq 'TraceAccepted') { 'rejected' } else { 'error' }
+                Write-Json (Join-Path $failureDir "$name.json") ([ordered]@{
+                    trace = $name; kind = $kind; outcome = $outcome; exit = $code; events = $item.Events
+                    source = $item.Source; thread = $item.Thread; trace_file = $item.Trace; tlc_output = $out
+                    finished = [DateTimeOffset]::UtcNow.ToString('o'); commit = $head; model = $model
+                })
+                Log "mr2: FAILED ($kind) trace=$name outcome=$outcome exit=$code events=$($item.Events) thread=$($item.Thread) output=$out trace_file=$($item.Trace)"
+            }
+        }
+
+        while (-not $stopping -and $running.Count -lt $Jobs -and $queue.Count -gt 0) {
+            $item = $queue.Dequeue()
+            $running[$item.Name] = Start-TraceCheck $item
+        }
+
+        if ($clock.Elapsed.TotalSeconds -ge $nextProgress) {
+            $nextProgress = $clock.Elapsed.TotalSeconds + $ProgressSeconds
+            $activeEvents = [int64]0
+            $activeGain = [int64]0
+            $lines = foreach ($job in $running.Values) {
+                $depth = Get-Depth $job.Item.Name
+                if ($depth) {
+                    if ($null -eq $job.BaseDepth) { $job.BaseDepth = $depth }
+                    $activeEvents += [Math]::Max([int64]0, $depth - 1)
+                    $activeGain += [Math]::Max([int64]0, $depth - $job.BaseDepth)
+                }
+                "mr2:   active trace=$($job.Item.Name) events=$($job.Item.Events) depth=$(if ($depth) { $depth } else { 'unknown' }) elapsed=$([int]$job.Clock.Elapsed.TotalSeconds)s thread=$($job.Item.Thread)"
+            }
+            $checked = $passedEvents + $activeEvents
+            $minutes = [Math]::Max($clock.Elapsed.TotalMinutes, 1.0 / 60)
+            $rate = [Math]::Round(($gainedEvents + $activeGain) / $minutes, 1)
+            Log "mr2: progress elapsed=$([int]$clock.Elapsed.TotalSeconds)s passed=$passed/$($items.Count) failed=$failed active=$($running.Count) queued=$($queue.Count) events_checked=$checked/$totalEvents rate=$rate/min stop_requested=$stopping"
+            foreach ($line in $lines) { Log $line }
+        }
+        Start-Sleep -Milliseconds 500
+    }
+} finally {
+    foreach ($job in $running.Values) {
+        if (-not $job.Process.HasExited) {
+            Log "mr2: interrupted; killing check trace=$($job.Item.Name), which resumes from its last checkpoint"
+            $job.Process.Kill($true)
+        }
+    }
+}
+
+$pending = @($items | Where-Object { -not (Test-Passed $_) })
+$failedNames = @(Get-ChildItem -LiteralPath $failureDir -Filter *.json -ErrorAction SilentlyContinue | ForEach-Object BaseName)
+Write-Json (Join-Path $RunDir 'summary.json') ([ordered]@{
+    model = $model; commit = $head; traces = $items.Count; passed = $items.Count - $pending.Count
+    failed = $failedNames; pending = @($pending | ForEach-Object Name)
+    elapsed_seconds = [int]$clock.Elapsed.TotalSeconds; ended = [DateTimeOffset]::UtcNow.ToString('o')
+})
+Log "mr2: finished passed=$($items.Count - $pending.Count)/$($items.Count) failed=$($failedNames.Count) stopped=$stopped elapsed=$([int]$clock.Elapsed.TotalSeconds)s summary=$(Join-Path $RunDir 'summary.json')"
+if ($failedNames.Count -gt 0) { exit 1 }
+if ($pending.Count -gt 0) { exit 3 }
+exit 0

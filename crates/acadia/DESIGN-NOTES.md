@@ -3222,6 +3222,37 @@ states. That is worth doing once a header makes one entry per path cost more tha
 set, which is when SR-2 in [CHECKLIST.md](CHECKLIST.md) is taken up. Rationale is in
 [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#carried-snapshots-are-sparse).
 
+## <a id="the-full-durability-run-checks-long-traces-outside-the-tests"></a>The full durability run checks long traces outside the tests, 2026-12-29
+
+The full run of [automatic durability traces](#automatic-durability-traces-sample-per-test-process)
+is [run-mr2-durability.ps1](../../tools/run-mr2-durability.ps1). It runs the test suite with every
+trace selected and `ACADIA_DURABILITY_EXPORT` naming a directory. A trace short enough for the DFS
+cross-check is checked when its filesystem is dropped, as without the setting; a longer one, whose
+automatic check is BFS alone, is written to the directory instead, beside the TLC configuration the
+automatic check would use, which the Rust runner generates in both cases. The script then checks
+each written trace with [run-tlc-resumable.ps1](../../tools/run-tlc-resumable.ps1): one TLC worker,
+the same JVM settings, checkpoints, longest traces first, a fixed number at a time.
+
+Checking outside the test process is what makes the run resumable. A trace exists only in its
+test's memory, so a check run at drop cannot survive an interruption, and the longest traces take
+hours. Written to disk, a trace is fixed: a ledger records each trace that passed, keyed by a
+digest of the trace with its recorder's name blanked and by a digest of the TLC jar and every spec
+module, and an interrupted check resumes from its last completed checkpoint. A marker file stops
+the run at the checks' next checkpoints. The evidence is the same check: the same model,
+configuration and search, with BFS's postcondition requiring every event to be consumed.
+Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#the-full-durability-run-checks-long-traces-outside-the-tests).
+
+## <a id="memfs-value-decoding-is-not-deeply-recursive"></a>MemFs value decoding is not deeply recursive, 2026-12-29
+
+`Bytes` in [MemFsDurability.tla](spec/MemFsDurability.tla) maps a recorded hex string to its
+tokens as a function over token positions, as `VfsDurabilityTrace` does, and `Zeros` and
+`OutcomeZeros` build a zero fill by halving. TLC spends many Java stack frames on each recursive
+call, and recorded values run to hundreds of bytes, so a definition that recursed once per byte
+overflowed the stack on ordinary canopy traces. The definitions are unchanged in meaning; every
+MemFs configuration keeps its outcome and, where it does not depend on worker scheduling, its
+distinct-state count.
+
 ## <a id="the-vfs-durability-contract-model"></a>The Vfs durability contract model, 2026-12-22
 
 > **SUPERSEDED in part, 2026-12-26, by

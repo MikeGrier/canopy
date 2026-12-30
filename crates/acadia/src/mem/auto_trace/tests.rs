@@ -2,6 +2,57 @@
 
 use super::*;
 
+fn write_trace(dir: &Path, name: &str, source: &str, path: u32) -> PathBuf {
+    let file = dir.join(name);
+    std::fs::write(
+        &file,
+        format!(
+            "{{\"event\":\"Metadata\",\"model\":\"MemFsDurability\",\"source\":\"{source}\",\"seq\":0,\"paths\":[1,2],\"parents\":[{{\"path\":1,\"parent\":0}},{{\"path\":2,\"parent\":0}}],\"moves\":[]}}\n\
+             {{\"model\":\"MemFsDurability\",\"source\":\"{source}\",\"seq\":1,\"event\":\"CreateDir\",\"path\":{path}}}\n"
+        ),
+    )
+    .unwrap();
+    file
+}
+
+#[test]
+fn an_exported_trace_is_named_by_its_content_without_its_recorder() {
+    let tmp = crate::tests::TempDir::new("auto_trace_export");
+    let root = tmp.path().join("exported");
+    let a = write_trace(tmp.path(), "a.ndjson", "memfs-durability-1-1", 1);
+    let b = write_trace(tmp.path(), "b.ndjson", "memfs-durability-2-7", 1);
+    let c = write_trace(tmp.path(), "c.ndjson", "memfs-durability-1-1", 2);
+
+    let first = export(&a, "memfs-durability-1-1", 1, &root).unwrap();
+    let again = export(&b, "memfs-durability-2-7", 1, &root).unwrap();
+    let other = export(&c, "memfs-durability-1-1", 1, &root).unwrap();
+
+    assert_eq!(first, again);
+    assert_ne!(first, other);
+    assert_eq!(
+        std::fs::read_to_string(&first).unwrap(),
+        std::fs::read_to_string(&a).unwrap()
+    );
+    assert_eq!(
+        std::fs::read_to_string(first.with_extension("cfg")).unwrap(),
+        configuration_for(Model::MemFsDurability, &first).unwrap()
+    );
+    let description: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(first.with_extension("json")).unwrap())
+            .unwrap();
+    assert_eq!(description["source"], "memfs-durability-1-1");
+    assert_eq!(description["events"], 1);
+    let names: Vec<String> = std::fs::read_dir(&root)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names.len(), 6, "{names:?}");
+    assert!(
+        names.iter().all(|name| !name.ends_with(".tmp")),
+        "{names:?}"
+    );
+}
+
 #[test]
 fn sampling_settings_are_explicit() {
     assert_eq!(parse_sample("all"), 100);

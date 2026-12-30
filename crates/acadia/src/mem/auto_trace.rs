@@ -1,23 +1,31 @@
 // Copyright (c) Michael Grier.
 
 use std::cell::Cell;
-use std::io::Write;
-use std::path::PathBuf;
-use std::sync::atomic::AtomicU64;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use sha2::{Digest, Sha256};
+
 use super::{Inner, MemFs};
 use crate::model_trace::DurabilityTrace;
-use crate::trace_validation::{Tlc, Verdict, artifact_dir};
+use crate::trace_validation::{
+    Model, Tlc, Verdict, artifact_dir, automatic_bfs_alone, configuration_for, directory,
+    trace_depth,
+};
 
 const DEFAULT_SAMPLE: u8 = 1;
 static CONFIG: OnceLock<Config> = OnceLock::new();
+static EXPORT: OnceLock<Option<PathBuf>> = OnceLock::new();
+static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 static TLC: OnceLock<Option<Tlc>> = OnceLock::new();
 static STATS: Mutex<Stats> = Mutex::new(Stats {
     active: 0,
     queued: 0,
     completed: 0,
+    exported: 0,
     failed: 0,
 });
 static FINISHED: Condvar = Condvar::new();
@@ -68,6 +76,7 @@ struct Stats {
     active: usize,
     queued: usize,
     completed: usize,
+    exported: usize,
     failed: usize,
 }
 
@@ -80,8 +89,8 @@ impl Stats {
             0.0
         };
         let line = format!(
-            "acadia durability progress: {event} source={source} events={events} completed={} active={} queued={} failed={} rate={rate:.2}/min",
-            self.completed, self.active, self.queued, self.failed
+            "acadia durability progress: {event} source={source} events={events} completed={} exported={} active={} queued={} failed={} rate={rate:.2}/min",
+            self.completed, self.exported, self.active, self.queued, self.failed
         );
         report(&line);
         if let Some(path) = std::env::var_os("ACADIA_DURABILITY_PROGRESS") {
@@ -90,9 +99,10 @@ impl Stats {
             let file = dir.join(format!("progress-{}.json", std::process::id()));
             let temp = file.with_extension("tmp");
             let json = format!(
-                "{{\"pid\":{},\"completed\":{},\"active\":{},\"queued\":{},\"failed\":{},\"rate\":{rate:.4}}}\n",
+                "{{\"pid\":{},\"completed\":{},\"exported\":{},\"active\":{},\"queued\":{},\"failed\":{},\"rate\":{rate:.4}}}\n",
                 std::process::id(),
                 self.completed,
+                self.exported,
                 self.active,
                 self.queued,
                 self.failed
@@ -137,6 +147,69 @@ fn parse_sample(value: &str) -> u8 {
 fn report(message: &str) {
     let mut stderr = std::io::stderr().lock();
     writeln!(stderr, "{message}").expect("write durability trace report");
+}
+
+/// The directory `ACADIA_DURABILITY_EXPORT` names, if any. Traces whose automatic check is BFS
+/// alone are written there for a resumable run outside the test process instead of being checked
+/// when their filesystem is dropped.
+fn export_root() -> Option<&'static Path> {
+    EXPORT
+        .get_or_init(|| {
+            let root = directory("ACADIA_DURABILITY_EXPORT");
+            if let Some(root) = &root {
+                report(&format!(
+                    "acadia durability export: traces checked by BFS alone go to {}",
+                    root.display()
+                ));
+            }
+            root
+        })
+        .as_deref()
+}
+
+/// Writes `trace` to `root` as `<name>.ndjson`, beside `<name>.cfg`, the configuration the
+/// automatic check uses, and `<name>.json`, which describes it. The name is a digest of the
+/// trace with its recorder's name blanked, since that name embeds the process id: the same
+/// execution recorded again exports to the same name, so a resumed run recognizes it. The trace
+/// is published last, so a reader that lists traces always finds the configuration beside one.
+fn export(trace: &Path, source: &str, events: usize, root: &Path) -> io::Result<PathBuf> {
+    let text = std::fs::read_to_string(trace)?;
+    let recorder = format!("\"source\":{}", serde_json::to_string(source)?);
+    let digest = Sha256::digest(text.replace(&recorder, "\"source\":\"\"").as_bytes());
+    let name: String = digest
+        .iter()
+        .take(16)
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    std::fs::create_dir_all(root)?;
+    let target = root.join(format!("{name}.ndjson"));
+    if target.exists() {
+        return Ok(target);
+    }
+    let config = configuration_for(Model::MemFsDurability, &target).map_err(io::Error::other)?;
+    let thread = std::thread::current();
+    let description = serde_json::json!({
+        "source": source,
+        "events": events,
+        "thread": thread.name().unwrap_or("unnamed"),
+    });
+    publish(&root.join(format!("{name}.cfg")), config.as_bytes())?;
+    publish(
+        &root.join(format!("{name}.json")),
+        format!("{description}\n").as_bytes(),
+    )?;
+    publish(&target, text.as_bytes())?;
+    Ok(target)
+}
+
+/// Writes `bytes` to a temporary sibling and renames it over `path`, so `path` is never partial.
+fn publish(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let n = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
+    let mut temp = path.as_os_str().to_owned();
+    temp.push(format!(".{}-{n}.tmp", std::process::id()));
+    let temp = PathBuf::from(temp);
+    std::fs::write(&temp, bytes)?;
+    std::fs::rename(&temp, path)
 }
 
 fn config() -> Config {
@@ -239,6 +312,25 @@ fn validate(trace: &DurabilityTrace) {
     trace
         .write_to(&path)
         .expect("write automatic durability trace");
+    if let Some(root) = export_root()
+        && automatic_bfs_alone(trace_depth(&path).expect("measure automatic durability trace"))
+    {
+        let exported = export(&path, &trace.source(), events, root)
+            .expect("export automatic durability trace");
+        std::fs::remove_dir_all(&dir).expect("remove exported automatic durability trace");
+        let mut stats = STATS.lock().unwrap();
+        stats.queued -= 1;
+        stats.exported += 1;
+        let snapshot = *stats;
+        drop(stats);
+        snapshot.report("exported", &trace.source(), events);
+        report(&format!(
+            "acadia durability trace {}: exported {events} events to {}",
+            trace.source(),
+            exported.display()
+        ));
+        return;
+    }
     let started = Instant::now();
     let slot = Slot::take();
     STATS

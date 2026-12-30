@@ -305,7 +305,7 @@ impl Tlc {
             )
         })?;
         let depth = trace_depth(&copied)?;
-        let (search, truncated, code, output) = if automatic && depth > AUTO_DFS_EVENTS {
+        let (search, truncated, code, output) = if automatic && automatic_bfs_alone(depth) {
             let (code, output) = self.run(&dir, &copied, None, model)?;
             (None, false, code, output)
         } else {
@@ -495,6 +495,12 @@ impl Tlc {
         })?;
         Ok((result.status.code(), output))
     }
+}
+
+/// Whether an automatic check of a trace of this depth (from [`trace_depth`]) runs BFS alone,
+/// without the DFS cross-check; BFS's postcondition still requires every event to be consumed.
+pub(super) fn automatic_bfs_alone(depth: i32) -> bool {
+    depth > AUTO_DFS_EVENTS
 }
 
 pub(super) fn trace_depth(trace: &Path) -> Result<i32, String> {

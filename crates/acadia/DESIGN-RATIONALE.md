@@ -1289,6 +1289,33 @@ Measured on the 7,138-path header, worker `a`'s 25-event prefix went from about 
 under a minute, most of it startup, and the full 25,709-event trace passed in two hours while
 sharing the machine with a milestone sweep.
 
+## <a id="the-full-durability-run-checks-long-traces-outside-the-tests"></a>The full durability run checks long traces outside the tests
+
+The canonical decision is
+[DESIGN-NOTES.md](DESIGN-NOTES.md#the-full-durability-run-checks-long-traces-outside-the-tests).
+The engineer asked for the full run to be checkpointed and to report progress. Automatic checks run
+when a filesystem is dropped, inside the test, so a reboot during a two-hour check lost it, and with
+it every check of the run, since the test suite would run again from the start.
+
+Alternatives considered:
+
+- Checkpoint inside the Rust runner: keep the check at drop, give TLC a persistent state directory
+  per trace and recover it on the next run. A concurrent test can record a different trace on each
+  run, so a resumed check might not match its checkpoint, and the resumable runner's manifest and
+  checkpoint validation would have to be rebuilt in Rust.
+- Export every trace, short ones too, and check all of them in the script. The short ones keep the
+  DFS cross-check the Rust runner gives them, which the script would have to reimplement; they are
+  cheap, so they stay in process.
+
+Writing the configuration from the Rust runner rather than the script keeps one source for what is
+checked. A smoke run found that MemFs's recursive `Bytes` overflowed TLC's stack on a 124-event
+canopy trace, before and after the sparse encoding alike, so the in-process check had the same
+defect; that is the decision
+[MemFs value decoding is not deeply recursive](DESIGN-NOTES.md#memfs-value-decoding-is-not-deeply-recursive).
+A run over `canopy_m3`'s four stress traces exported them in seconds, passed the shortest, stopped
+the three long ones at their checkpoints when the marker appeared, and resumed them from those
+checkpoints on the next invocation.
+
 ## <a id="the-abstract-durability-state"></a>The abstract durability state
 
 The canonical decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#the-vfs-durability-contract-model).

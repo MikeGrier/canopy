@@ -20,8 +20,12 @@ StartsWith(prefix, value) ==
 
 ByteLength(value) == IF Len(value) = 1 THEN 1 ELSE Len(value) \div 2
 
+\* Halving keeps the recursion depth at log2(n), so a large extension cannot overflow TLC's stack.
 RECURSIVE OutcomeZeros(_)
-OutcomeZeros(n) == IF n = 0 THEN "" ELSE "00" \o OutcomeZeros(n - 1)
+OutcomeZeros(n) ==
+    IF n = 0 THEN ""
+    ELSE LET half == OutcomeZeros(n \div 2)
+         IN half \o half \o (IF n % 2 = 1 THEN "00" ELSE "")
 
 Data(choice, current, old, pending, values) ==
     LET live == IF current = NoData THEN "" ELSE current

@@ -158,14 +158,14 @@ SnapshotInodes(snapshots) == UNION {Nodes(snapshots[p]) : p \in DOMAIN snapshots
 Keep(data, used) == [i \in Inodes |-> IF i \in used THEN data[i] ELSE None]
 ReadData(data, inode) == IF data[inode] = None THEN "" ELSE data[inode]
 
-RECURSIVE Bytes(_)
+\* One token per pair of hex digits, a final odd digit its own token. A function over token
+\* positions, not a recursion: TLC spends many stack frames per recursive call, and recorded values
+\* run to hundreds of bytes.
 \* @type: (Str) => Seq(Str);
 Bytes(value) ==
-    IF value = "" THEN <<>>
-    ELSE LET size == IF Len(value) = 1 THEN 1 ELSE 2
-             token == SubSeq(value, 1, size)
-         IN <<IF token = "00" THEN "0" ELSE token>> \o
-            IF size = Len(value) THEN <<>> ELSE Bytes(SubSeq(value, size + 1, Len(value)))
+    [i \in 1..((Len(value) + 1) \div 2) |->
+        LET token == SubSeq(value, 2 * i - 1, IF 2 * i <= Len(value) THEN 2 * i ELSE 2 * i - 1)
+        IN IF token = "00" THEN "0" ELSE token]
 ContractValues == {<<>>, <<"0">>} \cup {Bytes(value) : value \in Values}
 
 ProjectedLive == abstractLive
@@ -386,8 +386,12 @@ AppendFile(p, suffix, value) ==
          /\ AppendFileAt(p, suffix, value, Fresh)
     ELSE AppendFileAt(p, suffix, value, 0)
 
+\* Halving keeps the recursion depth at log2(n), so a large extension cannot overflow TLC's stack.
 RECURSIVE Zeros(_)
-Zeros(n) == IF n = 0 THEN "" ELSE "00" \o Zeros(n - 1)
+Zeros(n) ==
+    IF n = 0 THEN ""
+    ELSE LET half == Zeros(n \div 2)
+         IN half \o half \o (IF n % 2 = 1 THEN "00" ELSE "")
 
 TruncateFile(p, len, value) ==
     /\ live[p].kind = "file"
