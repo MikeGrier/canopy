@@ -1985,3 +1985,22 @@ Both trace formats record `Rename` for one existing model path; it is not a conf
 The MemFs and Windows OsFs tests replay it and later operations under both spellings against TLC.
 The decision is in
 [DESIGN-NOTES.md](DESIGN-NOTES.md#spelling-only-renames-are-one-path-in-durability-traces).
+
+## Moved 2026-12-29 -- M3E trace checking at full scale
+
+### <a id="mr-25"></a>MR-2.5 -- Built trace tables once per TLC run: constant caching on every launch, a sorted parent search, one-pass header checks. *(completed 2026-12-29 14:14:45 -05:00)*
+
+The decision is in
+[DESIGN-NOTES.md](DESIGN-NOTES.md#trace-tables-are-built-once-per-tlc-run).
+
+### <a id="mr-26"></a>MR-2.6 -- Computed the durability contract's path relations per use, so TLC no longer rebuilds them inside MemFs's contract instance. *(completed 2026-12-29 16:16:02 -05:00)*
+
+The decision is in
+[DESIGN-NOTES.md](DESIGN-NOTES.md#the-contract-computes-path-relations-per-use).
+
+### <a id="mr-27"></a>MR-2.7 -- Encoded MemFs's carried snapshots sparsely, so a state grows with the snapshots in flight rather than Paths x Paths. *(completed 2026-12-29 19:07:36 -05:00)*
+
+The decision is in [DESIGN-NOTES.md](DESIGN-NOTES.md#carried-snapshots-are-sparse). The
+encoding is a renaming of states: every MemFs configuration kept its outcome, and its distinct-state
+count where that count does not depend on worker scheduling. With it, the full 25,709-event MemFs
+trace on the 7,138-path header checks end to end, which it could not before.

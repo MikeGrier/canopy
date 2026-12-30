@@ -29,32 +29,11 @@ model refines and `OsFs` is verified against, with the theorems canopy relies on
 
 - [x] **MR-2.4** -- Stop timed workers at the next checkpoint using a marker removed on start.
 
-- [x] **MR-2.5** -- TLC spends hours before its first state on a 7,138-path trace header. A
-  configuration that substitutes a definition for a constant (`ParentTable <- TraceParents`) is
-  re-evaluated at every reference unless TLC's `aggressiveConstantCaching` is set, and
-  `TraceParents` filtered, rebuilt and sorted every parent entry for each path. Launch TLC with
-  constant caching from every runner (the PowerShell tools through `Get-TlcJvmArguments`, and the
-  Rust trace validator), build `TraceParents` in `MemFsDurabilityTrace` and `VfsDurabilityTrace`
-  by one native sort and a binary search per path, and check the header's shape in one pass.
-  Measure TLC's startup on the M3E headers before relaunching the workers.
+- [x] **MR-2.5** -- Built trace tables once per TLC run: constant caching on every launch, a sorted parent search, one-pass header checks. -> [completed 2026-12-29](COMPLETED-CHECKLIST.md#mr-25)
 
-- [x] **MR-2.6** -- `MemFsDurability` checks each action against an `INSTANCE` of the public
-  contract whose substitutions include state variables, and TLC does not cache that instance's
-  derived tables (`ChildrenOf`, `AncestorsOf`, `BelowOf`): on a 7,138-path header a single
-  `SyncDir` rebuilds them for minutes. Restate the contract's path relations so that they need no
-  caching: compute `Children` and `Ancestors` per use, test subtree membership per path with
-  `Under`, decide per path whether a directory sync discards it, re-prove the contract's theorems
-  with TLAPS, and re-measure the M3E workers
-  ([DESIGN-NOTES.md](DESIGN-NOTES.md#the-contract-computes-path-relations-per-use)).
+- [x] **MR-2.6** -- Computed the durability contract's path relations per use, so TLC no longer rebuilds them inside MemFs's contract instance. -> [completed 2026-12-29](COMPLETED-CHECKLIST.md#mr-26)
 
-- [ ] **MR-2.7** -- `MemFsDurability`'s `carried` maps every path to a snapshot that is itself a
-  function over every path, so each state TLC generates fingerprints a Paths x Paths table and
-  `SnapshotEmpty` scans every path; on a 7,138-path header MemFs worker `a` advances about five
-  states a minute, which puts the full 25,709-event trace out of reach. **BLOCKER:** a
-  design decision on the implementation model's state. A sparse representation (a snapshot as a
-  function over only the paths it records, or `carried` over only the paths that carry one)
-  changes `MemFsDurability`'s variables and every action that reads them, and with them the
-  quotient and trace modules built on it. Decide with the engineer.
+- [x] **MR-2.7** -- Encoded MemFs's carried snapshots sparsely, so a state grows with the snapshots in flight rather than Paths x Paths. -> [completed 2026-12-29](COMPLETED-CHECKLIST.md#mr-27)
 
 ## Gated -- waiting on infrastructure this checklist does not provide
 
@@ -89,3 +68,10 @@ model refines and `OsFs` is verified against, with the theorems canopy relies on
   what its properties read), smaller configurations that reach the same rules, or other
   reductions, and re-tier any configuration whose cost stays in hours. Its run time was accepted
   as it is at the M3P boundary.
+
+- [ ] **SR-2** -- Encode `MemFsDurability`'s per-path state (`live`, `durable`) as the namespace
+  on entry to the trace plus a compacted overlay of the paths that differ from it, one entry per
+  differing path and none for a path back at its base value, so that a state's size follows the
+  working set rather than the header. Gated on a trace header large enough that one entry per
+  header path costs more per state than the working set does; until then the per-path encoding is
+  the cheaper one ([DESIGN-NOTES.md](DESIGN-NOTES.md#carried-snapshots-are-sparse)).

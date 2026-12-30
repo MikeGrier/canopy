@@ -598,8 +598,8 @@ ScenarioExpected ==
         /\ liveData[live[12].inode] = "A"
         /\ live[8] = Absent
     /\ (Scenario = "rename-recreate-source" /\ steps = 9) =>
-        /\ carried[8] = NoSnapshot /\ carried[9] = NoSnapshot
-        /\ carried[11][11] = Directory /\ carried[11][12].kind = "file"
+        /\ CarriedAt(8) = NoSnapshot /\ CarriedAt(9) = NoSnapshot
+        /\ SnapshotAt(CarriedAt(11), 11) = Directory /\ SnapshotAt(CarriedAt(11), 12).kind = "file"
     /\ (Scenario = "rename-recreate-source" /\ steps = 13) =>
         /\ live[6] = Directory /\ live[11] = Directory /\ live[12].kind = "file"
         /\ liveData[live[12].inode] = "A"

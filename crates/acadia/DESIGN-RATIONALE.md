@@ -1255,6 +1255,40 @@ trace checked in 28 minutes, against 33 with the tabulated contract, while shari
 a TLAPS run. What remains for MemFs is the
 implementation model's own state, recorded separately as a blocked checklist item.
 
+## <a id="carried-snapshots-are-sparse"></a>Carried snapshots are sparse
+
+The canonical decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#carried-snapshots-are-sparse).
+With the contract's relations computed per use, MemFs worker `a` checked about five states a
+minute on the 7,138-path header, and thread dumps showed TLC fingerprinting `carried`: every path
+mapped to a snapshot over every path, about fifty million entries per state.
+
+The engineer framed the remedy as a log-based store: a base, the namespace on entry, and a log
+of changes consulted before it, small for a simulation. `carried` is already such a log in
+substance, since it holds only what renames have put in flight; the Rust `MemFs` keeps it as a
+map from path to subtree. The model's dense encoding was the outlier.
+
+Alternatives considered:
+
+- Sparse snapshots under a dense `carried`. It removes the quadratic term but keeps one empty
+  snapshot per path in every state, for no benefit over a sparse `carried`.
+- An append-only change log. Its size follows the trace's history, and TLC would see two
+  histories that reach one namespace as different states; a compacted overlay has neither
+  problem.
+- Restating `live` and `durable` as base plus overlay now. Sound, but they cost one entry per
+  path, which the public trace, with state of the same size, checks at hundreds of states a
+  minute; the change waits for a header that makes them the cost, as SR-2.
+
+The equivalence was checked by state counts. Every item-tier MemFs configuration that passes
+reached the same distinct-state count as before, and the other milestone configurations matched
+their recorded counts. Two kinds of count depend on worker scheduling and were compared single-threaded
+under both encodings instead, where they agreed exactly: witnesses, which stop at their first
+violation, and the three-path quotient, whose `VIEW` merges states that still differ underneath,
+so which one is kept depends on which a worker reaches first.
+
+Measured on the 7,138-path header, worker `a`'s 25-event prefix went from about six minutes to
+under a minute, most of it startup, and the full 25,709-event trace passed in two hours while
+sharing the machine with a milestone sweep.
+
 ## <a id="the-abstract-durability-state"></a>The abstract durability state
 
 The canonical decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#the-vfs-durability-contract-model).

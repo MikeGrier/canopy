@@ -51,7 +51,18 @@ MaxValueBytes == CHOOSE n \in {Len(value) \div 2 : value \in Values} :
 Node == {Absent, Directory} \cup
        {[kind |-> "file", inode |-> inode] : inode \in Inodes}
 None == "none"
-NoSnapshot == [p \in Paths |-> Absent]
+\* A snapshot records only the paths it names, so its domain is exactly the paths whose node is
+\* not Absent; carried records only the paths that carry a non-empty snapshot. Both encodings are
+\* canonical, so equal states have equal values, and their size follows the snapshots in flight
+\* rather than Paths x Paths.
+NoSnapshot == [p \in {} |-> Absent]
+NoCarried == [p \in {} |-> NoSnapshot]
+SnapshotAt(snapshot, p) == IF p \in DOMAIN snapshot THEN snapshot[p] ELSE Absent
+SnapshotEmpty(snapshot) == DOMAIN snapshot = {}
+\* The snapshot of F over S, recording the paths where F names something.
+Recorded(S, F(_)) == [p \in {q \in S : F(q) # Absent} |-> F(p)]
+\* The carried snapshots F over S, keeping the paths whose snapshot is not empty.
+Carrying(S, F(_)) == [p \in {q \in S : ~SnapshotEmpty(F(q))} |-> F(p)]
 
 VARIABLES
     \* @type: Int -> {kind: Str, inode: Int};
@@ -127,30 +138,23 @@ ExtendedMoves == DefaultMoves \cup {
     [from |-> 3, to |-> 2, pairs |-> {[old |-> 3, new |-> 2]}]
 }
 
-PresentSubtree(root, state) == [p \in Paths |->
-    IF p \in Below(root) THEN state[p] ELSE Absent]
+PresentSubtree(root, state) == Recorded(Below(root), LAMBDA p : state[p])
 
-Rebase(snapshot, move) == [p \in Paths |->
-    IF \E pair \in move.pairs : pair.old = p
-    THEN LET pair == CHOOSE pair \in move.pairs : pair.old = p
-         IN snapshot[pair.new]
-    ELSE Absent]
+Rebase(snapshot, move) == Recorded({pair.old : pair \in move.pairs}, LAMBDA p :
+    SnapshotAt(snapshot, (CHOOSE pair \in move.pairs : pair.old = p).new))
+
+CarriedAt(p) == IF p \in DOMAIN carried THEN carried[p] ELSE NoSnapshot
 
 MoveSnapshot(from, move) ==
-    LET old == IF \E p \in Paths : carried[from][p] # Absent
-               THEN carried[from]
+    LET old == IF ~SnapshotEmpty(CarriedAt(from))
+               THEN CarriedAt(from)
                ELSE IF durable[from] = Directory /\ \A a \in Ancestors(from) \cup {from} : a \notin replaced
                     THEN PresentSubtree(from, durable) ELSE NoSnapshot
-    IN [p \in Paths |->
-        IF \E pair \in move.pairs : pair.new = p
-        THEN LET pair == CHOOSE pair \in move.pairs : pair.new = p
-             IN old[pair.old]
-        ELSE Absent]
+    IN Recorded({pair.new : pair \in move.pairs}, LAMBDA p :
+        SnapshotAt(old, (CHOOSE pair \in move.pairs : pair.new = p).old))
 
-SnapshotEmpty(snapshot) == \A p \in Paths : snapshot[p] = Absent
-
-Nodes(state) == UNION {IF state[p].kind = "file" THEN {state[p].inode} ELSE {} : p \in Paths}
-SnapshotInodes(snapshots) == UNION {Nodes(snapshots[p]) : p \in Paths}
+Nodes(state) == UNION {IF state[p].kind = "file" THEN {state[p].inode} ELSE {} : p \in DOMAIN state}
+SnapshotInodes(snapshots) == UNION {Nodes(snapshots[p]) : p \in DOMAIN snapshots}
 Keep(data, used) == [i \in Inodes |-> IF i \in used THEN data[i] ELSE None]
 ReadData(data, inode) == IF data[inode] = None THEN "" ELSE data[inode]
 
@@ -186,12 +190,12 @@ Vfs == INSTANCE VfsDurability WITH
     same <- ProjectedSame,
     staging <- ProjectedStaging
 
-CarriedCandidates(p) == {a \in Ancestors(p) : carried[a][p] # Absent}
+CarriedCandidates(p) == {a \in Ancestors(p) : SnapshotAt(CarriedAt(a), p) # Absent}
 EffectiveDurable(p) ==
     IF durable[p] # Absent \/ CarriedCandidates(p) = {} THEN durable[p]
     ELSE LET a == CHOOSE a \in CarriedCandidates(p) :
                     \A b \in CarriedCandidates(p) : Cardinality(Ancestors(b)) <= Cardinality(Ancestors(a))
-         IN carried[a][p]
+         IN SnapshotAt(CarriedAt(a), p)
 
 NodeKindsMatch(abstract, concrete) == abstract.kind = concrete.kind
 NodeDataMatches(abstract, concrete, data) ==
@@ -253,7 +257,7 @@ Init ==
     /\ durable = [p \in Paths |-> Absent]
     /\ liveData = [i \in Inodes |-> None]
     /\ durableData = [i \in Inodes |-> None]
-    /\ carried = [p \in Paths |-> NoSnapshot]
+    /\ carried = NoCarried
     /\ replaced = {}
     /\ Vfs!Init
 
@@ -275,8 +279,9 @@ SiblingSwap == Paths = {1, 2, 3} /\ Parent(1) = 0 /\ Parent(2) = 1 /\ Parent(3) 
 OccurrenceKeys(i, swapped) ==
     {<<ViewPath(p, swapped), "live", 0>> : p \in {q \in Paths : live[q].kind = "file" /\ live[q].inode = i}}
     \cup {<<ViewPath(p, swapped), "durable", 0>> : p \in {q \in Paths : durable[q].kind = "file" /\ durable[q].inode = i}}
-    \cup {<<ViewPath(pair[2], swapped), "carried", ViewPath(pair[1], swapped)>> : pair \in {x \in Paths \X Paths :
-        carried[x[1]][x[2]].kind = "file" /\ carried[x[1]][x[2]].inode = i}}
+    \cup {<<ViewPath(pair[2], swapped), "carried", ViewPath(pair[1], swapped)>> :
+        pair \in {x \in UNION {{a} \X DOMAIN carried[a] : a \in DOMAIN carried} :
+            carried[x[1]][x[2]].kind = "file" /\ carried[x[1]][x[2]].inode = i}}
 RoleRank(role) == CASE role = "live" -> 0 [] role = "durable" -> 1 [] OTHER -> 2
 KeyBefore(a, b) ==
     a[1] < b[1] \/ (a[1] = b[1] /\ (RoleRank(a[2]) < RoleRank(b[2]) \/
@@ -288,12 +293,15 @@ CanonicalInodeIn(i, swapped) == 1 + Cardinality({j \in ReferencedInodes :
 CanonicalInode(i) == CanonicalInodeIn(i, FALSE)
 CanonicalNode(node, swapped) == IF node.kind = "file" THEN File(CanonicalInodeIn(node.inode, swapped)) ELSE node
 CanonicalTree(tree, swapped) == [p \in Paths |-> CanonicalNode(tree[ViewPath(p, swapped)], swapped)]
-CanonicalCarried(swapped) == [a \in Paths |-> [p \in Paths |-> CanonicalNode(carried[ViewPath(a, swapped)][ViewPath(p, swapped)], swapped)]]
+CanonicalCarried(swapped) == [a \in {ViewPath(b, swapped) : b \in DOMAIN carried} |->
+    LET snapshot == carried[ViewPath(a, swapped)]
+    IN [p \in {ViewPath(q, swapped) : q \in DOMAIN snapshot} |->
+        CanonicalNode(snapshot[ViewPath(p, swapped)], swapped)]]
 CanonicalData(data, swapped) == {<<CanonicalInodeIn(i, swapped), data[i]>> : i \in ReferencedInodes}
 ViewMap(state, swapped) == [p \in Paths |-> state[ViewPath(p, swapped)]]
 \* No live or effective durable name or carried snapshot remains at or below the path.
 QuotientPathEmpty(p) ==
-    \A q \in Below(p) : live[q] = Absent /\ EffectiveDurable(q) = Absent /\ SnapshotEmpty(carried[q])
+    \A q \in Below(p) : live[q] = Absent /\ EffectiveDurable(q) = Absent /\ SnapshotEmpty(CarriedAt(q))
 PendingKey(pending) == [p \in Paths |->
     IF pending[p] = "remove" /\ QuotientPathEmpty(p) THEN "none" ELSE pending[p]]
 SyncedKey(synced) == [p \in Paths |-> IF QuotientPathEmpty(p) THEN Vfs!NoData ELSE synced[p]]
@@ -325,7 +333,7 @@ QuotientPreservesIdentity == \A i, j \in ReferencedInodes :
 QuotientUsesSiblingSwap == SiblingSwap /\ QuotientPreservesIdentity
 
 Materialize(root, snapshot, state) == [p \in Paths |->
-    IF p \in Below(root) THEN snapshot[p]
+    IF p \in Below(root) THEN SnapshotAt(snapshot, p)
     ELSE state[p]]
 
 MarkReplaced(p) ==
@@ -333,7 +341,7 @@ MarkReplaced(p) ==
 
 DropCarriedUnder(p) ==
     IF Control = "removal-keeps-carried" THEN carried
-    ELSE [q \in Paths |-> IF q \in Below(p) THEN NoSnapshot ELSE carried[q]]
+    ELSE [q \in DOMAIN carried \ Below(p) |-> carried[q]]
 
 ParentLive(parent) == IF parent = 0 THEN TRUE ELSE live[parent] = Directory
 
@@ -487,14 +495,14 @@ RemoveSubtree(state, root) == [p \in Paths |->
     IF p \in Below(root) THEN Absent ELSE state[p]]
 
 PlaceSnapshot(root, snapshot, state) == [p \in Paths |->
-    IF p \in Below(root) /\ snapshot[p] # Absent THEN snapshot[p] ELSE
+    IF p \in Below(root) /\ SnapshotAt(snapshot, p) # Absent THEN SnapshotAt(snapshot, p) ELSE
     IF p \in Below(root) THEN Absent ELSE state[p]]
 
 BaseForChild(p) ==
     IF Control = "rename-loses-carried"
     THEN NoSnapshot
-    ELSE IF ~SnapshotEmpty(carried[p])
-    THEN carried[p]
+    ELSE IF ~SnapshotEmpty(CarriedAt(p))
+    THEN CarriedAt(p)
     ELSE IF durable[p] = Directory /\ p \notin replaced
     THEN PresentSubtree(p, durable)
     ELSE NoSnapshot
@@ -505,7 +513,7 @@ ReplacedBelow(p, q) ==
     \E child \in DirectChildren(p) :
         /\ live[child] = Directory
         /\ child \in replaced
-        /\ SnapshotEmpty(carried[child])
+        /\ SnapshotEmpty(CarriedAt(child))
         /\ q # child
         /\ q \in Below(child)
 
@@ -520,7 +528,7 @@ SnapshotBelow(p, q) ==
         /\ live[child] = Directory
         /\ q \in Below(child)
         /\ ~SnapshotEmpty(BaseForChild(child))
-    IN BaseForChild(child)[q]
+    IN SnapshotAt(BaseForChild(child), q)
 
 ClearedBelow(p, q) ==
     \E child \in DirectChildren(p) :
@@ -534,7 +542,7 @@ SyncedEntry(p, q) ==
           IF Control = "dir-fsync-fails-to-name" THEN durable[q]
           ELSE IF live[q] = Absent THEN Absent
           ELSE IF live[q] = Directory THEN
-              IF ~SnapshotEmpty(BaseForChild(q)) THEN BaseForChild(q)[q] ELSE Directory
+              IF ~SnapshotEmpty(BaseForChild(q)) THEN SnapshotAt(BaseForChild(q), q) ELSE Directory
           ELSE live[q]
       [] ClearedBelow(p, q) -> Absent
       [] ReplacedBelow(p, q) -> Absent
@@ -555,26 +563,30 @@ RefreshedBelow(p, q) ==
         /\ live[child] = Directory
         /\ q \in Below(child)
         /\ ~SnapshotEmpty(BaseForChild(child))
-    IN BaseForChild(child)[q]
+    IN SnapshotAt(BaseForChild(child), q)
 
-RefreshedSnapshot(p) == [q \in Paths |->
+\* Every path the refreshed snapshot can name lies below p or in p's own carried snapshot.
+RefreshedSnapshot(p) == Recorded(Below(p) \cup DOMAIN CarriedAt(p), LAMBDA q :
     IF q = p THEN Directory
     ELSE IF Parent(q) = p THEN live[q]
     ELSE IF RefreshedHasBelow(p, q) THEN RefreshedBelow(p, q)
-    ELSE IF carried[p][q] # Absent THEN carried[p][q]
-    ELSE Absent]
+    ELSE SnapshotAt(CarriedAt(p), q))
+
+\* carried with p's snapshot replaced; an empty snapshot leaves p carrying nothing.
+WithCarried(p, snapshot) ==
+    LET rest == [q \in DOMAIN carried \ {p} |-> carried[q]]
+    IN IF SnapshotEmpty(snapshot) THEN rest ELSE (p :> snapshot) @@ rest
 
 SyncIntoCarried(p) ==
     /\ OwnNeedsCarried(p)
-    /\ carried' = [carried EXCEPT ![p] = RefreshedSnapshot(p)]
+    /\ carried' = WithCarried(p, RefreshedSnapshot(p))
     /\ durableData' = Keep(durableData, Nodes(live) \cup DurableInodes(durable, carried'))
     /\ UNCHANGED <<live, durable, liveData, replaced>>
 
 SyncIntoDurable(p) ==
     /\ ~OwnNeedsCarried(p)
     /\ durable' = [q \in Paths |-> SyncedEntry(p, q)]
-    /\ carried' = [q \in Paths |->
-        IF q \in DirectChildren(p) THEN NoSnapshot ELSE carried[q]]
+    /\ carried' = [q \in DOMAIN carried \ DirectChildren(p) |-> carried[q]]
     /\ replaced' = replaced \ {q \in Paths : q = p \/ Parent(q) = p}
     /\ durableData' = Keep(durableData, Nodes(live) \cup DurableInodes(durable', carried'))
     /\ UNCHANGED <<live, liveData>>
@@ -587,14 +599,17 @@ CompatibleDestination(source, destination) ==
     IF Control = "rename-ignores-kind" THEN destination \in {Absent, Directory}
     ELSE destination = Absent \/ destination.kind = source.kind
 
-MovedCarried(move, captured) == [q \in Paths |->
-    IF \E pair \in move.pairs : pair.new = q
-    THEN LET pair == CHOOSE pair \in move.pairs : pair.new = q
-         IN IF pair.old = move.from THEN captured
-            ELSE IF ~SnapshotEmpty(carried[pair.old]) THEN MoveSnapshot(pair.old, move)
-            ELSE NoSnapshot
-    ELSE IF q \in Below(move.from) \/ q \in Below(move.to) THEN NoSnapshot
-    ELSE carried[q]]
+\* A placed path takes the snapshot its source carried; every other path in the source or
+\* destination subtree loses its own.
+MovedCarried(move, captured) ==
+    Carrying({pair.new : pair \in move.pairs} \cup (DOMAIN carried \ (Below(move.from) \cup Below(move.to))),
+        LAMBDA q :
+            IF \E pair \in move.pairs : pair.new = q
+            THEN LET pair == CHOOSE pair \in move.pairs : pair.new = q
+                 IN IF pair.old = move.from THEN captured
+                    ELSE IF ~SnapshotEmpty(CarriedAt(pair.old)) THEN MoveSnapshot(pair.old, move)
+                    ELSE NoSnapshot
+            ELSE carried[q])
 
 Move(move) ==
     /\ move \in Moves
@@ -623,7 +638,7 @@ Move(move) ==
 
 Crash ==
     /\ live' = IF Control = "crash-keeps-live" THEN live ELSE durable
-    /\ carried' = [p \in Paths |-> NoSnapshot]
+    /\ carried' = NoCarried
     /\ replaced' = {}
     /\ liveData' = IF Control = "crash-keeps-live" THEN Keep(liveData, Nodes(live'))
                    ELSE [i \in Inodes |->
@@ -656,7 +671,7 @@ CrashOutcome(choice) ==
           /\ durable' = selected
           /\ \E data \in OutcomeData(choice, selected) :
                 liveData' = data /\ durableData' = data
-    /\ carried' = [p \in Paths |-> NoSnapshot]
+    /\ carried' = NoCarried
     /\ replaced' = {}
 
 Next ==
@@ -724,7 +739,17 @@ DataTyped ==
 InodesTyped ==
     /\ \A p \in Paths : live[p].kind = "file" => live[p].inode \in Inodes
     /\ \A p \in Paths : durable[p].kind = "file" => durable[p].inode \in Inodes
-    /\ \A p, q \in Paths : carried[p][q].kind = "file" => carried[p][q].inode \in Inodes
+    /\ \A a \in DOMAIN carried : \A q \in DOMAIN carried[a] :
+        carried[a][q].kind = "file" => carried[a][q].inode \in Inodes
+
+\* Audience: internal. A carried snapshot names only paths with a node, and carried names only
+\* paths with a non-empty snapshot, so each state has one encoding.
+CarriedSparse ==
+    /\ DOMAIN carried \subseteq Paths
+    /\ \A a \in DOMAIN carried :
+        /\ ~SnapshotEmpty(carried[a])
+        /\ DOMAIN carried[a] \subseteq Paths
+        /\ \A q \in DOMAIN carried[a] : carried[a][q] # Absent
 
 \* Audience: internal.
 DurableDataOwned ==
@@ -734,7 +759,7 @@ DurableDataOwned ==
 \* Audience: internal. A removed last live name drops its live bytes.
 NoOrphanLiveData == \A i \in Inodes : liveData[i] # None => i \in Nodes(live)
 
-TypeOK == LiveAndDurableTyped /\ DataTyped /\ InodesTyped /\ DurableDataOwned
+TypeOK == LiveAndDurableTyped /\ DataTyped /\ InodesTyped /\ DurableDataOwned /\ CarriedSparse
 
 \* Checker-only bound for the larger topology; the relation itself is finite without it.
 WithinSix == TLCGet("level") <= 6
@@ -758,7 +783,7 @@ Witness_DoubleNameAfterCrash ==
 Witness_FileReplacedByDirectory ==
     ~\E p \in Paths : live[p] = Directory /\ durable[p].kind = "file"
 
-Witness_CarriedMove == ~\E p \in Paths : ~SnapshotEmpty(carried[p])
+Witness_CarriedMove == DOMAIN carried = {}
 
 Witness_UnknownNameSurvivesCrash == ~\A p \in Paths : live[p] = durable[p]
 

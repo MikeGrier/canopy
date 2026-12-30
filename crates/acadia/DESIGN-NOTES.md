@@ -3196,6 +3196,32 @@ and starts in a few, where the tabulated contract needed about three quarters of
 Rationale is in
 [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#the-contract-computes-path-relations-per-use).
 
+## <a id="carried-snapshots-are-sparse"></a>Carried snapshots are sparse, 2026-12-29
+
+`carried` in [MemFsDurability.tla](spec/MemFsDurability.tla) is in-flight durable state: MemFs
+tracks directories by path, so a renamed directory's durable subtree is held at its new name
+until a sync places it, or a removal drops it. The model encodes it as the Rust `MemFs` does,
+sparsely. A snapshot is a function over exactly the paths it records with a node other than
+`Absent`, and `carried` is a function over exactly the paths that carry a non-empty snapshot.
+`SnapshotAt` and `CarriedAt` read them with `Absent` and the empty snapshot as defaults, and
+`Recorded` and `Carrying` build them, dropping what would be empty.
+
+The encoding is canonical, which TLC needs: it identifies states by their values, so two
+encodings of one state would be two states. `CarriedSparse`, part of `TypeOK`, checks it. The
+encoding is a renaming of states, not a change to the model: every MemFs configuration keeps its
+outcome, and its distinct-state count wherever that count does not depend on how TLC's workers
+are scheduled. A state's `carried` now grows with the directories renamed and not yet synced,
+and their subtrees, rather than with Paths x Paths; on the 7,138-path M3E header the full
+25,709-event MemFs trace checks end to end in about two hours.
+
+The rest of the per-path state keeps one entry per header path. It can be restated as the
+namespace on entry plus a compacted overlay, one entry per path that differs from its base value
+and none for a path returned to it; an append-only log of changes would not do, since its size
+follows the history rather than the working set and two histories of one namespace would be two
+states. That is worth doing once a header makes one entry per path cost more than the working
+set, which is when SR-2 in [CHECKLIST.md](CHECKLIST.md) is taken up. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#carried-snapshots-are-sparse).
+
 ## <a id="the-vfs-durability-contract-model"></a>The Vfs durability contract model, 2026-12-22
 
 > **SUPERSEDED in part, 2026-12-26, by
