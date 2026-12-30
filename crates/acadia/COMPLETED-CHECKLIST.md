@@ -2043,3 +2043,14 @@ value; a revert probe confirmed it does not fork, so it is unchanged. The regres
 `a_crash_outcome_over_many_directories_is_checked_without_forking` stalls when the old
 `CrashOutcomeWith` check is restored, and the canopy crash-boundary trace whose step stalled for
 hours now reaches its crash outcome in seconds, where MR-2.17's missing event rejects it.
+
+### <a id="mr-217"></a>MR-2.17 -- Recorded the creation of a lock's file in MemFs's durability trace. *(completed 2026-12-30 16:46:08 -05:00)*
+
+`create_if_absent` in [locks.rs](src/mem/locks.rs) records a `CreateFile` with empty contents, as
+`write` does for a new file. The test `opening_a_lock_records_the_creation_of_its_file` fails
+without it and, with it, has TLC accept a trace in which a lock's file is created, its parent is
+synced and a crash keeps it. The canopy crash-boundary trace that a missing creation made TLC
+reject is the case it covers: a store's lock file is its first file, and its crash outcome named
+it with no recorded creation. With this and MR-2.16, canopy's four `*_then_keeping_unsynced_changes_*`
+crash-boundary tests, run with every trace selected and TLC required, have every trace accepted,
+each in seconds; before, their crash steps did not finish.

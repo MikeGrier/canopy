@@ -106,6 +106,27 @@ fn a_crash_outcome_over_many_directories_is_checked_without_forking() {
     assert_modeled(&trace);
 }
 
+/// Opening a lock creates its file, and a crash after the file's name is synced keeps it, so the
+/// creation must be recorded or the crash outcome names a file the model never saw.
+#[test]
+fn opening_a_lock_records_the_creation_of_its_file() {
+    let fs = MemFs::new();
+    let trace = fs.trace_durability().unwrap();
+    let dir = Path::new("/store");
+    let lock_path = dir.join("LOCK");
+    fs.create_dir(dir).unwrap();
+    let lock = fs.lock_exclusive(&lock_path).unwrap();
+    assert!(trace.events().iter().any(|event| matches!(
+        &event.action,
+        DurabilityAction::CreateFile { value, .. } if value.is_empty()
+    )));
+    fs.fsync(dir).unwrap();
+    drop(lock);
+    let fs = fs.simulate_restart_with(&CrashPolicy::keep()).unwrap();
+    assert!(fs.read(&lock_path).unwrap().is_empty());
+    assert_modeled(&trace);
+}
+
 #[test]
 fn records_writes_renames_removals_syncs_and_crashes_in_tree_order() {
     let fs = MemFs::new();

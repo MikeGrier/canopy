@@ -25,3 +25,14 @@ on a ten-second wall-clock wait while the suite's TLC trace validations were run
 ("the shared poller stopped: Timeout"). Both passed when rerun on their own. The waits are real-time
 bounds, so host load alone can exceed them; whether a slow poller start is also involved is not
 established.
+
+## 2026-12-30 16:46:08 -05:00 -- A sampled MemFs trace rejected at a plain crash
+
+In the feature-enabled Acadia library suite with `ACADIA_REQUIRE_TLC=1`, the automatic 1% sample
+selected a trace from `tests::mem_delta_sync::mem_a_tracked_directory_sync_agrees_with_reconciling_every_entry`
+(137 events: directory creations and syncs, file writes, appends and syncs, removals, one move and
+30 crashes), and TLC rejected it at its first plain `Crash` event, the 36th, which reports a path
+absent and a file whose data is `3300000000000000`. The seven directory-only crash traces recorded
+above also fail at a plain `Crash` in the same run. The trace records no lock creation. Whether
+this is the same defect as those seven is not established; the test fails only when the sample
+selects that trace.

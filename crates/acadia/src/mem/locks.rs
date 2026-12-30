@@ -644,6 +644,8 @@ impl MemFs {
             return Err(err(VfsErrorKind::InvalidInput, op, path, "empty path"));
         };
         let mut guard = self.tree();
+        #[cfg(feature = "model-trace")]
+        let trace = guard.durability.clone();
         let Inner {
             live,
             live_data,
@@ -664,6 +666,8 @@ impl MemFs {
                 *refs.entry(id).or_default() += 1;
                 *live_refs.entry(id).or_default() += 1;
                 mark(dirty, parents, name);
+                #[cfg(feature = "model-trace")]
+                super::durability_trace::write(&trace, parts, id, &[], true);
                 Ok(id)
             }
         }

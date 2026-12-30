@@ -51,17 +51,7 @@ model refines and `OsFs` is verified against, with the theorems canopy relies on
 
 - [x] **MR-2.16** -- Rewrote the predicates a step evaluates under a quantifier so TLC does not fork on them. -> [completed 2026-12-30](COMPLETED-CHECKLIST.md#mr-216)
 
-- [ ] **MR-2.17** -- Record the creation of a lock's file. MemFs's `create_if_absent` in
-  [locks.rs](src/mem/locks.rs), which opening a lock uses, allocates an inode and adds an empty
-  file to the live tree without recording an event; every other operation that changes the live
-  tree records one. A store's lock file is its first file, so it takes inode 1, and once its parent
-  is synced it survives a crash. A canopy crash-boundary trace's `CrashOutcome` then names a durable
-  file at the lock's path, inode 1 with bytes `""`, that the model never saw created, and
-  `OutcomeDataAllowed` rejects it: the model is right, the recorder is missing the event. Record a
-  `CreateFile` with empty contents there, as `write` does for a new file; add a test that opening a
-  lock on a traced MemFs records the creation and that a trace which locks, syncs the parent and
-  crashes is accepted. Traces without a crash never report the lock file's durable state, which is
-  why they passed.
+- [x] **MR-2.17** -- Recorded the creation of a lock's file in MemFs's durability trace. -> [completed 2026-12-30](COMPLETED-CHECKLIST.md#mr-217)
 
 - [ ] **MR-2.13** -- Measure whether checking a trace's crash against the contract's crash
   enumeration still dominates once MR-2.16 has landed, and settle how trace checking maps a
