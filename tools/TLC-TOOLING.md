@@ -38,6 +38,7 @@ monitor for the engineer. This inventory is the feature baseline that toolset st
 18. [TLC behaviours the tools work around](#tlc-behaviours-the-tools-work-around)
 19. [Known limits and open problems](#known-limits-and-open-problems)
 20. [Coupling to this repository](#coupling-to-this-repository)
+21. [Design considerations for the Rust toolset](#design-considerations-for-the-rust-toolset)
 
 ## Layers
 
@@ -423,3 +424,65 @@ Coupled to this repository, and needing a seam before they move:
 - the Rust trace runner, its environment variables and its recorders are part of the `acadia`
   crate and its models;
 - the full trace run and the projection workers name `acadia`'s specs, fixtures and test packages.
+
+## Design considerations for the Rust toolset
+
+An analysis of what the toolset named under **Direction** at the top should be built
+around, drawn from what the tools above cost to learn. Most of that cost came from one gap: nothing
+owned a run for its whole life. The shell, the script and the agent session each came and went, and
+TLC outlived all of them.
+
+**A service owns the runs.** A long-lived service holds the job queue, the ledger and the Java
+processes; the console monitor and Copilot are thin clients that attach, detach and reattach. On
+Windows each TLC is started inside a Job Object, so killing a job kills its whole process tree and
+the death of a client never leaves a stray `java` behind. Durable state -- manifests, checkpoints,
+the ledger, run records -- stays on disk, so a restarted service resumes its work rather than
+losing it.
+
+**TLC is read through a structured channel, not its log text.** TLC's `-tool` mode wraps every
+message in delimited blocks with a message code; it is what the TLA+ Toolbox and the VS Code
+extension parse. TLC also exposes statistics over JMX, and is believed to expose operations such as
+checkpoint and stop there too, which is to be verified against the pinned 1.8.0. Either replaces
+the regular-expression scraping in `Get-Outcome` and the heartbeat parser. A JMX stop would be a
+better stop request than a marker file, though no stop reaches inside a single state's successor
+computation.
+
+**A stuck check is diagnosed, not just reported as silent.** The first full durability run lost a
+night to checks that computed one state's successors for hours, and their logs showed only
+silence. The service can sample a stuck worker's Java stack (`jcmd <pid> Thread.print`, which needs
+no native debugger) and map the frames back to the TLA+ operator being evaluated, so the report is
+"in `Vfs!CrashStates` for 40 minutes" rather than an unchanging progress line.
+
+**The safety rules become a library, not a convention.** Refusing an unverifiable checkpoint,
+refusing a resume over changed inputs, a state directory per configuration, refusing liveness under
+a depth bound, and never treating a stop as a pass are today enforced in PowerShell and pinned by
+the `check-*.ps1` self-tests. They become one Rust library whose test suite carries those
+self-tests over. The same crate then serves `acadia`'s Rust trace runner, which removes the second
+launcher.
+
+**One model identity.** The resumable runner's fingerprint, the full run's model digest and the
+impact footprint are three answers to one question. The service computes the impact footprint once
+and derives ledger keys and resume validation from it.
+
+**The Copilot surface is a tool contract.** An MCP server, in the manner of cargo-mcp, offers
+operations such as: submit a job, list jobs, a job's status (state, depth, rate, phase, age of the
+last progress), tail its output, stop or kill it, its outcome, and the ledger. The design work is
+in the outcome vocabulary: an agent must never be able to read stopped, timed out or could not
+run as passed -- the confusion a supervisor's `failed` count, which mixed a rejected trace with one
+that never started, invited. Results are structured fields rather than prose, and a status query
+never blocks.
+
+**The console monitor is the same API rendered live**, for example with ratatui: the queue, each
+job's depth over time, slots in use, stop and kill controls, and a job's output on demand.
+
+**Distribution comes later, behind a seam planned now.** With the ledger and the queue behind an
+interface, a later coordinator can lease jobs to services on several machines, which is the
+question of splitting a full trace run across systems.
+
+**Decisions open for the first milestone:**
+
+- whether the service is per user, sharing capacity across repositories, or per repository,
+  keeping its state beside the work;
+- whether the PowerShell tools are wrapped first or replaced outright. Running the new toolset as a
+  duplicate path beside the PowerShell tools, and deciding to merge or delete when it is proven, is
+  how this repository handles speculative work.
