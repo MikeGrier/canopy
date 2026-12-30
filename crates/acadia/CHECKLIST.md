@@ -62,12 +62,17 @@ model refines and `OsFs` is verified against, with the theorems canopy relies on
   a recorded canopy crash-boundary trace, whose `CrashOutcome` over 74 paths stalled for hours
   with 50 of them not files, is the witness.
 
-- [ ] **MR-2.17** -- Settle whether a crash outcome may record data for an inode that no surviving
-  path names. The recorded `CrashOutcome` of a canopy crash-boundary trace gives inode 1 the bytes
-  `""` while no path names inode 1 after the crash, and `OutcomeDataAllowed` requires such an inode
-  to hold none, so the trace is rejected once MR-2.16 lets the step finish. Find which of the
-  recorder and the model is wrong, fix it, and check that every crash-boundary trace's outcome is
-  accepted or rejected for a reason that is a defect.
+- [ ] **MR-2.17** -- Record the creation of a lock's file. MemFs's `create_if_absent` in
+  [locks.rs](src/mem/locks.rs), which opening a lock uses, allocates an inode and adds an empty
+  file to the live tree without recording an event; every other operation that changes the live
+  tree records one. A store's lock file is its first file, so it takes inode 1, and once its parent
+  is synced it survives a crash. A canopy crash-boundary trace's `CrashOutcome` then names a durable
+  file at the lock's path, inode 1 with bytes `""`, that the model never saw created, and
+  `OutcomeDataAllowed` rejects it: the model is right, the recorder is missing the event. Record a
+  `CreateFile` with empty contents there, as `write` does for a new file; add a test that opening a
+  lock on a traced MemFs records the creation and that a trace which locks, syncs the parent and
+  crashes is accepted. Traces without a crash never report the lock file's durable state, which is
+  why they passed.
 
 - [ ] **MR-2.13** -- Measure whether checking a trace's crash against the contract's crash
   enumeration still dominates once MR-2.16 has landed, and settle how trace checking maps a
