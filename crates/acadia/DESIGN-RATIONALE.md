@@ -1403,6 +1403,36 @@ bytes; a file it omitted would be checked as holding none and rejected, not sile
 With this change the same step still does not finish, for a reason on the contract's side, which
 MR-2.13 in [CHECKLIST.md](CHECKLIST.md) records.
 
+## <a id="a-step-never-forks-on-a-state-predicate"></a>A step never forks on a state predicate
+
+The canonical decision is
+[DESIGN-NOTES.md](DESIGN-NOTES.md#a-step-never-forks-on-a-state-predicate).
+The first full durability run lost its slots to canopy crash-boundary traces that reached a
+`CrashOutcome` event within seconds and then made no progress for hours. That stall had been
+attributed to the contract's crash enumeration. Measured at one of them, a recorded outcome over
+74 paths: only 6 paths had more than one crash candidate, so `CrashStates` held 64 states, and
+every part of the step -- the crash states, the recorded choice and data, each data-options check
+-- evaluated in about a second when TLC evaluated it as an invariant. The same conjuncts run as the
+step, with a timestamp printed between them, passed the first two and then repeated the next two
+without end: TLC was re-entering the step after `CrashOutcomeWith`'s per-path check
+`selected[p].kind # "file" \/ OutcomeDataOptions(...) # {}`, whose two sides both hold at each of
+the 50 paths that are not files. A Java stack sample of a stalled check, deep in operator
+application and recursive function bodies, fit either explanation; the timed step did not.
+
+Alternatives considered:
+
+- Raise the timeout, or kill stalled checks sooner. Either stops a slot from being held, but
+  neither lets the trace be checked; 2^50 attempts do not finish.
+- Keep the disjunction and add a cheap guard in front of it. The fork happens at the `\/`, after
+  any guard, so a guard only helps when it is false.
+- Rewrite only the two known definitions. Any quantified disjunction a step reaches forks the same
+  way, and the next one would show up only as another stall, so the rule covers all of them.
+
+The 28-path stall recorded in
+[A recorded crash outcome is checked without enumerating the outcomes](#a-recorded-crash-outcome-is-checked-without-enumeration)
+was measured before this was understood; how much of it was enumeration and how much forking was
+not established.
+
 ## <a id="the-abstract-durability-state"></a>The abstract durability state
 
 The canonical decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#the-vfs-durability-contract-model).

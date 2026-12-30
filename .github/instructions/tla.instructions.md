@@ -347,6 +347,17 @@ constant bounds the operations or faults the checks are scoped to; say which in 
 header. The decision and its measurements are in
 [DESIGN-NOTES.md](../../crates/canopy/DESIGN-NOTES.md) "Views normalize counters; budgets bound faults".
 
+**A step never forks on a state predicate.** TLC evaluates `A \/ B` inside a step as a choice
+between two continuations of the rest of the step -- beneath `\A` too, and whether or not either
+side is primed -- so a quantified disjunction whose sides both hold on n elements runs the rest of
+the step 2^n times. In anything an action reaches, including a predicate primed as a whole, write a
+guard as `A => B` and a case split as `IF`; keep `\/` for choices between genuinely different
+successors. A step that stalls while the same conjuncts evaluated as an invariant are fast is this.
+The decision is in [DESIGN-NOTES.md](../../crates/acadia/DESIGN-NOTES.md#a-step-never-forks-on-a-state-predicate).
+Two related costs: `x \in {y \in S : P(y)}` builds the whole set to test one element, so a per-element
+test is written as `P(x)`; and an existential is evaluated by generating each element and testing
+it, never by solving for the witness.
+
 **Cadence: guardrails, not a lawyer for every adjustment.** A work item that changes a spec ends
 with a `Verify:` line naming the `-Filter` patterns of the configurations that show it -- its
 controls and witnesses, and the mains it touches -- and is checked by running exactly those with

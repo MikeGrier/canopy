@@ -49,19 +49,38 @@ model refines and `OsFs` is verified against, with the theorems canopy relies on
   where the first step is enabled. State it as a TLAPS lemma for the contract and a TLC check for
   MemFs ([DESIGN-NOTES.md](DESIGN-NOTES.md#an-append-extends-the-write-it-follows)).
 
-- [ ] **MR-2.13** -- Checking a trace's crash against the contract enumerates every crash state:
-  `Vfs!Crash` ranges over `CrashStates(Paths, Empty)`, the product of each path's candidate nodes,
-  and several abstract nodes (known bytes, indeterminate bytes) can match one concrete outcome, so
-  the product and the branches it leaves grow exponentially with the paths left unsynced. On a
-  canopy crash-boundary trace of 84 events over 28 paths, TLC spent more than ten minutes in the
-  contract's crash at its second crash without finishing. **BLOCKER:** a
-  design decision on how trace checking maps a concrete crash onto the contract. Options include
-  building the crash states path by path from only the candidates that match the concrete outcome
-  (the match is a conjunction over paths, so this filters the product exactly, but the
-  indeterminate-versus-known branching remains), a deterministic refinement mapping that picks the
-  most precise matching node, or checking only MemFs's own crash outcome in traces and leaving
-  the contract's crash to the exhaustive configurations and proofs. Decide with the engineer
-  ([DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#a-recorded-crash-outcome-is-checked-without-enumeration)).
+- [ ] **MR-2.16** -- Rewrite every predicate a step evaluates so TLC does not fork on it. TLC
+  evaluates `\/` inside a step as a choice between continuations, under `\A` too and whether or not
+  either side is primed, so a quantified disjunction whose sides both hold on n elements tries the
+  rest of the step 2^n times
+  ([DESIGN-NOTES.md](DESIGN-NOTES.md#a-step-never-forks-on-a-state-predicate)). Known cases:
+  `CrashOutcomeWith`'s per-path check `selected[p].kind # "file" \/ OutcomeDataOptions(...) # {}`,
+  and `SyncedMatches`, which `ContractMatches'` evaluates on every crash step. Audit every
+  disjunction beneath a quantifier that `MemFsDurability`'s, `VfsDurability`'s and the trace
+  modules' actions reach, and restate each as `=>` or `IF`; re-run the TLAPS gate for any contract
+  definition that changes. Add a check that a crash over many paths that are not files completes:
+  a recorded canopy crash-boundary trace, whose `CrashOutcome` over 74 paths stalled for hours
+  with 50 of them not files, is the witness.
+
+- [ ] **MR-2.17** -- Settle whether a crash outcome may record data for an inode that no surviving
+  path names. The recorded `CrashOutcome` of a canopy crash-boundary trace gives inode 1 the bytes
+  `""` while no path names inode 1 after the crash, and `OutcomeDataAllowed` requires such an inode
+  to hold none, so the trace is rejected once MR-2.16 lets the step finish. Find which of the
+  recorder and the model is wrong, fix it, and check that every crash-boundary trace's outcome is
+  accepted or rejected for a reason that is a defect.
+
+- [ ] **MR-2.13** -- Measure whether checking a trace's crash against the contract's crash
+  enumeration still dominates once MR-2.16 has landed, and settle how trace checking maps a
+  concrete crash onto the contract only if it does. `Vfs!Crash` ranges over
+  `CrashStates(Paths, Empty)`, the product of each path's candidate nodes, which grows
+  exponentially with the paths left unsynced. The stalls first attributed to it were TLC forking
+  on disjunctions (MR-2.16): at a stalled 74-path `CrashOutcome` the product had 64 states and
+  evaluated in under a second. Options, if the enumeration does dominate on some trace: build the
+  crash states path by path from only the candidates that match the concrete outcome, a
+  deterministic refinement mapping that picks the most precise matching node, or check only
+  MemFs's own crash outcome in traces and leave the contract's crash to the exhaustive
+  configurations and proofs. Decide with the engineer
+  ([DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#a-step-never-forks-on-a-state-predicate)).
 
 - [ ] **MR-2.14** -- Bound the depth of every recursion TLC evaluates: logarithmic in its input,
   or bounded by structure such as directory nesting, never linear in paths, events or bytes. TLC

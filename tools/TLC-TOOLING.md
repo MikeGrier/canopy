@@ -385,6 +385,14 @@ These were each found by a failure, and each shapes a feature above. They are pr
 - **Set membership enumerates the set.** `x \in {q \in S : P(q)}` builds the whole set; an
   existential is generate-and-test, never solved. This is a model-authoring hazard rather than a
   tool feature, but it is the commonest cause of a trace check that does not finish.
+- **A step forks on every disjunction it evaluates.** Inside an action TLC treats `A \/ B` as two
+  continuations of the rest of the step, beneath `\A` and whether or not either side is primed, so
+  a quantified disjunction true on both sides for n elements repeats the rest of the step 2^n times.
+  The same predicate as an invariant is evaluated once. A check that stalls at one state while its
+  conjuncts evaluated as an invariant are fast is this
+  ([DESIGN-NOTES.md](../crates/acadia/DESIGN-NOTES.md#a-step-never-forks-on-a-state-predicate)).
+  Finding it took timestamps printed between the step's conjuncts (`PrintT(JavaTime)`); a Java
+  stack sample could not name the operator. A service that diagnoses stalls would want both.
 
 ## Known limits and open problems
 
@@ -448,10 +456,13 @@ better stop request than a marker file, though no stop reaches inside a single s
 computation.
 
 **A stuck check is diagnosed, not just reported as silent.** The first full durability run lost a
-night to checks that computed one state's successors for hours, and their logs showed only
-silence. The service can sample a stuck worker's Java stack (`jcmd <pid> Thread.print`, which needs
-no native debugger) and map the frames back to the TLA+ operator being evaluated, so the report is
-"in `Vfs!CrashStates` for 40 minutes" rather than an unchanging progress line.
+night to checks that stalled at one state for hours, and their logs showed only silence. The
+stall was found by evaluating the step's conjuncts as an invariant, which was fast, and then
+running the step with timestamps between its conjuncts, which showed TLC re-entering the step
+after one quantified disjunction. A Java stack sample (`jcmd <pid> Thread.print`, no native
+debugger needed) fit that and a wrong explanation equally. The service can automate both probes
+for a stalled job -- replay to the stalled state with the step's conjuncts as timed invariants,
+then as a timed step -- so the report names the conjunct that forks or the operator that is slow.
 
 **The safety rules become a library, not a convention.** Refusing an unverifiable checkpoint,
 refusing a resume over changed inputs, a state directory per configuration, refusing liveness under
