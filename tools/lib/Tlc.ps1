@@ -19,9 +19,11 @@ function Get-PinnedTlcToolchain {
 # only for a substituted definition that is itself nondeterministic, such as RandomElement.
 # TLC evaluates a recursive definition on the Java stack, many frames per level, and the
 # durability contract's crash outcomes recurse once per path, so the default thread stack
-# overflows on a crash over a few dozen paths; -Xss sets the stack of the threads TLC evaluates on.
+# overflows on a crash over a few dozen paths. The 1 GiB reservation, address space committed only as the stack grows, is a stopgap until that
+# recursion is bounded by the input's structure rather than its size; -Xss sets the stack of the
+# threads TLC evaluates on.
 function Get-TlcJvmArguments {
-    return @('-Xss64m', '-XX:+UseParallelGC', '-Dtlc2.tool.impl.SpecProcessor.aggressiveConstantCaching=true')
+    return @('-Xss1g', '-XX:+UseParallelGC', '-Dtlc2.tool.impl.SpecProcessor.aggressiveConstantCaching=true')
 }
 
 # The action splitter reads the raw publication source, including when the requested spec is its checked facade.

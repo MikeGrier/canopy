@@ -63,6 +63,19 @@ model refines and `OsFs` is verified against, with the theorems canopy relies on
   the contract's crash to the exhaustive configurations and proofs. Decide with the engineer
   ([DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#a-recorded-crash-outcome-is-checked-without-enumeration)).
 
+- [ ] **MR-2.14** -- Bound the depth of every recursion TLC evaluates: logarithmic in its input,
+  or bounded by structure such as directory nesting, never linear in paths, events or bytes. TLC
+  evaluates each level on the Java stack, about 14 KB per level for the contract's crash
+  outcomes, so linear recursion makes stack use grow with the input. Linear today: the contract's
+  `CrashStates` (per path), `Zeros` (per byte) and `RecordLog`'s `Frames` (per record), all proved
+  by TLAPS, and `RecordLogTrace`'s `Chars`, `TraceDecodeAt` and `HexAscii` (per character).
+  Restate each as a closed form over positions where its shape allows, or by halving, and
+  re-prove the contract definitions; add a test that checks a large trace with a crash on the
+  default stack, then remove the `-Xss1g` reservation
+  ([DESIGN-NOTES.md](DESIGN-NOTES.md#tlc-runs-with-a-64-mib-thread-stack)).
+
+- [x] **MR-2.15** -- Killed full-run checks that outlast a stop or a check timeout, and checked traces past TLC's checkpoint level limit without checkpoints. -> [completed 2026-12-30](COMPLETED-CHECKLIST.md#mr-215)
+
 ## Gated -- waiting on infrastructure this checklist does not provide
 
 - [ ] **OV-5** -- A Windows crash suite: the contract's scenarios run through `OsFs` against NTFS

@@ -1316,6 +1316,37 @@ A run over `canopy_m3`'s four stress traces exported them in seconds, passed the
 the three long ones at their checkpoints when the marker appeared, and resumed them from those
 checkpoints on the next invocation.
 
+## <a id="a-full-run-check-that-will-not-stop-is-killed"></a>A full-run check that will not stop is killed
+
+The canonical decision is
+[DESIGN-NOTES.md](DESIGN-NOTES.md#a-full-run-check-that-will-not-stop-is-killed).
+The first full run, over 924 exported canopy traces with six checks at a time and a ten-hour limit,
+passed 40 traces. Six crash-boundary traces of 313 to 324 events each spent hours on a single
+state's successors, in the contract's crash enumeration that MR-2.13 in [CHECKLIST.md](CHECKLIST.md)
+removes, and held every slot; the other 877 traces never started. When the time limit passed, the
+script set the checks' stop markers and waited for checkpoints that never came. Once those checks
+were killed by hand it still did not finish: its loop ran while traces were queued, and a stopped
+run starts none. Killed checks were also recorded as failures, though nothing was rejected.
+
+The run's one real error was a 36,272-event blob-scale trace, which failed with
+`TLC_TRACE_TOO_LONG` at its first checkpoint past depth 32,767 after about nine hours. TLC keeps a
+state's level as an `int` in memory but writes it as a short (`TLCState.write`), so only a
+checkpoint, which writes the queue, reaches the limit. The message names 65,536 states, but the
+check that raises it compares against `Short.MAX_VALUE`.
+
+Alternatives considered:
+
+- Kill at the time limit itself. A check a few minutes from its checkpoint would lose up to a
+  checkpoint interval of work; the grace period lets ordinary checks stop cleanly.
+- Treat a timeout as a failure. A failure says the trace could not be checked, and the run exits
+  with 1; a timeout says only that it was not checked yet, and folding the two together would hide
+  a real failure among slow traces.
+- Skip crash-heavy traces by name until the crash enumeration is fixed. A timeout reaches the same
+  traces by what they cost, needs no list to maintain, and still checks them last.
+- Split long traces now. The parts would have to start from TLC states the runner saves and
+  reloads, which is new machinery for one trace; checking it without checkpoints costs only
+  resumption.
+
 ## <a id="an-append-extends-the-write-it-follows"></a>An append extends the write it directly follows
 
 The canonical decision is

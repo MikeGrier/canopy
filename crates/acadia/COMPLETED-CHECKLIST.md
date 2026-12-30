@@ -2022,3 +2022,10 @@ The decision is in
 The decision is in
 [DESIGN-NOTES.md](DESIGN-NOTES.md#an-append-extends-the-write-it-follows). The dribbled-ingest test
 now records 85 events with every trace selected and its trace passes the MemFs model.
+
+## Moved 2026-12-30 -- M3E full-run supervision
+
+### <a id="mr-215"></a>MR-2.15 -- Killed full-run checks that outlast a stop or a check timeout, and checked traces past TLC's checkpoint level limit without checkpoints. *(completed 2026-12-30 10:48:21 -05:00)*
+
+The decision is in
+[DESIGN-NOTES.md](DESIGN-NOTES.md#a-full-run-check-that-will-not-stop-is-killed).

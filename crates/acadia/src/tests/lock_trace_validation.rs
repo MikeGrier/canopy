@@ -470,7 +470,7 @@ impl Tlc {
         // Java frames per level.
         command
             .current_dir(spec_dir())
-            .arg("-Xss64m")
+            .arg("-Xss1g")
             .arg("-XX:+UseParallelGC")
             .arg("-Dtlc2.tool.impl.SpecProcessor.aggressiveConstantCaching=true")
             .arg("-cp")

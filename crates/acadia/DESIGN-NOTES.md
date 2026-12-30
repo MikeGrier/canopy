@@ -3224,6 +3224,12 @@ set, which is when SR-2 in [CHECKLIST.md](CHECKLIST.md) is taken up. Rationale i
 
 ## <a id="the-full-durability-run-checks-long-traces-outside-the-tests"></a>The full durability run checks long traces outside the tests, 2026-12-29
 
+> **SUPERSEDED in part, 2026-12-30, by
+> [A full-run check that will not stop is killed](#a-full-run-check-that-will-not-stop-is-killed).**
+> A stop does not always end at a checkpoint: a check still running a grace period after the
+> request is killed. A trace longer than 32,767 events has no checkpoints, so it neither stops at
+> one nor resumes. Read that decision before relying on the stop and resume described below.
+
 The full run of [automatic durability traces](#automatic-durability-traces-sample-per-test-process)
 is [run-mr2-durability.ps1](../../tools/run-mr2-durability.ps1). It runs the test suite with every
 trace selected and `ACADIA_DURABILITY_EXPORT` naming a directory. A trace short enough for the DFS
@@ -3242,6 +3248,26 @@ the run at the checks' next checkpoints. The evidence is the same check: the sam
 configuration and search, with BFS's postcondition requiring every event to be consumed.
 Rationale is in
 [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#the-full-durability-run-checks-long-traces-outside-the-tests).
+
+## <a id="a-full-run-check-that-will-not-stop-is-killed"></a>A full-run check that will not stop is killed, 2026-12-30
+
+TLC stops a check at a checkpoint, and it takes checkpoints only between states. A check computing
+one state's successors for hours never reaches one, so a stop request cannot be honoured by
+waiting. [run-mr2-durability.ps1](../../tools/run-mr2-durability.ps1) therefore kills any check
+still running `-StopGraceMinutes` after a stop is requested, two checkpoint intervals by default,
+and records it as stopped; it resumes from its last completed checkpoint. With
+`-CheckTimeoutMinutes`, a check that runs longer than that in one invocation is killed and recorded
+under `timeouts`, and later invocations queue it after every trace that has not timed out. A
+timeout is not a failure: the trace is neither accepted nor rejected and stays pending, so the run
+cannot finish with it outstanding.
+
+TLC writes a state's level to disk as a 16-bit number, so writing a checkpoint fails with
+`TLC_TRACE_TOO_LONG` once a behaviour passes 32,767 states, although the in-memory search has no
+such limit. A trace whose behaviour is longer than that is checked with checkpoints off: it is the
+same check, but it cannot stop at a checkpoint or resume, and a stop or a timeout loses its
+progress. Splitting such a trace so that each part starts from the state the previous part ends in
+would restore resumption, at the cost of the runner carrying TLC states between parts. Rationale is
+in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#a-full-run-check-that-will-not-stop-is-killed).
 
 ## <a id="memfs-value-decoding-is-not-deeply-recursive"></a>MemFs value decoding is not deeply recursive, 2026-12-29
 
@@ -3272,6 +3298,12 @@ suffix, so every event still carries what the file held and the model still chec
 is in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#an-append-extends-the-write-it-follows).
 
 ## <a id="tlc-runs-with-a-64-mib-thread-stack"></a>TLC runs with a 64 MiB thread stack, 2026-12-29
+
+> **SUPERSEDED in part, 2026-12-29.** The reservation is 1 GiB (`-Xss1g`), address space committed only as the stack grows, and it is a
+> stopgap, not the answer: recursion TLC evaluates must have depth logarithmic in its input or
+> bounded by structure such as nesting depth, never linear in paths, events or bytes. Removing the
+> linear recursions, after which the default stack suffices, is MR-2.14 in
+> [CHECKLIST.md](CHECKLIST.md).
 
 Every TLC launch, through `Get-TlcJvmArguments` in [Tlc.ps1](../../tools/lib/Tlc.ps1) and in the
 Rust trace validator, passes `-Xss64m`. TLC evaluates a recursive definition on the Java stack,

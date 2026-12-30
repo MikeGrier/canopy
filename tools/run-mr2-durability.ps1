@@ -26,15 +26,27 @@
 # <RunDir>\failures\<model> and retried by the next invocation.
 #
 # Stop: create <RunDir>\stop, or reach -TimeLimitMinutes. No new check starts and each running
-# check stops at its next completed checkpoint; small checks simply finish. The marker is deleted
-# when a run starts. Ctrl+C also stops, but kills the running checks, which then resume from their
-# last checkpoint rather than the current one.
+# check stops at its next completed checkpoint; small checks simply finish. A check that has not
+# stopped -StopGraceMinutes after the request (default: two checkpoint intervals) is killed: one
+# computing a single state's successors for hours never reaches a checkpoint. A killed check
+# resumes from its last completed checkpoint. The marker is deleted when a run starts. Ctrl+C also
+# stops, but kills the running checks at once.
+#
+# Timeout: with -CheckTimeoutMinutes, a check running longer than that in this invocation is
+# killed and recorded under <RunDir>\timeouts\<model>, so one slow trace cannot hold a slot for the
+# whole run. It stays pending; the next invocation queues it after every trace that has not timed
+# out, and it resumes from its last completed checkpoint.
+#
+# Long traces: TLC writes a state's level to disk as a 16-bit number, so a checkpoint fails once a
+# behaviour passes 32,767 states. A trace longer than that is checked without checkpoints; it
+# cannot stop at a checkpoint or resume, and a stop or timeout kills it and loses its progress.
 #
 # Progress: a heartbeat every -ProgressSeconds, on the terminal and in <RunDir>\run.log, with each
 # running check's depth. Each check's TLC output is <RunDir>\tlc\<model>\<trace>.out.
 #
 # Exit: 0 when every trace passed; 1 when a test failed or a trace was rejected or could not be
-# checked; 2 for a failed preflight; 3 when stopped before every trace was checked.
+# checked; 2 for a failed preflight; 3 when stopped, or a check timed out, before every trace was
+# checked.
 
 [CmdletBinding()]
 param(
@@ -47,6 +59,8 @@ param(
     [int]$CheckpointMinutes = 30,
     [int]$ProgressSeconds = 30,
     [double]$TimeLimitMinutes = 0,
+    [double]$StopGraceMinutes = -1,
+    [double]$CheckTimeoutMinutes = 0,
     [string]$Jar = (Join-Path $env:USERPROFILE '.tla\1.8.0\tla2tools.jar'),
     [switch]$Recollect,
     [switch]$Fresh,
@@ -116,6 +130,9 @@ Check 'heap' ($HeapGB -gt 0) 'HeapGB must be positive.' "$HeapGB GiB per check"
 Check 'checkpoint interval' ($CheckpointMinutes -gt 0) 'CheckpointMinutes must be positive; use 30.' "$CheckpointMinutes minutes"
 Check 'progress interval' ($ProgressSeconds -gt 0) 'ProgressSeconds must be positive.' "$ProgressSeconds seconds"
 Check 'time limit' ($TimeLimitMinutes -ge 0) 'TimeLimitMinutes must be 0 (none) or positive.' $(if ($TimeLimitMinutes -gt 0) { "$TimeLimitMinutes minutes" } else { 'none' })
+if ($StopGraceMinutes -lt 0) { $StopGraceMinutes = 2 * $CheckpointMinutes }
+Check 'stop grace' ($StopGraceMinutes -gt 0) 'StopGraceMinutes must be positive.' "$StopGraceMinutes minutes"
+Check 'check timeout' ($CheckTimeoutMinutes -ge 0) 'CheckTimeoutMinutes must be 0 (none) or positive.' $(if ($CheckTimeoutMinutes -gt 0) { "$CheckTimeoutMinutes minutes" } else { 'none' })
 if ($IsWindows) {
     $memory = (Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB
     Check 'heap fits host' (($Jobs * $HeapGB) -le [Math]::Floor($memory * 0.75)) `
@@ -210,7 +227,11 @@ $model = Get-ModelDigest
 $ledgerDir = Join-Path $RunDir "ledger\$model"
 $failureDir = Join-Path $RunDir "failures\$model"
 $tlcDir = Join-Path $RunDir "tlc\$model"
-New-Item -ItemType Directory -Force -Path $ledgerDir, $failureDir, $tlcDir | Out-Null
+$timeoutDir = Join-Path $RunDir "timeouts\$model"
+New-Item -ItemType Directory -Force -Path $ledgerDir, $failureDir, $tlcDir, $timeoutDir | Out-Null
+# TLC writes a state's level to disk as a 16-bit number (TLCState), so a checkpoint of a behaviour
+# longer than this many states fails.
+$checkpointLevelLimit = 32767
 
 $items = @(foreach ($trace in Get-ChildItem -LiteralPath $traceDir -Filter *.ndjson) {
     $describe = Join-Path $traceDir "$($trace.BaseName).json"
@@ -225,14 +246,19 @@ $items = @(foreach ($trace in Get-ChildItem -LiteralPath $traceDir -Filter *.ndj
 }) | Sort-Object @{ Expression = 'Events'; Descending = $true }, Name
 $items = @($items)
 function Test-Passed($item) { Test-Path -LiteralPath (Join-Path $ledgerDir "$($item.Name).json") }
+function Test-TimedOut($item) { Test-Path -LiteralPath (Join-Path $timeoutDir "$($item.Name).json") }
 $totalEvents = [int64](($items | Measure-Object -Property Events -Sum).Sum)
 $queue = [Collections.Generic.Queue[object]]::new()
-foreach ($item in $items) { if (-not (Test-Passed $item)) { $queue.Enqueue($item) } }
+$pendingItems = @($items | Where-Object { -not (Test-Passed $_) })
+foreach ($item in @($pendingItems | Where-Object { -not (Test-TimedOut $_) }) + @($pendingItems | Where-Object { Test-TimedOut $_ })) {
+    $queue.Enqueue($item)
+}
 $passedEvents = [int64](($items | Where-Object { Test-Passed $_ } | Measure-Object -Property Events -Sum).Sum)
 $passed = $items.Count - $queue.Count
 $failed = 0
 $stopped = 0
-Log "mr2: validate started model=$model traces=$($items.Count) passed_before=$passed pending=$($queue.Count) events=$totalEvents"
+$timedOut = 0
+Log "mr2: validate started model=$model traces=$($items.Count) passed_before=$passed pending=$($queue.Count) timed_out_before=$(@($pendingItems | Where-Object { Test-TimedOut $_ }).Count) events=$totalEvents"
 
 function Get-Depth([string]$name) {
     $out = Join-Path $tlcDir "$name.out"
@@ -248,8 +274,9 @@ function Get-Depth([string]$name) {
 function Start-TraceCheck($item) {
     $marker = Join-Path $tlcDir "$($item.Name).stop"
     $log = Join-Path $tlcDir "$($item.Name).runner.log"
+    $checkpoints = if ($item.Events + 1 -gt $checkpointLevelLimit) { 0 } else { $CheckpointMinutes }
     $arguments = @('-NoProfile', '-File', $resumable, '-Spec', $spec, '-Config', $item.Config,
-        '-Workers', '1', '-HeapGB', $HeapGB, '-CheckpointMinutes', $CheckpointMinutes,
+        '-Workers', '1', '-HeapGB', $HeapGB, '-CheckpointMinutes', $checkpoints,
         '-TimeLimitMinutes', $checkMinutes, '-ProgressSeconds', $ProgressSeconds,
         '-StopMarker', $marker, '-OutDir', $tlcDir, '-Jar', $Jar, '-AutoResume')
     $quoted = $arguments | ForEach-Object {
@@ -259,23 +286,42 @@ function Start-TraceCheck($item) {
     $process = Start-Process -FilePath $pwsh.Source -ArgumentList ($quoted -join ' ') -PassThru `
         -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError "$log.err"
     $null = $process.Handle
-    Log "mr2: check started trace=$($item.Name) events=$($item.Events) source=$($item.Source) thread=$($item.Thread)"
-    return [pscustomobject]@{ Item = $item; Process = $process; Marker = $marker; Clock = [Diagnostics.Stopwatch]::StartNew(); BaseDepth = $null }
+    Log "mr2: check started trace=$($item.Name) events=$($item.Events) checkpoints=$(if ($checkpoints -gt 0) { "${checkpoints}m" } else { 'off' }) source=$($item.Source) thread=$($item.Thread)"
+    return [pscustomobject]@{ Item = $item; Process = $process; Marker = $marker; Clock = [Diagnostics.Stopwatch]::StartNew(); BaseDepth = $null; Killed = $null }
+}
+
+function Stop-TraceCheck($job, [string]$reason) {
+    $job.Killed = $reason
+    try { $job.Process.Kill($true) } catch { }
+    $job.Process.WaitForExit()
 }
 
 $running = [ordered]@{}
 $stopping = $false
+$stopClock = $null
 $nextProgress = 0
 # Events checked by this invocation, for the rate: a resumed check counts only what it adds
 # beyond the first depth seen for it.
 $gainedEvents = [int64]0
 try {
-    while ($queue.Count -gt 0 -or $running.Count -gt 0) {
+    while ($running.Count -gt 0 -or ($queue.Count -gt 0 -and -not $stopping)) {
         if (-not $stopping -and ((Test-Path -LiteralPath $stopFile) -or
                 ($TimeLimitMinutes -gt 0 -and $clock.Elapsed.TotalMinutes -ge $TimeLimitMinutes))) {
             $stopping = $true
-            Log "mr2: stop requested; no new checks, and running checks stop at their next completed checkpoint"
+            $stopClock = [Diagnostics.Stopwatch]::StartNew()
+            Log "mr2: stop requested; no new checks, running checks stop at their next completed checkpoint, and any still running in $StopGraceMinutes minutes is killed"
             foreach ($job in $running.Values) { Set-TlcStopMarker $job.Marker 'stop requested by run-mr2-durability' }
+        }
+
+        foreach ($job in @($running.Values)) {
+            if ($job.Process.HasExited) { continue }
+            if ($stopping -and $stopClock.Elapsed.TotalMinutes -ge $StopGraceMinutes) {
+                Log "mr2: killing check trace=$($job.Item.Name) $StopGraceMinutes minutes after the stop request"
+                Stop-TraceCheck $job 'stop'
+            } elseif ($CheckTimeoutMinutes -gt 0 -and $job.Clock.Elapsed.TotalMinutes -ge $CheckTimeoutMinutes) {
+                Log "mr2: killing check trace=$($job.Item.Name) after the $CheckTimeoutMinutes minute check timeout"
+                Stop-TraceCheck $job 'timeout'
+            }
         }
 
         foreach ($name in @($running.Keys)) {
@@ -287,7 +333,19 @@ try {
             $code = $job.Process.ExitCode
             $outcome = Get-Outcome $out
             $elapsed = [int]$job.Clock.Elapsed.TotalSeconds
-            if ($code -eq 0 -and $outcome -eq 'PASS') {
+            if ($job.Killed -eq 'stop') {
+                $stopped++
+                Log "mr2: stopped by kill trace=$name events=$($item.Events) elapsed=${elapsed}s; it resumes from its last completed checkpoint on the next run"
+            } elseif ($job.Killed -eq 'timeout') {
+                $timedOut++
+                Remove-Item -LiteralPath (Join-Path $failureDir "$name.json") -ErrorAction SilentlyContinue
+                Write-Json (Join-Path $timeoutDir "$name.json") ([ordered]@{
+                    trace = $name; events = $item.Events; source = $item.Source; thread = $item.Thread
+                    depth = Get-Depth $name; elapsed_seconds = $elapsed; timeout_minutes = $CheckTimeoutMinutes
+                    finished = [DateTimeOffset]::UtcNow.ToString('o'); commit = $head; model = $model
+                })
+                Log "mr2: timed out trace=$name events=$($item.Events) depth=$(Get-Depth $name) elapsed=${elapsed}s thread=$($item.Thread); it is queued last on the next run"
+            } elseif ($code -eq 0 -and $outcome -eq 'PASS') {
                 $passed++
                 $passedEvents += $item.Events
                 $gainedEvents += $item.Events - $(if ($job.BaseDepth) { [Math]::Max([int64]0, $job.BaseDepth - 1) } else { 0 })
@@ -297,6 +355,7 @@ try {
                     finished = [DateTimeOffset]::UtcNow.ToString('o'); commit = $head; model = $model
                 })
                 Remove-Item -LiteralPath (Join-Path $failureDir "$name.json") -ErrorAction SilentlyContinue
+                Remove-Item -LiteralPath (Join-Path $timeoutDir "$name.json") -ErrorAction SilentlyContinue
                 Log "mr2: passed trace=$name events=$($item.Events) elapsed=${elapsed}s"
             } elseif ($code -eq 3 -or $outcome -eq 'STOPPED') {
                 $stopped++
@@ -334,7 +393,7 @@ try {
             $checked = $passedEvents + $activeEvents
             $minutes = [Math]::Max($clock.Elapsed.TotalMinutes, 1.0 / 60)
             $rate = [Math]::Round(($gainedEvents + $activeGain) / $minutes, 1)
-            Log "mr2: progress elapsed=$([int]$clock.Elapsed.TotalSeconds)s passed=$passed/$($items.Count) failed=$failed active=$($running.Count) queued=$($queue.Count) events_checked=$checked/$totalEvents rate=$rate/min stop_requested=$stopping"
+            Log "mr2: progress elapsed=$([int]$clock.Elapsed.TotalSeconds)s passed=$passed/$($items.Count) failed=$failed timed_out=$timedOut active=$($running.Count) queued=$($queue.Count) events_checked=$checked/$totalEvents rate=$rate/min stop_requested=$stopping"
             foreach ($line in $lines) { Log $line }
         }
         Start-Sleep -Milliseconds 500
@@ -350,12 +409,13 @@ try {
 
 $pending = @($items | Where-Object { -not (Test-Passed $_) })
 $failedNames = @(Get-ChildItem -LiteralPath $failureDir -Filter *.json -ErrorAction SilentlyContinue | ForEach-Object BaseName)
+$timedOutNames = @($pending | Where-Object { Test-TimedOut $_ } | ForEach-Object Name)
 Write-Json (Join-Path $RunDir 'summary.json') ([ordered]@{
     model = $model; commit = $head; traces = $items.Count; passed = $items.Count - $pending.Count
-    failed = $failedNames; pending = @($pending | ForEach-Object Name)
+    failed = $failedNames; timed_out = $timedOutNames; pending = @($pending | ForEach-Object Name)
     elapsed_seconds = [int]$clock.Elapsed.TotalSeconds; ended = [DateTimeOffset]::UtcNow.ToString('o')
 })
-Log "mr2: finished passed=$($items.Count - $pending.Count)/$($items.Count) failed=$($failedNames.Count) stopped=$stopped elapsed=$([int]$clock.Elapsed.TotalSeconds)s summary=$(Join-Path $RunDir 'summary.json')"
+Log "mr2: finished passed=$($items.Count - $pending.Count)/$($items.Count) failed=$($failedNames.Count) timed_out=$($timedOutNames.Count) stopped=$stopped elapsed=$([int]$clock.Elapsed.TotalSeconds)s summary=$(Join-Path $RunDir 'summary.json')"
 if ($failedNames.Count -gt 0) { exit 1 }
 if ($pending.Count -gt 0) { exit 3 }
 exit 0
