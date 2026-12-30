@@ -278,7 +278,10 @@ function Start-TraceCheck($item) {
     $arguments = @('-NoProfile', '-File', $resumable, '-Spec', $spec, '-Config', $item.Config,
         '-Workers', '1', '-HeapGB', $HeapGB, '-CheckpointMinutes', $checkpoints,
         '-TimeLimitMinutes', $checkMinutes, '-ProgressSeconds', $ProgressSeconds,
-        '-StopMarker', $marker, '-OutDir', $tlcDir, '-Jar', $Jar, '-AutoResume')
+        '-StopMarker', $marker, '-OutDir', $tlcDir, '-Jar', $Jar)
+    # A check without checkpoints has nothing to resume, and checkpoint files left by an earlier
+    # attempt that wrote them are unusable past the level limit; it starts afresh, which clears them.
+    if ($checkpoints -gt 0) { $arguments += '-AutoResume' }
     $quoted = $arguments | ForEach-Object {
         $text = "$_"
         if ($text -match '[\s"]') { '"' + ($text -replace '"', '\"') + '"' } else { $text }
