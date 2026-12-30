@@ -39,6 +39,17 @@ model refines and `OsFs` is verified against, with the theorems canopy relies on
 
 - [x] **MR-2.9** -- Decoded MemFs values and zero fills without per-byte recursion, which overflowed TLC's stack. -> [completed 2026-12-29](COMPLETED-CHECKLIST.md#mr-29)
 
+- [x] **MR-2.10** -- Publish durability progress under the stats lock through a unique temporary file.
+
+- [ ] **MR-2.11** -- Canopy's `a_source_read_in_many_chunks_hashes_the_same_as_one_read` stages a
+  200,000-byte blob through 7-byte reads, and each read becomes an append whose recorded event
+  carries the file's whole content as hex, twice. Recording is quadratic in time and memory, so the
+  test runs for many minutes with every `MemFs` recording, and the trace it would produce is beyond
+  any model check. **BLOCKER:** a design decision. Canopy can buffer a stream into larger appends,
+  which changes its I/O and leaves each event carrying a large value; the recorder and the MemFs
+  model can describe an append by its suffix, which changes the trace format and the model; or a
+  data-heavy test can opt out of recording, which narrows "every MemFs". Decide with the engineer.
+
 ## Gated -- waiting on infrastructure this checklist does not provide
 
 - [ ] **OV-5** -- A Windows crash suite: the contract's scenarios run through `OsFs` against NTFS

@@ -16,6 +16,29 @@ fn write_trace(dir: &Path, name: &str, source: &str, path: u32) -> PathBuf {
 }
 
 #[test]
+fn concurrent_publications_of_one_file_all_succeed() {
+    let tmp = crate::tests::TempDir::new("auto_trace_publish");
+    let file = tmp.path().join("progress.json");
+    std::thread::scope(|scope| {
+        for thread in 0..8 {
+            let file = &file;
+            scope.spawn(move || {
+                for n in 0..25 {
+                    publish(file, format!("{thread}-{n}\n").as_bytes()).unwrap();
+                }
+            });
+        }
+    });
+    let last = std::fs::read_to_string(&file).unwrap();
+    assert!(last.ends_with("-24\n"), "{last:?}");
+    let names: Vec<String> = std::fs::read_dir(tmp.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, ["progress.json"]);
+}
+
+#[test]
 fn an_exported_trace_is_named_by_its_content_without_its_recorder() {
     let tmp = crate::tests::TempDir::new("auto_trace_export");
     let root = tmp.path().join("exported");

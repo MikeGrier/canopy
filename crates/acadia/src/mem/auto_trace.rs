@@ -81,6 +81,9 @@ struct Stats {
 }
 
 impl Stats {
+    /// Prints and publishes a snapshot. Callers hold the `STATS` lock, so a process publishes
+    /// one snapshot at a time through its single temporary file, and the newest snapshot is the
+    /// one left published.
     fn report(self, event: &str, source: &str, events: usize) {
         let elapsed = STARTED.get_or_init(Instant::now).elapsed().as_secs_f64();
         let rate = if elapsed > 0.0 {
@@ -97,7 +100,6 @@ impl Stats {
             let dir = PathBuf::from(path);
             std::fs::create_dir_all(&dir).expect("create durability progress directory");
             let file = dir.join(format!("progress-{}.json", std::process::id()));
-            let temp = file.with_extension("tmp");
             let json = format!(
                 "{{\"pid\":{},\"completed\":{},\"exported\":{},\"active\":{},\"queued\":{},\"failed\":{},\"rate\":{rate:.4}}}\n",
                 std::process::id(),
@@ -107,8 +109,7 @@ impl Stats {
                 self.queued,
                 self.failed
             );
-            std::fs::write(&temp, json).expect("write durability progress");
-            std::fs::rename(&temp, &file).expect("publish durability progress");
+            publish(&file, json.as_bytes()).expect("publish durability progress");
         }
     }
 }
@@ -303,9 +304,8 @@ fn validate(trace: &DurabilityTrace) {
     {
         let mut stats = STATS.lock().unwrap();
         stats.queued += 1;
-        let snapshot = *stats;
+        stats.report("queued", &trace.source(), events);
         drop(stats);
-        snapshot.report("queued", &trace.source(), events);
     }
     let dir = artifact_dir().expect("create automatic durability trace artifact");
     let path = dir.join("durability.ndjson");
@@ -321,9 +321,8 @@ fn validate(trace: &DurabilityTrace) {
         let mut stats = STATS.lock().unwrap();
         stats.queued -= 1;
         stats.exported += 1;
-        let snapshot = *stats;
+        stats.report("exported", &trace.source(), events);
         drop(stats);
-        snapshot.report("exported", &trace.source(), events);
         report(&format!(
             "acadia durability trace {}: exported {events} events to {}",
             trace.source(),
@@ -343,9 +342,8 @@ fn validate(trace: &DurabilityTrace) {
     if validation.verdict == Verdict::Rejected {
         let mut stats = STATS.lock().unwrap();
         stats.failed += 1;
-        let snapshot = *stats;
+        stats.report("failed", &trace.source(), events);
         drop(stats);
-        snapshot.report("failed", &trace.source(), events);
         panic!(
             "acadia durability trace {} rejected; trace and TLC logs: {}",
             trace.source(),
@@ -356,9 +354,8 @@ fn validate(trace: &DurabilityTrace) {
     drop(slot);
     let mut stats = STATS.lock().unwrap();
     stats.completed += 1;
-    let snapshot = *stats;
+    stats.report("completed", &trace.source(), events);
     drop(stats);
-    snapshot.report("completed", &trace.source(), events);
     report(&format!(
         "acadia durability trace {}: validated {events} events in {:?}",
         trace.source(),
