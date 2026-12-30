@@ -12,6 +12,10 @@ The workflow rules for using these tools in this repository are in
 [tla.instructions.md](../.github/instructions/tla.instructions.md); this document does not repeat
 the rules, only the features.
 
+**Direction.** The tooling is to be rewritten as a Rust toolset, in its own repository, that runs
+TLC in the background as a managed service, with two clients: Copilot agents, and a console
+monitor for the engineer. This inventory is the feature baseline that toolset starts from.
+
 ## Contents
 
 1. [Layers](#layers)
