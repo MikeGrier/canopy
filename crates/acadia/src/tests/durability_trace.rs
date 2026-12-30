@@ -79,6 +79,33 @@ fn selected_outcomes_are_recorded_and_replay_with_their_exact_offset() {
     assert_modeled(&trace);
 }
 
+/// A recorded crash over many paths that are not files is checked in one step: TLC forks a step on
+/// a quantified disjunction true on both sides, which these paths would make 2^41 continuations
+/// (DESIGN-NOTES.md, "A step never forks on a state predicate"). Every name is synced first, so each
+/// path has one crash candidate and the contract's crash states are not what is measured.
+#[test]
+fn a_crash_outcome_over_many_directories_is_checked_without_forking() {
+    let fs = MemFs::new();
+    let trace = fs.trace_durability().unwrap();
+    let top = Path::new("/top");
+    fs.create_dir(top).unwrap();
+    for i in 0..40 {
+        fs.create_dir(&top.join(format!("d{i}"))).unwrap();
+    }
+    let file = top.join("file");
+    fs.write(&file, b"A").unwrap();
+    fs.fsync(&file).unwrap();
+    fs.fsync(top).unwrap();
+    let fs = fs.simulate_restart_with(&CrashPolicy::keep()).unwrap();
+    assert_eq!(fs.read(&file).unwrap(), b"A");
+    assert!(fs.exists(&top.join("d39")).unwrap());
+    assert!(matches!(
+        trace.events().last().unwrap().action,
+        DurabilityAction::CrashOutcome { .. }
+    ));
+    assert_modeled(&trace);
+}
+
 #[test]
 fn records_writes_renames_removals_syncs_and_crashes_in_tree_order() {
     let fs = MemFs::new();

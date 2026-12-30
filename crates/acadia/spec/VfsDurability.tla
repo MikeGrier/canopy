@@ -334,8 +334,8 @@ Move(move) ==
     /\ move \in AvailableMoves /\ move.from # move.to
     /\ live[move.from].kind \in {"file", "dir"} /\ ParentLive(Parent(move.to))
     /\ \A pair \in move.pairs : live[pair.old] # Absent <=> Under(pair.old, move.from)
-    /\ \A pair \in move.pairs : Parent(pair.new) = Parent(move.to)
-       \/ \E ancestor \in move.pairs : ancestor.new = Parent(pair.new)
+    /\ \A pair \in move.pairs : Parent(pair.new) # Parent(move.to)
+       => \E ancestor \in move.pairs : ancestor.new = Parent(pair.new)
     /\ live[move.to] = Absent \/ live[move.to].kind = live[move.from].kind
     /\ live[move.to] = Directory => \A q \in Children(move.to) : live[q] = Absent
     /\ live' = [p \in Paths |->

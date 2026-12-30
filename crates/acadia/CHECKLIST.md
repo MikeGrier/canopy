@@ -49,18 +49,7 @@ model refines and `OsFs` is verified against, with the theorems canopy relies on
   where the first step is enabled. State it as a TLAPS lemma for the contract and a TLC check for
   MemFs ([DESIGN-NOTES.md](DESIGN-NOTES.md#an-append-extends-the-write-it-follows)).
 
-- [ ] **MR-2.16** -- Rewrite every predicate a step evaluates so TLC does not fork on it. TLC
-  evaluates `\/` inside a step as a choice between continuations, under `\A` too and whether or not
-  either side is primed, so a quantified disjunction whose sides both hold on n elements tries the
-  rest of the step 2^n times
-  ([DESIGN-NOTES.md](DESIGN-NOTES.md#a-step-never-forks-on-a-state-predicate)). Known cases:
-  `CrashOutcomeWith`'s per-path check `selected[p].kind # "file" \/ OutcomeDataOptions(...) # {}`,
-  and `SyncedMatches`, which `ContractMatches'` evaluates on every crash step. Audit every
-  disjunction beneath a quantifier that `MemFsDurability`'s, `VfsDurability`'s and the trace
-  modules' actions reach, and restate each as `=>` or `IF`; re-run the TLAPS gate for any contract
-  definition that changes. Add a check that a crash over many paths that are not files completes:
-  a recorded canopy crash-boundary trace, whose `CrashOutcome` over 74 paths stalled for hours
-  with 50 of them not files, is the witness.
+- [x] **MR-2.16** -- Rewrote the predicates a step evaluates under a quantifier so TLC does not fork on them. -> [completed 2026-12-30](COMPLETED-CHECKLIST.md#mr-216)
 
 - [ ] **MR-2.17** -- Record the creation of a lock's file. MemFs's `create_if_absent` in
   [locks.rs](src/mem/locks.rs), which opening a lock uses, allocates an inode and adds an empty
@@ -80,7 +69,9 @@ model refines and `OsFs` is verified against, with the theorems canopy relies on
   `CrashStates(Paths, Empty)`, the product of each path's candidate nodes, which grows
   exponentially with the paths left unsynced. The stalls first attributed to it were TLC forking
   on disjunctions (MR-2.16): at a stalled 74-path `CrashOutcome` the product had 64 states and
-  evaluated in under a second. Options, if the enumeration does dominate on some trace: build the
+  evaluated in under a second. It does dominate when many new names are unsynced: a crash outcome
+  after creating 40 directories without syncing their parent has 2^40 crash states and does not
+  finish. Options, if the enumeration does dominate on some trace: build the
   crash states path by path from only the candidates that match the concrete outcome, a
   deterministic refinement mapping that picks the most precise matching node, or check only
   MemFs's own crash outcome in traces and leave the contract's crash to the exhaustive

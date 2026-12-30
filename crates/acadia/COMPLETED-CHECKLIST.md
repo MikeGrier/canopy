@@ -2029,3 +2029,17 @@ now records 85 events with every trace selected and its trace passes the MemFs m
 
 The decision is in
 [DESIGN-NOTES.md](DESIGN-NOTES.md#a-full-run-check-that-will-not-stop-is-killed).
+
+### <a id="mr-216"></a>MR-2.16 -- Rewrote the predicates a step evaluates under a quantifier so TLC does not fork on them. *(completed 2026-12-30 16:22:22 -05:00)*
+
+The decision is in
+[DESIGN-NOTES.md](DESIGN-NOTES.md#a-step-never-forks-on-a-state-predicate). `CrashOutcomeWith`'s
+per-path data check and the per-pair parent check in `Move`, in MemFs and in the contract, are
+written as implications. The audit found no other disjunction under a quantifier that a step
+evaluates as part of the step: the rest sit in `IF` conditions, set and function constructors,
+`CHOOSE` bodies, invariants and temporal properties, all evaluated as values. `SyncedMatches` was
+on the list of known cases but is reached only inside `ContractMatches'`, which TLC evaluates as a
+value; a revert probe confirmed it does not fork, so it is unchanged. The regression test
+`a_crash_outcome_over_many_directories_is_checked_without_forking` stalls when the old
+`CrashOutcomeWith` check is restored, and the canopy crash-boundary trace whose step stalled for
+hours now reaches its crash outcome in seconds, where MR-2.17's missing event rejects it.

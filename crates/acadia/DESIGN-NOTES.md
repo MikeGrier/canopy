@@ -3333,12 +3333,13 @@ primed variable. A quantified disjunction whose two sides both hold on n element
 the rest of the step 2^n times, although every attempt reaches the same successor or none. The
 same predicate checked as an invariant is evaluated once, as a Boolean.
 
-So a predicate that a step evaluates, including one primed as a whole such as `ContractMatches'`,
-never puts `\/` beneath a quantifier. A guard is written `A => B` and a case split `IF A THEN B
-ELSE C`: TLC evaluates the antecedent and the condition once and continues with one branch. A
-disjunction that chooses between genuinely different successors -- the operations of a next-state
-relation -- stays a disjunction. The work is MR-2.16 in [CHECKLIST.md](CHECKLIST.md). Rationale is
-in [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#a-step-never-forks-on-a-state-predicate).
+So a predicate that a step evaluates never puts `\/` beneath a quantifier. A guard is written
+`A => B` and a case split `IF A THEN B ELSE C`: TLC evaluates the antecedent and the condition once
+and continues with one branch. A predicate primed as a whole, such as `ContractMatches'`, is
+evaluated as a value and does not fork. A disjunction that chooses between genuinely different
+successors -- the operations of a next-state relation -- stays a disjunction. The work is MR-2.16
+in [CHECKLIST.md](CHECKLIST.md). Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#a-step-never-forks-on-a-state-predicate).
 
 ## <a id="the-vfs-durability-contract-model"></a>The Vfs durability contract model, 2026-12-22
 

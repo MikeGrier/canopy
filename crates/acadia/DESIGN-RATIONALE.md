@@ -1433,6 +1433,14 @@ The 28-path stall recorded in
 was measured before this was understood; how much of it was enumeration and how much forking was
 not established.
 
+The regression test, a crash outcome over 41 synced paths that are not files, finishes in seconds.
+Restoring the old `CrashOutcomeWith` check makes it stall. Restoring an equivalent five-way
+disjunction under `\A p` in `SyncedMatches`, which a step reaches only inside `ContractMatches'`,
+does not: TLC evaluates a predicate primed as a whole as a value, so `SyncedMatches` was left as it
+was. The same test with its 40 directories left unsynced does not finish either, but for the
+contract's crash enumeration: each such directory may or may not survive, so `CrashStates` holds
+2^40 states. That is the case MR-2.13 measures.
+
 ## <a id="the-abstract-durability-state"></a>The abstract durability state
 
 The canonical decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#the-vfs-durability-contract-model).

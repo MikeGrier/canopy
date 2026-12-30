@@ -620,8 +620,8 @@ Move(move) ==
     /\ live[move.from].kind \in {"file", "dir"}
     /\ \A pair \in move.pairs : live[pair.old] # Absent <=> pair.old \in Below(move.from)
     /\ ParentLive(Parent(move.to))
-    /\ \A pair \in move.pairs : Parent(pair.new) = Parent(move.to)
-        \/ \E ancestor \in move.pairs : ancestor.new = Parent(pair.new)
+    /\ \A pair \in move.pairs : Parent(pair.new) # Parent(move.to)
+        => \E ancestor \in move.pairs : ancestor.new = Parent(pair.new)
     /\ CompatibleDestination(live[move.from], live[move.to])
     /\ live[move.to] = Directory => \A q \in DirectChildren(move.to) : live[q] = Absent
     /\ LET captured == MoveSnapshot(move.from, move)
@@ -675,7 +675,7 @@ OutcomeData(choice, selected) ==
 CrashOutcomeWith(choice, data) ==
     /\ OutcomeChoiceAllowed(choice)
     /\ LET selected == OutcomeNames(choice)
-       IN /\ \A p \in Paths : selected[p].kind # "file" \/
+       IN /\ \A p \in Paths : selected[p].kind = "file" =>
                 OutcomeDataOptions(choice, selected, selected[p].inode) # {}
           /\ live' = selected
           /\ durable' = selected
