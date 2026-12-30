@@ -475,6 +475,17 @@ never blocks.
 **The console monitor is the same API rendered live**, for example with ratatui: the queue, each
 job's depth over time, slots in use, stop and kill controls, and a job's output on demand.
 
+**Any client sees any job.** A run started from one client -- an engineer's terminal -- must be
+visible to every other, including an agent asked how it is going. A run owned by a terminal is
+invisible to the agent until someone thinks to ask, and its progress is read by scraping a log.
+
+**Scheduling reacts to stalls.** A queue ordered once, longest first, let a block of traces stuck in
+one state's successors hold every slot for an hour each while hundreds of short traces waited
+behind them. The scheduler watches each job's depth: a job that makes no progress for a set time is
+preempted and demoted behind jobs that are progressing, and the cost it showed is remembered for
+the next ordering, so a known-slow class of traces stops monopolizing slots without a hand-tuned
+timeout.
+
 **Distribution comes later, behind a seam planned now.** With the ledger and the queue behind an
 interface, a later coordinator can lease jobs to services on several machines, which is the
 question of splitting a full trace run across systems.
