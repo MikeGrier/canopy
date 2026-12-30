@@ -9,6 +9,7 @@
 #   pwsh tools/run-mr2-durability.ps1 -Jobs 6 -TimeLimitMinutes 240
 #   pwsh tools/run-mr2-durability.ps1 -Package acadia,canopy -RunDir .scratch\mr2-all
 #   pwsh tools/run-mr2-durability.ps1 -CargoArgs '--test canopy_m3' -RunDir .scratch\mr2-m3
+#   pwsh tools/run-mr2-durability.ps1 -Trace 6493ceeac99ab7f5 -Jobs 1
 #
 # Collect: runs `cargo test` for -Package, with -CargoArgs and -TestFilter if given, and every trace
 # selected (ACADIA_DURABILITY_SAMPLE=all).
@@ -44,6 +45,10 @@
 # Progress: a heartbeat every -ProgressSeconds, on the terminal and in <RunDir>\run.log, with each
 # running check's depth. Each check's TLC output is <RunDir>\tlc\<model>\<trace>.out.
 #
+# Selection: -Trace names exported traces by digest, the file name under <RunDir>\traces, as a
+# comma-separated list (a unique prefix is enough); only those are validated, and the counts and
+# exit code describe only them. Other traces' ledger, failure and timeout records are untouched.
+#
 # Exit: 0 when every trace passed; 1 when a test failed or a trace was rejected or could not be
 # checked; 2 for a failed preflight; 3 when stopped, or a check timed out, before every trace was
 # checked.
@@ -61,6 +66,7 @@ param(
     [double]$TimeLimitMinutes = 0,
     [double]$StopGraceMinutes = -1,
     [double]$CheckTimeoutMinutes = 0,
+    [string]$Trace = '',
     [string]$Jar = (Join-Path $env:USERPROFILE '.tla\1.8.0\tla2tools.jar'),
     [switch]$Recollect,
     [switch]$Fresh,
@@ -233,18 +239,31 @@ New-Item -ItemType Directory -Force -Path $ledgerDir, $failureDir, $tlcDir, $tim
 # longer than this many states fails.
 $checkpointLevelLimit = 32767
 
-$items = @(foreach ($trace in Get-ChildItem -LiteralPath $traceDir -Filter *.ndjson) {
-    $describe = Join-Path $traceDir "$($trace.BaseName).json"
+$items = @(foreach ($traceFile in Get-ChildItem -LiteralPath $traceDir -Filter *.ndjson) {
+    $describe = Join-Path $traceDir "$($traceFile.BaseName).json"
     $info = if (Test-Path -LiteralPath $describe) { Get-Content -LiteralPath $describe -Raw | ConvertFrom-Json } else { $null }
     [pscustomobject]@{
-        Name = $trace.BaseName; Trace = $trace.FullName
-        Config = Join-Path $traceDir "$($trace.BaseName).cfg"
+        Name = $traceFile.BaseName; Trace = $traceFile.FullName
+        Config = Join-Path $traceDir "$($traceFile.BaseName).cfg"
         Events = if ($info) { [int64]$info.events } else { [int64]0 }
         Source = if ($info) { $info.source } else { '' }
         Thread = if ($info) { $info.thread } else { '' }
     }
 }) | Sort-Object @{ Expression = 'Events'; Descending = $true }, Name
 $items = @($items)
+if ($Trace) {
+    $selected = [Collections.Generic.List[object]]::new()
+    foreach ($wanted in @($Trace -split '[,\s]+' | Where-Object { $_ })) {
+        $matched = @($items | Where-Object { $_.Name.StartsWith($wanted, [StringComparison]::OrdinalIgnoreCase) })
+        if ($matched.Count -ne 1) {
+            Log "mr2: -Trace $wanted matches $($matched.Count) exported traces in $traceDir; name one by its digest or a unique prefix"
+            exit 2
+        }
+        if (-not $selected.Contains($matched[0])) { $selected.Add($matched[0]) }
+    }
+    $items = @($selected | Sort-Object @{ Expression = 'Events'; Descending = $true }, Name)
+    Log "mr2: selected $($items.Count) trace(s) by -Trace: $(($items | ForEach-Object Name) -join ',')"
+}
 function Test-Passed($item) { Test-Path -LiteralPath (Join-Path $ledgerDir "$($item.Name).json") }
 function Test-TimedOut($item) { Test-Path -LiteralPath (Join-Path $timeoutDir "$($item.Name).json") }
 $totalEvents = [int64](($items | Measure-Object -Property Events -Sum).Sum)
@@ -411,7 +430,7 @@ try {
 }
 
 $pending = @($items | Where-Object { -not (Test-Passed $_) })
-$failedNames = @(Get-ChildItem -LiteralPath $failureDir -Filter *.json -ErrorAction SilentlyContinue | ForEach-Object BaseName)
+$failedNames = @($items | Where-Object { Test-Path -LiteralPath (Join-Path $failureDir "$($_.Name).json") } | ForEach-Object Name)
 $timedOutNames = @($pending | Where-Object { Test-TimedOut $_ } | ForEach-Object Name)
 Write-Json (Join-Path $RunDir 'summary.json') ([ordered]@{
     model = $model; commit = $head; traces = $items.Count; passed = $items.Count - $pending.Count
