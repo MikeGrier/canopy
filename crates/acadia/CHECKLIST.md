@@ -83,6 +83,58 @@ model refines and `OsFs` is verified against, with the theorems canopy relies on
 
 - [x] **MR-2.15** -- Killed full-run checks that outlast a stop or a check timeout, and checked traces past TLC's checkpoint level limit without checkpoints. -> [completed 2026-12-30](COMPLETED-CHECKLIST.md#mr-215)
 
+## M3F -- Trace checking that costs what a step does
+
+The full durability run over canopy's suite took 39 hours of single-worker TLC time, 35 of them in
+twelve traces of 20,000 to 36,000 events. Two causes, measured on the first 2,000 events of the
+longest trace: a step's cost grows with the namespace (13,660 paths) and, in a directory sync,
+with a subtree's size squared; and eight of the twelve share an identical 20,331-event history
+(a fixture forked per test), so that history is checked eight times. The goal is that checking a
+trace costs what its steps change and what its history does not share, so a full run fits the
+ordinary flow of development.
+
+- [ ] **TC-1** -- Evaluate each child's base snapshot once per directory sync in
+  `MemFsDurability`. `SyncedEntry`, `HasSnapshotBelow`, `SnapshotBelow`, `ReplacedBelow` and the
+  refreshed snapshot call `BaseForChild(child)` for every path below the child, and
+  `BaseForChild` builds the child's whole present subtree through `Recorded`, so one sync costs
+  the square of the subtree: line 63 (`Recorded`) took 4.4 billion of the evaluations in 400
+  events, an order of magnitude more than everything else. Bind the bases once per sync, test a
+  base's emptiness without building it, and read a present subtree's entry directly. Verify: every
+  `MemFsDurability*` and `MemFsScenarios` configuration keeps its outcome and, where it does not
+  depend on worker scheduling, its distinct-state count; the durability trace tests pass; the
+  2,000-event head is re-profiled and the gain recorded.
+
+- [ ] **TC-2** -- Re-profile the 2,000-event head after TC-1 and remove every remaining term of a
+  step whose cost grows faster than the namespace, in `MemFsDurability` and in the contract; the
+  contract's directory sync walks each path's ancestors per path (`VfsDurability` line 111) and is
+  the known candidate. Re-run the TLAPS gate for any contract definition that changes.
+
+- [ ] **TC-3** -- Make a step's cost follow what it changes rather than the namespace (the horizon item
+  SR-2, graduated here). After TC-1 and TC-2 a step still evaluates functions over every path -- full
+  constructions in directory sync and move, and the refinement check `ContractMatches'` over every
+  path -- so its cost is the namespace's size. Restate MemFs's per-path state as a base plus a
+  compacted overlay of the paths that differ, and confine per-step evaluation, the refinement
+  check included, to the paths a step can affect, with an argument recorded for why checking those
+  paths suffices. Decide the scope with the measurements from TC-1 and TC-2 in hand, recording the
+  decision; the contract's representation is TLAPS-proved and changes only with its proofs.
+
+- [ ] **TC-4** -- Check a family of traces that share a history in one TLC run, as a tree. Exported
+  traces whose events agree up to a fork (a fixture forked per test, a crash outcome applied to a
+  fork) are merged into one trace whose events form a tree: the trace module consumes a child of
+  the event it last consumed, so the shared history is checked once and each branch continues
+  from its state. Merge headers when every shared path has one parent, and renumber a branch's
+  paths otherwise. Acceptance is that every branch reaches its end; on a failure the runner checks
+  the failing members on their own, so a rejection reports its event as now. Add tests: a family
+  whose branches all pass, one with a rejected branch, and a single trace checked unchanged.
+
+- [ ] **TC-5** -- Validate exported traces by family in
+  [run-mr2-durability.ps1](../../tools/run-mr2-durability.ps1): group traces whose shared history
+  is long enough to repay a merge, check each family as one job, and record every member in the
+  ledger, so a resumed run and `-Trace` keep working per trace.
+
+- [ ] **TC-6** -- Run the full durability run on canopy's suite and record its cost beside the
+  39-hour baseline, in the decision that TC-4 and TC-5 record.
+
 ## Gated -- waiting on infrastructure this checklist does not provide
 
 - [ ] **OV-5** -- A Windows crash suite: the contract's scenarios run through `OsFs` against NTFS
@@ -116,13 +168,6 @@ model refines and `OsFs` is verified against, with the theorems canopy relies on
   what its properties read), smaller configurations that reach the same rules, or other
   reductions, and re-tier any configuration whose cost stays in hours. Its run time was accepted
   as it is at the M3P boundary.
-
-- [ ] **SR-2** -- Encode `MemFsDurability`'s per-path state (`live`, `durable`) as the namespace
-  on entry to the trace plus a compacted overlay of the paths that differ from it, one entry per
-  differing path and none for a path back at its base value, so that a state's size follows the
-  working set rather than the header. Gated on a trace header large enough that one entry per
-  header path costs more per state than the working set does; until then the per-path encoding is
-  the cheaper one ([DESIGN-NOTES.md](DESIGN-NOTES.md#carried-snapshots-are-sparse)).
 
 - [ ] **SR-3** -- Drop the events of a file created and removed between syncs, with nothing observing
   it between, from a recorded trace. Unlike extending an append this changes the model's state,
