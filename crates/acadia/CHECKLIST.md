@@ -97,6 +97,22 @@ ordinary flow of development.
 
 - [x] **TC-2** -- Made MemFs's per-path work in a step constant. -> [completed 2026-12-31](COMPLETED-CHECKLIST.md#tc-2)
 
+- [ ] **TC-4** -- Check a family of traces that share a history in one TLC run, as a tree. Exported
+  traces whose events agree up to a fork (a fixture forked per test, a crash outcome applied to a
+  fork) are merged into one trace whose events form a tree: the trace module consumes a child of
+  the event it last consumed, so the shared history is checked once and each branch continues
+  from its state. Merge headers when every shared path has one parent, and renumber a branch's
+  paths otherwise. Acceptance is that every branch reaches its end, which the trace module reports
+  by printing each end it reaches, so that a run resumed from a checkpoint keeps the ends it
+  reached before (TLC does not checkpoint its registers); on a failure the runner checks the
+  failing members on their own, so a rejection reports its event as now. Add tests: a family
+  whose branches all pass, one with a rejected branch, and a single trace checked unchanged.
+
+- [ ] **TC-5** -- Validate exported traces by family in
+  [run-mr2-durability.ps1](../../tools/run-mr2-durability.ps1): group traces whose shared history
+  is long enough to repay a merge, check each family as one job, and record every member in the
+  ledger, so a resumed run and `-Trace` keep working per trace.
+
 - [ ] **TC-3** -- Make a step's cost follow what it changes rather than the namespace (the horizon
   item SR-2, graduated here). After TC-1 and TC-2 a step still evaluates functions over every path
   -- full constructions in directory sync and move, and the refinement check `ContractMatches'`
@@ -104,22 +120,10 @@ ordinary flow of development.
   plus a compacted overlay of the paths that differ, and confine per-step evaluation, the
   refinement check included, to the paths a step can affect, with an argument recorded for why
   checking those paths suffices. The contract's move, which searches a move's pairs for every
-  path, is in scope. Decide the scope with the measurements from TC-1 and TC-2 in hand, recording
-  the decision; the contract's representation is TLAPS-proved and changes only with its proofs.
-
-- [ ] **TC-4** -- Check a family of traces that share a history in one TLC run, as a tree. Exported
-  traces whose events agree up to a fork (a fixture forked per test, a crash outcome applied to a
-  fork) are merged into one trace whose events form a tree: the trace module consumes a child of
-  the event it last consumed, so the shared history is checked once and each branch continues
-  from its state. Merge headers when every shared path has one parent, and renumber a branch's
-  paths otherwise. Acceptance is that every branch reaches its end; on a failure the runner checks
-  the failing members on their own, so a rejection reports its event as now. Add tests: a family
-  whose branches all pass, one with a rejected branch, and a single trace checked unchanged.
-
-- [ ] **TC-5** -- Validate exported traces by family in
-  [run-mr2-durability.ps1](../../tools/run-mr2-durability.ps1): group traces whose shared history
-  is long enough to repay a merge, check each family as one job, and record every member in the
-  ledger, so a resumed run and `-Trace` keep working per trace.
+  path, is in scope. Taken after TC-4 and TC-5, which do not depend on it and need no proof work;
+  decide its scope with the measurements from TC-1 and TC-2 in hand, recording the decision. After
+  TC-2 the contract's directory sync and move carry most of a step's evaluations; the contract's
+  representation is TLAPS-proved and changes only with its proofs.
 
 - [ ] **TC-6** -- Run the full durability run on canopy's suite and record its cost beside the
   39-hour baseline, in the decision that TC-4 and TC-5 record.
