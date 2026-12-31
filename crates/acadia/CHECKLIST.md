@@ -93,16 +93,7 @@ with a subtree's size squared; and eight of the twelve share an identical 20,331
 trace costs what its steps change and what its history does not share, so a full run fits the
 ordinary flow of development.
 
-- [ ] **TC-1** -- Evaluate each child's base snapshot once per directory sync in
-  `MemFsDurability`. `SyncedEntry`, `HasSnapshotBelow`, `SnapshotBelow`, `ReplacedBelow` and the
-  refreshed snapshot call `BaseForChild(child)` for every path below the child, and
-  `BaseForChild` builds the child's whole present subtree through `Recorded`, so one sync costs
-  the square of the subtree: line 63 (`Recorded`) took 4.4 billion of the evaluations in 400
-  events, an order of magnitude more than everything else. Bind the bases once per sync, test a
-  base's emptiness without building it, and read a present subtree's entry directly. Verify: every
-  `MemFsDurability*` and `MemFsScenarios` configuration keeps its outcome and, where it does not
-  depend on worker scheduling, its distinct-state count; the durability trace tests pass; the
-  2,000-event head is re-profiled and the gain recorded.
+- [x] **TC-1** -- Read a directory sync's per-child base snapshot without building it. -> [completed 2026-12-31](COMPLETED-CHECKLIST.md#tc-1)
 
 - [ ] **TC-2** -- Re-profile the 2,000-event head after TC-1 and remove every remaining term of a
   step whose cost grows faster than the namespace, in `MemFsDurability` and in the contract; the

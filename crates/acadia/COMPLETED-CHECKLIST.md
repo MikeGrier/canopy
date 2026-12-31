@@ -2064,3 +2064,18 @@ every file in the outcome's tree, reading a missing entry as empty. The test
 `a_crash_outcome_records_a_kept_file_without_durable_bytes_as_empty` fails without it. Canopy's
 two record-log tail tests, whose four traces the full run rejected, have every trace accepted with
 every trace selected and TLC required.
+
+## Moved 2026-12-31 -- M3F trace checking that costs what a step does
+
+### <a id="tc-1"></a>TC-1 -- Read a directory sync's per-child base snapshot without building it. *(completed 2026-12-31 13:40:08 -05:00)*
+
+`BaseNonEmpty` and `BaseEntry` in [MemFsDurability.tla](spec/MemFsDurability.tla) answer what
+`BaseForChild` built a whole subtree snapshot to answer; a durable subtree is never empty, since it
+names the child itself, and its entry at a path is the durable entry there. A sync consulted the
+base for every path below each child, so it cost the square of the subtree. The milestone
+closures `MemFsDurability-Finite`, `MemFsDurabilityOutcomes`, `MemFsDurabilityOutcomes-Names` and
+single-worker `MemFsDurabilityQuotient-Three` keep their recorded distinct-state counts, every
+affected item-tier configuration keeps its outcome, and `MemFsDurability.cfg` keeps its count on
+one worker (its count varies between multi-worker runs, before and after). On the first 2,000 events
+of the longest canopy trace the check fell from 20 min 11 s to 15 min 45 s: the quadratic cost sat
+in a few early syncs of large directories, and per-path work over the whole namespace remains.

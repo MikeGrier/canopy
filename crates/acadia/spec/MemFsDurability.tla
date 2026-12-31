@@ -502,14 +502,20 @@ PlaceSnapshot(root, snapshot, state) == [p \in Paths |->
     IF p \in Below(root) /\ SnapshotAt(snapshot, p) # Absent THEN SnapshotAt(snapshot, p) ELSE
     IF p \in Below(root) THEN Absent ELSE state[p]]
 
-BaseForChild(p) ==
-    IF Control = "rename-loses-carried"
-    THEN NoSnapshot
-    ELSE IF ~SnapshotEmpty(CarriedAt(p))
-    THEN CarriedAt(p)
-    ELSE IF durable[p] = Directory /\ p \notin replaced
-    THEN PresentSubtree(p, durable)
-    ELSE NoSnapshot
+\* What a directory sync takes for child p: its carried snapshot, else its durable subtree when p is
+\* durable and not replaced, else nothing. The two operators read that snapshot without building
+\* it; a sync consults it for every path below p, and building a subtree per path made one sync
+\* cost the square of the subtree. A durable subtree is never empty, since it names p itself.
+BaseNonEmpty(p) ==
+    IF Control = "rename-loses-carried" THEN FALSE
+    ELSE IF ~SnapshotEmpty(CarriedAt(p)) THEN TRUE
+    ELSE durable[p] = Directory /\ p \notin replaced
+
+BaseEntry(p, q) ==
+    IF Control = "rename-loses-carried" THEN Absent
+    ELSE IF ~SnapshotEmpty(CarriedAt(p)) THEN SnapshotAt(CarriedAt(p), q)
+    ELSE IF durable[p] = Directory /\ p \notin replaced /\ q \in Below(p) THEN durable[q]
+    ELSE Absent
 
 \* A directory at a replaced path is a new one: what lay beneath its predecessor is gone, unless
 \* it carries a snapshot of its own.
@@ -525,14 +531,14 @@ HasSnapshotBelow(p, q) ==
     \E child \in DirectChildren(p) :
         /\ live[child] = Directory
         /\ q \in Below(child)
-        /\ ~SnapshotEmpty(BaseForChild(child))
+        /\ BaseNonEmpty(child)
 
 SnapshotBelow(p, q) ==
     LET child == CHOOSE child \in DirectChildren(p) :
         /\ live[child] = Directory
         /\ q \in Below(child)
-        /\ ~SnapshotEmpty(BaseForChild(child))
-    IN SnapshotAt(BaseForChild(child), q)
+        /\ BaseNonEmpty(child)
+    IN BaseEntry(child, q)
 
 ClearedBelow(p, q) ==
     \E child \in DirectChildren(p) :
@@ -546,7 +552,7 @@ SyncedEntry(p, q) ==
           IF Control = "dir-fsync-fails-to-name" THEN durable[q]
           ELSE IF live[q] = Absent THEN Absent
           ELSE IF live[q] = Directory THEN
-              IF ~SnapshotEmpty(BaseForChild(q)) THEN SnapshotAt(BaseForChild(q), q) ELSE Directory
+              IF BaseNonEmpty(q) THEN BaseEntry(q, q) ELSE Directory
           ELSE live[q]
       [] ClearedBelow(p, q) -> Absent
       [] ReplacedBelow(p, q) -> Absent
@@ -560,14 +566,14 @@ RefreshedHasBelow(p, q) ==
     \E child \in DirectChildren(p) :
         /\ live[child] = Directory
         /\ q \in Below(child)
-        /\ ~SnapshotEmpty(BaseForChild(child))
+        /\ BaseNonEmpty(child)
 
 RefreshedBelow(p, q) ==
     LET child == CHOOSE child \in DirectChildren(p) :
         /\ live[child] = Directory
         /\ q \in Below(child)
-        /\ ~SnapshotEmpty(BaseForChild(child))
-    IN SnapshotAt(BaseForChild(child), q)
+        /\ BaseNonEmpty(child)
+    IN BaseEntry(child, q)
 
 \* Every path the refreshed snapshot can name lies below p or in p's own carried snapshot.
 RefreshedSnapshot(p) == Recorded(Below(p) \cup DOMAIN CarriedAt(p), LAMBDA q :
