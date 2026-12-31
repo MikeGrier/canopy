@@ -2132,3 +2132,15 @@ spec's main trace and move control have fast variants. The four
 and revert probes -- no walk below a hiding child, a move that leaves its placed paths out -- each
 fail the agreement property they target. Every `MemFsDurabilityTrace` configuration and acadia's
 durability tests come out as before.
+
+### <a id="tc-32"></a>TC-3.2 -- Proved with TLAPS that the fast directory sync and move are the contract's. *(completed 2026-12-31 16:12:20 -05:00)*
+
+[VfsDurabilityFastTheorems.tla](spec/VfsDurabilityFastTheorems.tla) proves, under `VfsDomains`
+(which `DomainsAlways` shows every behaviour keeps), `SyncDirFastIsSyncDir` and `MoveFastIsMove`:
+each restatement holds of exactly the steps its contract action holds of. The proof shows each
+patched function equal to the contract's construction by the per-path fact that outside the
+patched set the body returns the current entry. The sync's case needed a hiding child to be one
+of the synced directory's children, which rests on two contract assumptions now named,
+`PathsPositive` and `ParentTableDomain`; no definition changed. The module is in the TLAPS
+registry, and the whole registry proves in strict mode. Emptying the hidden set in the
+restatement, as a revert probe, leaves one obligation unproved.

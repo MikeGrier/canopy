@@ -111,9 +111,7 @@ equivalent, rather than changed in place; MemFs is not proved and is restated in
 
 - [x] **TC-3.1** -- Checked traces against fast restatements of the contract's directory sync and move. -> [completed 2026-12-31](COMPLETED-CHECKLIST.md#tc-31)
 
-- [ ] **TC-3.2** -- Prove with TLAPS that, on a state whose variables are functions on `Paths`,
-  `SyncDirFast(p)` is equivalent to `SyncDir(p)` for every path and `MoveFast(move)` to
-  `Move(move)` for every move, and run the proofs in strict mode with the contract's others.
+- [x] **TC-3.2** -- Proved with TLAPS that the fast directory sync and move are the contract's. -> [completed 2026-12-31](COMPLETED-CHECKLIST.md#tc-32)
 
 - [ ] **TC-3.3** -- Restate MemFs's own per-step work over every path and inode -- the directory
   sync's construction of every durable entry, the move's live map, and the inode collection

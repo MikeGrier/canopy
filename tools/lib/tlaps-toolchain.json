@@ -13,6 +13,7 @@
     "crates/acadia/spec/VfsDurabilityPublicationTheorems.tla",
     "crates/acadia/spec/VfsDurabilityAppendTheorems.tla",
     "crates/acadia/spec/VfsDurabilityRenameTheorems.tla",
+    "crates/acadia/spec/VfsDurabilityFastTheorems.tla",
     "crates/acadia/spec/RecordLogTheorems.tla",
     "crates/acadia/spec/RecordLogRecursionTheorems.tla",
     "crates/acadia/spec/RecordLogParserTheorems.tla",

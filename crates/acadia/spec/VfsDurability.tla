@@ -24,11 +24,11 @@ CONSTANTS
     \* @type: Str;
     Control
 
-ASSUME Paths \subseteq Nat \ {0}
+ASSUME PathsPositive == Paths \subseteq Nat \ {0}
 ASSUME PathsFinite == IsFiniteSet(Paths)
 ASSUME Values # {} /\ <<>> \in Values /\ <<"0">> \in Values
 ASSUME ValuesAreStrings == Values \subseteq Seq(STRING)
-ASSUME DOMAIN ParentTable = Paths
+ASSUME ParentTableDomain == DOMAIN ParentTable = Paths
 ASSUME \A p \in Paths : ParentTable[p] = 0 \/ ParentTable[p] \in Paths
 ASSUME Staging \subseteq Paths
 \* A move describes a real rename: it places its root, places each path once, never places a
