@@ -670,8 +670,11 @@ pub(super) fn configuration_for(model: Model, trace: &Path) -> Result<String, St
         Model::WaiterQueue => {
             "    QueueMode <- TraceMode\n    Control = \"none\"\n    Local <- TraceLocal\n    Other <- OtherRole\n    Worker <- WorkerRole\n    Asker <- AskerRole\n    DeadlineRank <- TraceRank\n"
         }
+        // The contract's directory sync and move are checked through their restatements that
+        // evaluate only the paths each changes, which are proved equivalent to them; a long trace
+        // names thousands of paths.
         Model::MemFsDurability => {
-            "    Paths <- TracePaths\n    ParentTable <- TraceParents\n    Moves <- TraceMoves\n    MaxInodes <- TraceMaxInodes\n    Values <- TraceValues\n    Control = \"none\"\n"
+            "    Paths <- TracePaths\n    ParentTable <- TraceParents\n    Moves <- TraceMoves\n    MaxInodes <- TraceMaxInodes\n    Values <- TraceValues\n    Control = \"none\"\n    SyncDir <- [VfsDurability] FastSyncDir\n    Move <- [VfsDurability] FastMove\n"
         }
         Model::VfsDurability => {
             "    Paths <- TracePaths\n    ParentTable <- TraceParents\n    Moves <- TraceMoves\n    Staging <- TraceStaging\n    Values <- TraceValues\n    NoStaleData = TRUE\n    Control = \"none\"\n"

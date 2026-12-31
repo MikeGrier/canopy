@@ -1533,6 +1533,46 @@ Alternatives considered:
 - Start single traces in the slots a waiting family needs. A long queue of short traces would keep
   the slots busy, and the family, which is longest and queued first, would start last.
 
+## <a id="traces-check-the-contracts-sync-and-move-through-restatements"></a>Traces check the contract's sync and move through restatements
+
+The canonical decision is
+[DESIGN-NOTES.md](DESIGN-NOTES.md#traces-check-the-contracts-sync-and-move-through-restatements).
+Measured by ablation on the first 2,000 events of the longest canopy trace, one TLC worker:
+
+| model | time |
+|---|---|
+| as it stands | 5:58 |
+| every contract action replaced by "contract unchanged" | 3:33 |
+| only the contract's directory sync and move replaced so | 3:30 |
+| restated sync and move, every path below a hiding child walked | 5:39 |
+| restated sync and move, only durable paths walked | 4:15 |
+| restated sync and move, nothing below a hiding child walked (unsound bound) | 4:04 |
+| `MaxLen` evaluated once instead of per use | 5:50 |
+
+So the contract's whole cost was its sync and move, and most of what remained after restating
+them was the walk below a child the sync hides: a child absent from the live tree hides its
+subtree, and a trace's header names every path its test will ever use, so nearly every directory
+has an absent child. TLC's coverage report had predicted a ninefold saving from the first
+restatement; the clock showed five per cent, since its cost counts values built rather than time.
+Ablation is the measure relied on.
+
+Alternatives considered:
+
+- Change the contract's own sync and move. That changes TLAPS-proved definitions and every proof
+  that unfolds them, before the restatement has shown its worth; a separate path proved
+  equivalent leaves the proved contract untouched, and TC-7 decides later whether to merge it.
+- Write the restatements in the trace module, over MemFs's projections. Their equivalence would
+  then be a statement about MemFs, not about the contract; a second instance of a module that
+  extends the contract keeps the proof obligation in the contract's own terms.
+- Define the restatements in the contract's module and override from there. TLC refuses: an
+  override's replacement must be defined in the root module, which is why the trace module
+  defines `FastSyncDir` and `FastMove`.
+- Tables of children and descendants passed into the restatement as constants, so a sync finds
+  the paths below a child without a scan. Their equivalence needs an induction over the ancestor
+  walk; the durable-only walk already comes within a few per cent of skipping the walk entirely.
+- Evaluate `MaxLen` once. TLC re-evaluates it at every use through the instance, but the
+  measurement shows that is not where the time goes.
+
 ## <a id="the-abstract-durability-state"></a>The abstract durability state
 
 The canonical decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#the-vfs-durability-contract-model).

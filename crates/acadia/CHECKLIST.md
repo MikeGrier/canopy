@@ -101,20 +101,32 @@ ordinary flow of development.
 
 - [x] **TC-5** -- Validated exported traces by family in the full durability run. -> [completed 2026-12-31](COMPLETED-CHECKLIST.md#tc-5)
 
-- [ ] **TC-3** -- Make a step's cost follow what it changes rather than the namespace (the horizon
-  item SR-2, graduated here). After TC-1 and TC-2 a step still evaluates functions over every path
-  -- full constructions in directory sync and move, and the refinement check `ContractMatches'`
-  over every path -- so its cost is the namespace's size. Restate MemFs's per-path state as a base
-  plus a compacted overlay of the paths that differ, and confine per-step evaluation, the
-  refinement check included, to the paths a step can affect, with an argument recorded for why
-  checking those paths suffices. The contract's move, which searches a move's pairs for every
-  path, is in scope. Taken after TC-4 and TC-5, which do not depend on it and need no proof work;
-  decide its scope with the measurements from TC-1 and TC-2 in hand, recording the decision. After
-  TC-2 the contract's directory sync and move carry most of a step's evaluations; the contract's
-  representation is TLAPS-proved and changes only with its proofs.
+TC-3 makes a step's cost follow what it changes rather than the namespace (the horizon item SR-2,
+graduated here). Measured on the first 2,000 events of the longest trace: 5:58 as the model
+stands, 3:33 with every contract action replaced by "contract unchanged", and the contract's
+directory sync and move alone account for the difference. The refinement check `ContractMatches'`
+runs only at a crash, which the long traces do not contain, so it is not in scope. The contract is
+TLAPS-proved, so its expensive actions are restated beside it for trace checking and proved
+equivalent, rather than changed in place; MemFs is not proved and is restated in place.
+
+- [x] **TC-3.1** -- Checked traces against fast restatements of the contract's directory sync and move. -> [completed 2026-12-31](COMPLETED-CHECKLIST.md#tc-31)
+
+- [ ] **TC-3.2** -- Prove with TLAPS that, on a state whose variables are functions on `Paths`,
+  `SyncDirFast(p)` is equivalent to `SyncDir(p)` for every path and `MoveFast(move)` to
+  `Move(move)` for every move, and run the proofs in strict mode with the contract's others.
+
+- [ ] **TC-3.3** -- Restate MemFs's own per-step work over every path and inode -- the directory
+  sync's construction of every durable entry, the move's live map, and the inode collection
+  (`Nodes`, `DurableInodes`, `Keep`) that most actions perform -- to evaluate what a step changes.
+  Equivalence is checked as in TC-1 and TC-2, by the milestone closures keeping their recorded
+  distinct-state counts.
 
 - [ ] **TC-6** -- Run the full durability run on canopy's suite and record its cost beside the
   39-hour baseline, in the decision that TC-4 and TC-5 record.
+
+- [ ] **TC-7** -- Decide whether the fast restatements replace the contract's own `SyncDir` and
+  `Move` -- re-proving the contract's theorems against them -- or remain a trace-only path, and
+  delete whichever is not kept. Taken once TC-3.2 has proved them and TC-6 has measured them.
 
 ## Gated -- waiting on infrastructure this checklist does not provide
 

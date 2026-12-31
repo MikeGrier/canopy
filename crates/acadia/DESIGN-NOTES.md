@@ -3417,6 +3417,38 @@ resumes from its checkpoint and keeps the ends printed before the stop. The work
 [CHECKLIST.md](CHECKLIST.md). Rationale is in
 [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#the-full-run-checks-families-of-traces).
 
+## <a id="traces-check-the-contracts-sync-and-move-through-restatements"></a>Traces check the contract's sync and move through restatements, 2026-12-31
+
+A durability trace steps the contract once per event, and the contract's directory sync and move
+build each of their functions over every path, so in a trace naming thousands of paths they cost
+the namespace on every such step. The contract is the specification and is TLAPS-proved, so it is
+not changed for checking speed. [VfsDurabilityFast.tla](spec/VfsDurabilityFast.tla) extends it
+and restates the two actions with the contract's own per-path bodies, evaluated only at the paths
+each can change and carried over everywhere else with `@@`, which TLC implements natively:
+
+- A sync of `p` can change `p` itself when it is at the root, `p`'s children, and the durable paths
+  below a child whose durable subtree the sync discards. A path below such a child that is already
+  absent is left absent either way, so only durable paths are walked, and only when such a child
+  exists.
+- A move can change only the paths it moves and the paths it places.
+
+[MemFsDurabilityTrace.tla](spec/MemFsDurabilityTrace.tla) instantiates the restatements beside
+`Vfs` under the same substitutions, and a trace configuration selects them with
+`SyncDir <- [VfsDurability] FastSyncDir` and `Move <- [VfsDurability] FastMove`. TLC resolves such
+an override only in the root module, which is why the trace module names them. The configurations
+acadia's test harness writes, which check every trace a test records, select them; the spec's own
+trace configurations check the contract's definitions, and two of them, the main trace and the
+move control, are repeated with the restatements, so both paths stay exercised.
+
+A restatement is used because it is equivalent to the action it restates. Its guards are the
+contract's, and both forms determine every variable, so agreeing on every step from every state
+is equivalence. [VfsDurabilityFastCheck.tla](spec/VfsDurabilityFastCheck.tla) checks that with
+TLC from every state of a small domain, and the TLAPS proof is TC-3.2 in
+[CHECKLIST.md](CHECKLIST.md). Whether the restatements later replace the contract's own
+definitions, or stay a trace-only path, is TC-7. The refinement check `ContractMatches'` runs only
+at a crash and is not restated. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#traces-check-the-contracts-sync-and-move-through-restatements).
+
 ## <a id="the-vfs-durability-contract-model"></a>The Vfs durability contract model, 2026-12-22
 
 > **SUPERSEDED in part, 2026-12-26, by

@@ -139,6 +139,27 @@ Observed ==
     /\ "liveData" \in DOMAIN Event => DataMatch(liveData', Event.liveData)
     /\ "durableData" \in DOMAIN Event => DataMatch(durableData', Event.durableData)
 
+\* The contract's directory sync and move restated to evaluate only the paths each can change
+\* (VfsDurabilityFast), under the same substitutions as Vfs. A trace configuration names these
+\* in place of the contract's actions -- SyncDir <- [VfsDurability] FastSyncDir and
+\* Move <- [VfsDurability] FastMove -- since TLC resolves such an override in this module.
+VfsFast == INSTANCE VfsDurabilityFast WITH
+    Paths <- Paths,
+    Values <- ContractValues,
+    ParentTable <- ParentTable,
+    Moves <- Moves,
+    Staging <- {},
+    NoStaleData <- TRUE,
+    Control <- "none",
+    live <- ProjectedLive,
+    durable <- ProjectedDurable,
+    synced <- ProjectedSynced,
+    pending <- ProjectedPending,
+    same <- ProjectedSame,
+    staging <- ProjectedStaging
+FastSyncDir(p) == VfsFast!SyncDirFast(p)
+FastMove(move) == VfsFast!MoveFast(move)
+
 TraceInit == Init /\ l = 1
 
 TraceNext ==

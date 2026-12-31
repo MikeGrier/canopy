@@ -2119,3 +2119,16 @@ three-member family with one tampered member accepted the other two and rejected
 when checked alone; a probe that dropped one printed end produced the merge-defect report; and a
 family stopped at a checkpoint resumed and accepted both members, one of whose ends was printed
 before the stop.
+
+### <a id="tc-31"></a>TC-3.1 -- Checked traces against fast restatements of the contract's directory sync and move. *(completed 2026-12-31 15:46:42 -05:00)*
+
+The decision and its measurements are in
+[DESIGN-NOTES.md](DESIGN-NOTES.md#traces-check-the-contracts-sync-and-move-through-restatements).
+[VfsDurabilityFast.tla](spec/VfsDurabilityFast.tla) restates `SyncDir` and `Move` over the paths
+each can change; [MemFsDurabilityTrace.tla](spec/MemFsDurabilityTrace.tla) instantiates it beside
+`Vfs`; the configurations acadia's test harness writes override the two actions with it, and the
+spec's main trace and move control have fast variants. The four
+[VfsDurabilityFastCheck.tla](spec/VfsDurabilityFastCheck.tla) configurations come out as required,
+and revert probes -- no walk below a hiding child, a move that leaves its placed paths out -- each
+fail the agreement property they target. Every `MemFsDurabilityTrace` configuration and acadia's
+durability tests come out as before.
