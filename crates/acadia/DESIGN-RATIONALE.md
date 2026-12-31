@@ -1505,6 +1505,34 @@ and rejects its loss. Only a sync of the wrong parent exposes the defect: a sync
 parent leaves the misplaced path non-durable in the model, which merely loosens the check, since a
 non-durable entry may also survive a crash.
 
+## <a id="the-full-run-checks-families-of-traces"></a>The full run checks families of traces
+
+The canonical decision is
+[DESIGN-NOTES.md](DESIGN-NOTES.md#the-full-run-checks-families-of-traces).
+Grouping the 926 traces of the last full run measured what a family threshold buys. At 1,000
+shared events, three families of twelve traces form, and the eight `blob::scale` traces' 191,423
+events become a tree of 47,933. At 100, 30 families of 331 traces form, and their 320,514 events
+become 108,266. The smaller families are traces of a few hundred events that fork one store
+fixture; the events they save are cheap, but each member saved is also a JVM start and a parse of
+the model, which is most of a short check's cost. Lowering the threshold to 50 groups 725 traces
+but saves only an eighth more events, so 100 is the default.
+
+A stop and resume were exercised on a two-member family: one member's end was printed before the
+check stopped at a checkpoint, the check resumed from it, and both members were accepted from the
+combined output. Dropping one printed end as the output was read, as a probe, made the supervisor
+re-check that member alone and report a merge defect when it passed.
+
+Alternatives considered:
+
+- Group by the longest prefix each trace shares with any other, from a trie over every trace. Such
+  groups are not an equivalence -- a shares much with b and b with c, while a shares little with
+  c -- and the merge already exploits every shared prefix within a group, so a fixed-length key
+  gives up nothing a group could use.
+- One worker per family, so a family takes one slot like a trace. The branches after a fork are
+  independent work, and the eight `blob::scale` branches would then run one after another.
+- Start single traces in the slots a waiting family needs. A long queue of short traces would keep
+  the slots busy, and the family, which is longest and queued first, would start last.
+
 ## <a id="the-abstract-durability-state"></a>The abstract durability state
 
 The canonical decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#the-vfs-durability-contract-model).

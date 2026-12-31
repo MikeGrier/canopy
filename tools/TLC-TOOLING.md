@@ -302,7 +302,15 @@ resumably ([DESIGN-NOTES.md](../crates/acadia/DESIGN-NOTES.md#the-full-durabilit
 - **Collect**: `cargo test` with every trace selected and export on; short traces are checked in
   process, long ones exported. A passing collection is cached with its commit and dirty state, and a
   reuse from a different tree is warned about; `-Recollect` repeats it.
-- **Validate**: longest first, `-Jobs` at a time, one TLC worker each, through the resumable runner.
+- **Validate**: longest first, `-Jobs` slots at a time, one TLC worker per trace, through the
+  resumable runner.
+- **Families** (`-FamilyMinShared`, 0 to disable): pending traces whose first events are the same
+  history are merged by acadia's `acadia-trace-families` tool into one tree trace and checked as one
+  job, on one worker per member up to `-Jobs`, holding that many slots
+  ([DESIGN-NOTES.md](../crates/acadia/DESIGN-NOTES.md#traces-that-share-a-history-are-checked-as-one-tree)).
+  Each member whose end the check prints is recorded in the ledger; the others are checked alone. A
+  member a completed family missed but that passes alone is a merge defect, recorded and failing the
+  run. The same pending members form the same family, which resumes from its checkpoint.
 - **Ledger** keyed by trace digest and a model digest (jar plus every spec module): a trace passes
   once per model, and a model change checks everything again. Failures, timeouts and passes are
   separate records; `summary.json` lists failed, timed-out and pending traces.
@@ -315,8 +323,8 @@ resumably ([DESIGN-NOTES.md](../crates/acadia/DESIGN-NOTES.md#the-full-durabilit
 - **`-Trace`** validates only named traces, by digest or unique prefix.
 - **Progress** every `-ProgressSeconds`: passed, failed, timed out, active, queued, events checked,
   a rate counting only work done in this invocation, and each active check's depth.
-- **Exit codes**: 0 all passed, 1 a test failed or a trace was rejected or could not be checked, 2
-  preflight or selection, 3 stopped or timed out with work pending.
+- **Exit codes**: 0 all passed, 1 a test failed, a trace was rejected or could not be checked, or a
+  merge defect, 2 preflight or selection, 3 stopped or timed out with work pending.
 
 ## Long benchmark workers
 

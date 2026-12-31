@@ -18,6 +18,12 @@ exclude = ["DESIGN-NOTES.md"]
 test-support = []
 model-trace = ["dep:serde", "dep:serde_json"]
 
+# Groups exported durability traces into families and merges each into one tree, for
+# tools/run-mr2-durability.ps1.
+[[bin]]
+name = "acadia-trace-families"
+required-features = ["model-trace"]
+
 [dependencies]
 cap-std = "4.0"
 cap-fs-ext = "4.0"

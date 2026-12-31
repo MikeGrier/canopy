@@ -10,6 +10,7 @@
 #   pwsh tools/run-mr2-durability.ps1 -Package acadia,canopy -RunDir .scratch\mr2-all
 #   pwsh tools/run-mr2-durability.ps1 -CargoArgs '--test canopy_m3' -RunDir .scratch\mr2-m3
 #   pwsh tools/run-mr2-durability.ps1 -Trace 6493ceeac99ab7f5 -Jobs 1
+#   pwsh tools/run-mr2-durability.ps1 -FamilyMinShared 0
 #
 # Collect: runs `cargo test` for -Package, with -CargoArgs and -TestFilter if given, and every trace
 # selected (ACADIA_DURABILITY_SAMPLE=all).
@@ -38,6 +39,17 @@
 # whole run. It stays pending; the next invocation queues it after every trace that has not timed
 # out, and it resumes from its last completed checkpoint.
 #
+# Families: traces whose first -FamilyMinShared events are the same history -- forks of one
+# fixture -- and whose configurations agree are merged by acadia's acadia-trace-families tool into
+# one tree trace, checked as one job on as many TLC workers as it has members, up to -Jobs, which
+# take that many slots. The shared history is checked once. A member whose end the check reports
+# is recorded in the ledger as passed; any other member is then checked alone, so a rejection is
+# reported against its own trace. A member that a completed family check missed but that passes
+# alone is a defect of the merge: it is recorded under <RunDir>\family-defects\<model> and fails
+# the run. A family is formed from the traces still pending, so a resumed run and -Trace work per
+# trace, and the same members form the same family, which resumes from its checkpoint.
+# -FamilyMinShared 0 checks every trace alone.
+#
 # Long traces: TLC writes a state's level to disk as a 16-bit number, so a checkpoint fails once a
 # behaviour passes 32,767 states. A trace longer than that is checked without checkpoints; it
 # cannot stop at a checkpoint or resume, and a stop or timeout kills it and loses its progress.
@@ -49,9 +61,9 @@
 # comma-separated list (a unique prefix is enough); only those are validated, and the counts and
 # exit code describe only them. Other traces' ledger, failure and timeout records are untouched.
 #
-# Exit: 0 when every trace passed; 1 when a test failed or a trace was rejected or could not be
-# checked; 2 for a failed preflight; 3 when stopped, or a check timed out, before every trace was
-# checked.
+# Exit: 0 when every trace passed; 1 when a test failed, a trace was rejected or could not be
+# checked, or a family missed a member's end; 2 for a failed preflight; 3 when stopped, or a check
+# timed out, before every trace was checked.
 
 [CmdletBinding()]
 param(
@@ -67,6 +79,7 @@ param(
     [double]$StopGraceMinutes = -1,
     [double]$CheckTimeoutMinutes = 0,
     [string]$Trace = '',
+    [int]$FamilyMinShared = 100,
     [string]$Jar = (Join-Path $env:USERPROFILE '.tla\1.8.0\tla2tools.jar'),
     [switch]$Recollect,
     [switch]$Fresh,
@@ -138,6 +151,7 @@ Check 'progress interval' ($ProgressSeconds -gt 0) 'ProgressSeconds must be posi
 Check 'time limit' ($TimeLimitMinutes -ge 0) 'TimeLimitMinutes must be 0 (none) or positive.' $(if ($TimeLimitMinutes -gt 0) { "$TimeLimitMinutes minutes" } else { 'none' })
 if ($StopGraceMinutes -lt 0) { $StopGraceMinutes = 2 * $CheckpointMinutes }
 Check 'stop grace' ($StopGraceMinutes -gt 0) 'StopGraceMinutes must be positive.' "$StopGraceMinutes minutes"
+Check 'family threshold' ($FamilyMinShared -ge 0) 'FamilyMinShared must be 0 (no families) or positive.' $(if ($FamilyMinShared -gt 0) { "$FamilyMinShared shared events" } else { 'none' })
 Check 'check timeout' ($CheckTimeoutMinutes -ge 0) 'CheckTimeoutMinutes must be 0 (none) or positive.' $(if ($CheckTimeoutMinutes -gt 0) { "$CheckTimeoutMinutes minutes" } else { 'none' })
 if ($IsWindows) {
     $memory = (Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB
@@ -175,7 +189,7 @@ function Write-Json([string]$path, $value) {
 $head = (& git -C $repo rev-parse HEAD).Trim()
 $dirty = [bool](& git -C $repo status --porcelain --untracked-files=no)
 $clock = [Diagnostics.Stopwatch]::StartNew()
-Log "mr2: started run_dir=$RunDir commit=$head dirty=$dirty packages=$($Package -join ',') jobs=$Jobs heap_gb=$HeapGB checkpoint_minutes=$CheckpointMinutes time_limit_minutes=$TimeLimitMinutes stop_marker=$stopFile"
+Log "mr2: started run_dir=$RunDir commit=$head dirty=$dirty packages=$($Package -join ',') jobs=$Jobs heap_gb=$HeapGB family_min_shared=$FamilyMinShared checkpoint_minutes=$CheckpointMinutes time_limit_minutes=$TimeLimitMinutes stop_marker=$stopFile"
 
 # Collect.
 if ($Recollect) { Remove-Item -LiteralPath $collected -Force -ErrorAction SilentlyContinue }
@@ -234,7 +248,9 @@ $ledgerDir = Join-Path $RunDir "ledger\$model"
 $failureDir = Join-Path $RunDir "failures\$model"
 $tlcDir = Join-Path $RunDir "tlc\$model"
 $timeoutDir = Join-Path $RunDir "timeouts\$model"
-New-Item -ItemType Directory -Force -Path $ledgerDir, $failureDir, $tlcDir, $timeoutDir | Out-Null
+$defectDir = Join-Path $RunDir "family-defects\$model"
+$familyDir = Join-Path $RunDir 'families'
+New-Item -ItemType Directory -Force -Path $ledgerDir, $failureDir, $tlcDir, $timeoutDir, $defectDir | Out-Null
 # TLC writes a state's level to disk as a 16-bit number (TLCState), so a checkpoint of a behaviour
 # longer than this many states fails.
 $checkpointLevelLimit = 32767
@@ -248,6 +264,8 @@ $items = @(foreach ($traceFile in Get-ChildItem -LiteralPath $traceDir -Filter *
         Events = if ($info) { [int64]$info.events } else { [int64]0 }
         Source = if ($info) { $info.source } else { '' }
         Thread = if ($info) { $info.thread } else { '' }
+        Depth = if ($info) { [int64]$info.events } else { [int64]0 }
+        Members = $null; Ends = $null; Slots = 1; FromFamily = $null
     }
 }) | Sort-Object @{ Expression = 'Events'; Descending = $true }, Name
 $items = @($items)
@@ -265,19 +283,85 @@ if ($Trace) {
     Log "mr2: selected $($items.Count) trace(s) by -Trace: $(($items | ForEach-Object Name) -join ',')"
 }
 function Test-Passed($item) { Test-Path -LiteralPath (Join-Path $ledgerDir "$($item.Name).json") }
-function Test-TimedOut($item) { Test-Path -LiteralPath (Join-Path $timeoutDir "$($item.Name).json") }
+function Test-TimedOut($item) {
+    if ($item.Members) { return [bool]@($item.Members | Where-Object { Test-TimedOut $_ }).Count }
+    Test-Path -LiteralPath (Join-Path $timeoutDir "$($item.Name).json")
+}
+function Get-Label($item) {
+    if ($item.Members) { "family=$($item.Name) members=$($item.Members.Count)" } else { "trace=$($item.Name)" }
+}
 $totalEvents = [int64](($items | Measure-Object -Property Events -Sum).Sum)
-$queue = [Collections.Generic.Queue[object]]::new()
 $pendingItems = @($items | Where-Object { -not (Test-Passed $_) })
-foreach ($item in @($pendingItems | Where-Object { -not (Test-TimedOut $_) }) + @($pendingItems | Where-Object { Test-TimedOut $_ })) {
+
+# Families: the pending traces are grouped by their configuration apart from the trace file, and
+# the tool merges each group's traces that share -FamilyMinShared leading events.
+$families = @()
+if ($FamilyMinShared -gt 0 -and $pendingItems.Count -gt 1) {
+    Remove-Item -LiteralPath $familyDir -Recurse -Force -ErrorAction SilentlyContinue
+    New-Item -ItemType Directory -Force -Path $familyDir | Out-Null
+    $familyLog = Join-Path $familyDir 'families.log'
+    # A trace with a failure on record is checked alone, where its rejection is reported.
+    $candidates = @($pendingItems | Where-Object { -not (Test-Path -LiteralPath (Join-Path $failureDir "$($_.Name).json")) })
+    $shapes = @($candidates | Group-Object {
+        (Get-Content -LiteralPath $_.Config | Where-Object { $_ -notmatch '^\s*TraceFile\s*=' }) -join "`n"
+    })
+    $shapeIndex = 0
+    foreach ($shape in $shapes) {
+        if ($shape.Count -lt 2) { continue }
+        $shapeIndex++
+        $byTrace = @{}
+        foreach ($member in $shape.Group) { $byTrace[[IO.Path]::GetFullPath($member.Trace)] = $member }
+        $list = Join-Path $familyDir "members-$shapeIndex.txt"
+        [IO.File]::WriteAllText($list, (($shape.Group | Sort-Object Name | ForEach-Object Trace) -join "`n") + "`n")
+        $ErrorActionPreference = 'Continue'
+        $records = @(& cargo run -q --release --manifest-path (Join-Path $repo 'Cargo.toml') -p acadia --features model-trace --bin acadia-trace-families -- `
+                --shared $FamilyMinShared --out $familyDir $list 2>> $familyLog)
+        $code = $LASTEXITCODE
+        $ErrorActionPreference = 'Stop'
+        if ($code -ne 0) {
+            Log "mr2: grouping into families FAILED exit=$code; see $familyLog"
+            exit 1
+        }
+        foreach ($record in @($records | Where-Object { $_.Trim() } | ForEach-Object { $_ | ConvertFrom-Json })) {
+            $members = @($record.members | ForEach-Object { $byTrace[[IO.Path]::GetFullPath($_)] })
+            $config = Join-Path $familyDir "$($record.family).cfg"
+            $treePath = ([IO.Path]::GetFullPath($record.trace)) -replace '\\', '/'
+            $lines = foreach ($line in Get-Content -LiteralPath $members[0].Config) {
+                if ($line -match '^\s*POSTCONDITION\b') { continue }
+                if ($line -match '^(\s*TraceFile\s*=)') { "$($Matches[1]) `"$treePath`"" } else { $line }
+            }
+            [IO.File]::WriteAllText($config, (($lines -join "`n") + "`n"), [Text.UTF8Encoding]::new($false))
+            $families += [pscustomobject]@{
+                Name = $record.family; Trace = $record.trace; Config = $config
+                Events = [int64]$record.events; Source = ''; Thread = "family of $($members.Count)"
+                Depth = [int64]$record.depth; Members = $members; Ends = @($record.ends | ForEach-Object { [int64]$_ })
+                Slots = [Math]::Min($members.Count, $Jobs); FromFamily = $null
+            }
+        }
+    }
+    $grouped = @($families | ForEach-Object { $_.Members.Count } | Measure-Object -Sum).Sum
+    $treeEvents = [int64](($families | Measure-Object -Property Events -Sum).Sum)
+    $memberEvents = [int64](($families | ForEach-Object { $_.Members } | Measure-Object -Property Events -Sum).Sum)
+    Log "mr2: families=$($families.Count) members=$grouped member_events=$memberEvents tree_events=$treeEvents trees=$familyDir"
+    foreach ($family in $families) {
+        Log "mr2:   family=$($family.Name) members=$($family.Members.Count) events=$($family.Events) depth=$($family.Depth) traces=$(($family.Members | ForEach-Object Name) -join ',')"
+    }
+}
+$inFamily = @{}
+foreach ($family in $families) { foreach ($member in $family.Members) { $inFamily[$member.Name] = $true } }
+$work = @(@($families) + @($pendingItems | Where-Object { -not $inFamily.ContainsKey($_.Name) }) |
+    Sort-Object @{ Expression = 'Events'; Descending = $true }, Name)
+$queue = [Collections.Generic.Queue[object]]::new()
+foreach ($item in @($work | Where-Object { -not (Test-TimedOut $_) }) + @($work | Where-Object { Test-TimedOut $_ })) {
     $queue.Enqueue($item)
 }
 $passedEvents = [int64](($items | Where-Object { Test-Passed $_ } | Measure-Object -Property Events -Sum).Sum)
-$passed = $items.Count - $queue.Count
+$passed = $items.Count - $pendingItems.Count
+$defects = 0
 $failed = 0
 $stopped = 0
 $timedOut = 0
-Log "mr2: validate started model=$model traces=$($items.Count) passed_before=$passed pending=$($queue.Count) timed_out_before=$(@($pendingItems | Where-Object { Test-TimedOut $_ }).Count) events=$totalEvents"
+Log "mr2: validate started model=$model traces=$($items.Count) passed_before=$passed pending=$($pendingItems.Count) jobs_queued=$($queue.Count) timed_out_before=$(@($pendingItems | Where-Object { Test-TimedOut $_ }).Count) events=$totalEvents"
 
 function Get-Depth([string]$name) {
     $out = Join-Path $tlcDir "$name.out"
@@ -293,9 +377,9 @@ function Get-Depth([string]$name) {
 function Start-TraceCheck($item) {
     $marker = Join-Path $tlcDir "$($item.Name).stop"
     $log = Join-Path $tlcDir "$($item.Name).runner.log"
-    $checkpoints = if ($item.Events + 1 -gt $checkpointLevelLimit) { 0 } else { $CheckpointMinutes }
+    $checkpoints = if ($item.Depth + 1 -gt $checkpointLevelLimit) { 0 } else { $CheckpointMinutes }
     $arguments = @('-NoProfile', '-File', $resumable, '-Spec', $spec, '-Config', $item.Config,
-        '-Workers', '1', '-HeapGB', $HeapGB, '-CheckpointMinutes', $checkpoints,
+        '-Workers', $item.Slots, '-HeapGB', $HeapGB, '-CheckpointMinutes', $checkpoints,
         '-TimeLimitMinutes', $checkMinutes, '-ProgressSeconds', $ProgressSeconds,
         '-StopMarker', $marker, '-OutDir', $tlcDir, '-Jar', $Jar)
     # A check without checkpoints has nothing to resume, and checkpoint files left by an earlier
@@ -308,8 +392,34 @@ function Start-TraceCheck($item) {
     $process = Start-Process -FilePath $pwsh.Source -ArgumentList ($quoted -join ' ') -PassThru `
         -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError "$log.err"
     $null = $process.Handle
-    Log "mr2: check started trace=$($item.Name) events=$($item.Events) checkpoints=$(if ($checkpoints -gt 0) { "${checkpoints}m" } else { 'off' }) source=$($item.Source) thread=$($item.Thread)"
+    Log "mr2: check started $(Get-Label $item) events=$($item.Events) depth=$($item.Depth) workers=$($item.Slots) checkpoints=$(if ($checkpoints -gt 0) { "${checkpoints}m" } else { 'off' }) source=$($item.Source) thread=$($item.Thread)"
     return [pscustomobject]@{ Item = $item; Process = $process; Marker = $marker; Clock = [Diagnostics.Stopwatch]::StartNew(); BaseDepth = $null; Killed = $null }
+}
+
+# The 1-based events of a family's tree whose end its check printed; a resumed check appends to
+# the same output, so the ends reached before a stop are kept.
+function Get-EndsReached([string]$out) {
+    $ends = [Collections.Generic.HashSet[int64]]::new()
+    if (Test-Path -LiteralPath $out) {
+        foreach ($line in Select-String -LiteralPath $out -Pattern '"trace end reached at event", (\d+)\s*>>') {
+            [void]$ends.Add([int64]$line.Matches[0].Groups[1].Value)
+        }
+    }
+    return , $ends
+}
+
+function Write-Pass($item, $states, [int]$elapsed, [string]$family) {
+    $script:passed++
+    $script:passedEvents += $item.Events
+    Write-Json (Join-Path $ledgerDir "$($item.Name).json") ([ordered]@{
+        trace = $item.Name; events = $item.Events; source = $item.Source; thread = $item.Thread
+        family = if ($family) { $family } else { $null }
+        distinct_states = $states; elapsed_seconds = $elapsed
+        finished = [DateTimeOffset]::UtcNow.ToString('o'); commit = $head; model = $model
+    })
+    Remove-Item -LiteralPath (Join-Path $failureDir "$($item.Name).json") -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath (Join-Path $timeoutDir "$($item.Name).json") -ErrorAction SilentlyContinue
+    Log "mr2: passed trace=$($item.Name) events=$($item.Events) elapsed=${elapsed}s$(if ($family) { " family=$family" })"
 }
 
 function Stop-TraceCheck($job, [string]$reason) {
@@ -338,10 +448,10 @@ try {
         foreach ($job in @($running.Values)) {
             if ($job.Process.HasExited) { continue }
             if ($stopping -and $stopClock.Elapsed.TotalMinutes -ge $StopGraceMinutes) {
-                Log "mr2: killing check trace=$($job.Item.Name) $StopGraceMinutes minutes after the stop request"
+                Log "mr2: killing check $(Get-Label $job.Item) $StopGraceMinutes minutes after the stop request"
                 Stop-TraceCheck $job 'stop'
             } elseif ($CheckTimeoutMinutes -gt 0 -and $job.Clock.Elapsed.TotalMinutes -ge $CheckTimeoutMinutes) {
-                Log "mr2: killing check trace=$($job.Item.Name) after the $CheckTimeoutMinutes minute check timeout"
+                Log "mr2: killing check $(Get-Label $job.Item) after the $CheckTimeoutMinutes minute check timeout"
                 Stop-TraceCheck $job 'timeout'
             }
         }
@@ -355,33 +465,61 @@ try {
             $code = $job.Process.ExitCode
             $outcome = Get-Outcome $out
             $elapsed = [int]$job.Clock.Elapsed.TotalSeconds
+            $base = if ($job.BaseDepth) { [Math]::Max([int64]0, $job.BaseDepth - 1) } else { [int64]0 }
             if ($job.Killed -eq 'stop') {
                 $stopped++
-                Log "mr2: stopped by kill trace=$name events=$($item.Events) elapsed=${elapsed}s; it resumes from its last completed checkpoint on the next run"
+                Log "mr2: stopped by kill $(Get-Label $item) events=$($item.Events) elapsed=${elapsed}s; it resumes from its last completed checkpoint on the next run"
             } elseif ($job.Killed -eq 'timeout') {
-                $timedOut++
-                Remove-Item -LiteralPath (Join-Path $failureDir "$name.json") -ErrorAction SilentlyContinue
-                Write-Json (Join-Path $timeoutDir "$name.json") ([ordered]@{
-                    trace = $name; events = $item.Events; source = $item.Source; thread = $item.Thread
-                    depth = Get-Depth $name; elapsed_seconds = $elapsed; timeout_minutes = $CheckTimeoutMinutes
-                    finished = [DateTimeOffset]::UtcNow.ToString('o'); commit = $head; model = $model
-                })
-                Log "mr2: timed out trace=$name events=$($item.Events) depth=$(Get-Depth $name) elapsed=${elapsed}s thread=$($item.Thread); it is queued last on the next run"
-            } elseif ($code -eq 0 -and $outcome -eq 'PASS') {
-                $passed++
-                $passedEvents += $item.Events
-                $gainedEvents += $item.Events - $(if ($job.BaseDepth) { [Math]::Max([int64]0, $job.BaseDepth - 1) } else { 0 })
-                Write-Json (Join-Path $ledgerDir "$name.json") ([ordered]@{
-                    trace = $name; events = $item.Events; source = $item.Source; thread = $item.Thread
-                    distinct_states = Get-DistinctStates $out; elapsed_seconds = $elapsed
-                    finished = [DateTimeOffset]::UtcNow.ToString('o'); commit = $head; model = $model
-                })
-                Remove-Item -LiteralPath (Join-Path $failureDir "$name.json") -ErrorAction SilentlyContinue
-                Remove-Item -LiteralPath (Join-Path $timeoutDir "$name.json") -ErrorAction SilentlyContinue
-                Log "mr2: passed trace=$name events=$($item.Events) elapsed=${elapsed}s"
+                $members = if ($item.Members) { $item.Members } else { @($item) }
+                $timedOut += $members.Count
+                foreach ($member in $members) {
+                    Remove-Item -LiteralPath (Join-Path $failureDir "$($member.Name).json") -ErrorAction SilentlyContinue
+                    Write-Json (Join-Path $timeoutDir "$($member.Name).json") ([ordered]@{
+                        trace = $member.Name; events = $member.Events; source = $member.Source; thread = $member.Thread
+                        family = if ($item.Members) { $name } else { $null }
+                        depth = Get-Depth $name; elapsed_seconds = $elapsed; timeout_minutes = $CheckTimeoutMinutes
+                        finished = [DateTimeOffset]::UtcNow.ToString('o'); commit = $head; model = $model
+                    })
+                }
+                Log "mr2: timed out $(Get-Label $item) events=$($item.Events) depth=$(Get-Depth $name) elapsed=${elapsed}s thread=$($item.Thread); it is queued last on the next run"
             } elseif ($code -eq 3 -or $outcome -eq 'STOPPED') {
                 $stopped++
-                Log "mr2: stopped at checkpoint trace=$name events=$($item.Events); it resumes on the next run"
+                Log "mr2: stopped at checkpoint $(Get-Label $item) events=$($item.Events); it resumes on the next run"
+            } elseif ($item.Members) {
+                $reached = Get-EndsReached $out
+                $states = Get-DistinctStates $out
+                $missed = [Collections.Generic.List[object]]::new()
+                $reachedEvents = [int64]0
+                for ($i = 0; $i -lt $item.Members.Count; $i++) {
+                    if ($reached.Contains($item.Ends[$i])) {
+                        Write-Pass $item.Members[$i] $states $elapsed $name
+                        $reachedEvents += $item.Members[$i].Events
+                    } else {
+                        $missed.Add($item.Members[$i])
+                    }
+                }
+                $gainedEvents += [Math]::Max([int64]0, $reachedEvents - $base)
+                Log "mr2: family finished family=$name outcome=$outcome exit=$code reached=$($item.Members.Count - $missed.Count)/$($item.Members.Count) elapsed=${elapsed}s output=$out"
+                foreach ($member in $missed) {
+                    # Only a completed check that missed an end implicates the merge if the member
+                    # then passes alone; a check that ended in an error reached what it reached.
+                    $member.FromFamily = if ($code -eq 0 -and $outcome -eq 'PASS') { $name } else { $null }
+                    $queue.Enqueue($member)
+                    Log "mr2:   re-checking alone trace=$($member.Name) events=$($member.Events) thread=$($member.Thread); its end was not reached in the family"
+                }
+            } elseif ($code -eq 0 -and $outcome -eq 'PASS') {
+                $gainedEvents += $item.Events - $base
+                Write-Pass $item (Get-DistinctStates $out) $elapsed $null
+                if ($item.FromFamily) {
+                    $defects++
+                    Write-Json (Join-Path $defectDir "$name.json") ([ordered]@{
+                        trace = $name; family = $item.FromFamily; events = $item.Events; thread = $item.Thread
+                        trace_file = $item.Trace; family_trace = Join-Path $familyDir "$($item.FromFamily).ndjson"
+                        family_output = Join-Path $tlcDir "$($item.FromFamily).out"
+                        finished = [DateTimeOffset]::UtcNow.ToString('o'); commit = $head; model = $model
+                    })
+                    Log "mr2: MERGE DEFECT trace=$name passed alone but family=$($item.FromFamily) did not reach its end; see $(Join-Path $defectDir "$name.json")"
+                }
             } else {
                 $failed++
                 $kind = if ($outcome -eq 'TraceAccepted') { 'rejected' } else { 'error' }
@@ -394,7 +532,12 @@ try {
             }
         }
 
-        while (-not $stopping -and $running.Count -lt $Jobs -and $queue.Count -gt 0) {
+        # A family takes as many slots as it has workers; the head of the queue waits for them
+        # rather than being overtaken, so a family is not starved by single traces.
+        while (-not $stopping -and $queue.Count -gt 0) {
+            $used = 0
+            foreach ($job in $running.Values) { $used += $job.Item.Slots }
+            if ($used + $queue.Peek().Slots -gt $Jobs) { break }
             $item = $queue.Dequeue()
             $running[$item.Name] = Start-TraceCheck $item
         }
@@ -410,7 +553,7 @@ try {
                     $activeEvents += [Math]::Max([int64]0, $depth - 1)
                     $activeGain += [Math]::Max([int64]0, $depth - $job.BaseDepth)
                 }
-                "mr2:   active trace=$($job.Item.Name) events=$($job.Item.Events) depth=$(if ($depth) { $depth } else { 'unknown' }) elapsed=$([int]$job.Clock.Elapsed.TotalSeconds)s thread=$($job.Item.Thread)"
+                "mr2:   active $(Get-Label $job.Item) events=$($job.Item.Events) depth=$(if ($depth) { $depth } else { 'unknown' }) elapsed=$([int]$job.Clock.Elapsed.TotalSeconds)s thread=$($job.Item.Thread)"
             }
             $checked = $passedEvents + $activeEvents
             $minutes = [Math]::Max($clock.Elapsed.TotalMinutes, 1.0 / 60)
@@ -423,7 +566,7 @@ try {
 } finally {
     foreach ($job in $running.Values) {
         if (-not $job.Process.HasExited) {
-            Log "mr2: interrupted; killing check trace=$($job.Item.Name), which resumes from its last checkpoint"
+            Log "mr2: interrupted; killing check $(Get-Label $job.Item), which resumes from its last checkpoint"
             $job.Process.Kill($true)
         }
     }
@@ -435,9 +578,11 @@ $timedOutNames = @($pending | Where-Object { Test-TimedOut $_ } | ForEach-Object
 Write-Json (Join-Path $RunDir 'summary.json') ([ordered]@{
     model = $model; commit = $head; traces = $items.Count; passed = $items.Count - $pending.Count
     failed = $failedNames; timed_out = $timedOutNames; pending = @($pending | ForEach-Object Name)
+    families = @($families | ForEach-Object { [ordered]@{ family = $_.Name; members = @($_.Members | ForEach-Object Name) } })
+    merge_defects = $defects
     elapsed_seconds = [int]$clock.Elapsed.TotalSeconds; ended = [DateTimeOffset]::UtcNow.ToString('o')
 })
-Log "mr2: finished passed=$($items.Count - $pending.Count)/$($items.Count) failed=$($failedNames.Count) timed_out=$($timedOutNames.Count) stopped=$stopped elapsed=$([int]$clock.Elapsed.TotalSeconds)s summary=$(Join-Path $RunDir 'summary.json')"
-if ($failedNames.Count -gt 0) { exit 1 }
+Log "mr2: finished passed=$($items.Count - $pending.Count)/$($items.Count) failed=$($failedNames.Count) timed_out=$($timedOutNames.Count) merge_defects=$defects stopped=$stopped elapsed=$([int]$clock.Elapsed.TotalSeconds)s summary=$(Join-Path $RunDir 'summary.json')"
+if ($failedNames.Count -gt 0 -or $defects -gt 0) { exit 1 }
 if ($pending.Count -gt 0) { exit 3 }
 exit 0

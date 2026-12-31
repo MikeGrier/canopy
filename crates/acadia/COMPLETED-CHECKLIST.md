@@ -2104,3 +2104,18 @@ as a trie and renumbers a later member's path whose parent conflicts; the test h
 end was not printed on its own. Revert probes: without the end print the family checks reach no
 end; without renumbering the family misses an end its member reaches alone. The linear
 `MemFsDurabilityTrace` configurations keep their outcomes.
+
+### <a id="tc-5"></a>TC-5 -- Validated exported traces by family in the full durability run. *(completed 2026-12-31 14:35:19 -05:00)*
+
+The decision is in
+[DESIGN-NOTES.md](DESIGN-NOTES.md#the-full-run-checks-families-of-traces).
+[run-mr2-durability.ps1](../../tools/run-mr2-durability.ps1) groups pending traces that share
+`-FamilyMinShared` leading events (100 by default) through the new `acadia-trace-families` binary
+over [family.rs](src/model_trace/family.rs)'s `group` and `merge`, checks each family as one job on a
+worker per member up to `-Jobs`, records each member whose end was printed, re-checks the others
+alone, and reports a member missed by a completed family that passes alone as a merge defect.
+Exercised on a hand-built run directory: a two-member family and a lone trace passed; a
+three-member family with one tampered member accepted the other two and rejected the tampered one
+when checked alone; a probe that dropped one printed end produced the merge-defect report; and a
+family stopped at a checkpoint resumed and accepted both members, one of whose ends was printed
+before the stop.

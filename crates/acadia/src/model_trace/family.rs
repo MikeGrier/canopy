@@ -23,14 +23,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
 
 /// A merged family: the tree trace's text, and for each member, in the order given, the 1-based
-/// position of the event at which that member ends.
+/// position of the event at which that member ends. `events` counts the tree's events, each shared
+/// event once; `depth` is the longest member's length, the deepest behaviour a check explores.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Family {
     pub text: String,
     pub ends: Vec<usize>,
     pub events: usize,
+    pub depth: usize,
 }
 
 struct Node {
@@ -165,6 +168,11 @@ pub fn merge(members: &[&str]) -> Result<Family, String> {
         .enumerate()
         .map(|(index, text)| parse(index, text))
         .collect::<Result<Vec<_>, _>>()?;
+    let depth = parsed
+        .iter()
+        .map(|member| member.events.len())
+        .max()
+        .unwrap_or(0);
     let mut fresh = 0u64;
     for member in &parsed {
         for path in array(&member.header, "paths")? {
@@ -299,5 +307,46 @@ pub fn merge(members: &[&str]) -> Result<Family, String> {
         text,
         ends: ends.into_iter().map(|node| position[node]).collect(),
         events: order.len(),
+        depth,
     })
+}
+
+/// Groups the traces, given as NDJSON text, whose first `shared` events are the same history, as
+/// lists of their indices in the order given. A trace in no list shares that many events with no
+/// other trace, or has fewer. Two traces in one list therefore share at least `shared` events,
+/// which is what a family check saves for each member after the first. Fails when a trace is not
+/// a durability trace, or `shared` is zero.
+pub fn group(traces: &[&str], shared: usize) -> Result<Vec<Vec<usize>>, String> {
+    if shared == 0 {
+        return Err("a family shares at least one event".into());
+    }
+    let mut groups = BTreeMap::<[u8; 32], Vec<usize>>::new();
+    for (index, text) in traces.iter().enumerate() {
+        let mut lines = text.lines().filter(|line| !line.trim().is_empty());
+        if lines.next().is_none() {
+            return Err(format!("trace {index} is empty"));
+        }
+        let mut digest = Sha256::new();
+        let mut counted = 0;
+        for line in lines.take(shared) {
+            let event: Value = serde_json::from_str(line).map_err(|error| {
+                format!("trace {index} event {} is not JSON: {error}", counted + 1)
+            })?;
+            digest.update(key(&event).as_bytes());
+            digest.update(b"\n");
+            counted += 1;
+        }
+        if counted == shared {
+            groups
+                .entry(digest.finalize().into())
+                .or_default()
+                .push(index);
+        }
+    }
+    let mut groups: Vec<Vec<usize>> = groups
+        .into_values()
+        .filter(|members| members.len() > 1)
+        .collect();
+    groups.sort();
+    Ok(groups)
 }

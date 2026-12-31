@@ -99,10 +99,7 @@ ordinary flow of development.
 
 - [x] **TC-4** -- Checked a family of traces that share a history in one TLC run, as a tree. -> [completed 2026-12-31](COMPLETED-CHECKLIST.md#tc-4)
 
-- [ ] **TC-5** -- Validate exported traces by family in
-  [run-mr2-durability.ps1](../../tools/run-mr2-durability.ps1): group traces whose shared history
-  is long enough to repay a merge, check each family as one job, and record every member in the
-  ledger, so a resumed run and `-Trace` keep working per trace.
+- [x] **TC-5** -- Validated exported traces by family in the full durability run. -> [completed 2026-12-31](COMPLETED-CHECKLIST.md#tc-5)
 
 - [ ] **TC-3** -- Make a step's cost follow what it changes rather than the namespace (the horizon
   item SR-2, graduated here). After TC-1 and TC-2 a step still evaluates functions over every path

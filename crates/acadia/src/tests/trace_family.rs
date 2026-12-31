@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use super::lock_trace_validation::{Tlc, Verdict, artifact_dir, ends_reached};
 use crate::model_trace::DurabilityTrace;
-use crate::model_trace::family::merge;
+use crate::model_trace::family::{group, merge};
 use crate::{CrashPolicy, MemFs, Vfs};
 
 const HEADER: &str = r#"{"event":"Metadata","model":"MemFsDurability","source":"s","seq":0,"paths":[1,2],"parents":[{"path":1,"parent":0},{"path":2,"parent":1}],"moves":[]}"#;
@@ -56,11 +56,48 @@ fn members_sharing_a_history_share_its_events() {
 }
 
 #[test]
+fn traces_sharing_enough_events_are_grouped_in_the_order_given() {
+    let a = member("a", HEADER, &[CREATE_DIR, SYNC_DIR, CREATE_FILE]);
+    let b = member("b", HEADER, &[CREATE_DIR, SYNC_DIR, CRASH]);
+    let c = member("c", HEADER, &[CREATE_DIR, CRASH]);
+    let d = member("d", HEADER, &[CREATE_DIR, SYNC_DIR]);
+    assert_eq!(group(&[&a, &b, &c, &d], 2).unwrap(), vec![vec![0, 1, 3]]);
+    assert_eq!(group(&[&a, &b, &c, &d], 1).unwrap(), vec![vec![0, 1, 2, 3]]);
+    assert_eq!(
+        group(&[&a, &b, &c, &d], 3).unwrap(),
+        Vec::<Vec<usize>>::new()
+    );
+}
+
+#[test]
+fn separate_histories_form_separate_groups() {
+    let a = member("a", HEADER, &[CREATE_DIR, SYNC_DIR]);
+    let b = member("b", HEADER, &[CREATE_FILE, CRASH]);
+    let c = member("c", HEADER, &[CREATE_DIR, SYNC_DIR, CRASH]);
+    let d = member("d", HEADER, &[CREATE_FILE, CRASH, SYNC_DIR]);
+    let e = member("e", HEADER, &[CRASH, CRASH]);
+    assert_eq!(
+        group(&[&a, &b, &c, &d, &e], 2).unwrap(),
+        vec![vec![0, 2], vec![1, 3]]
+    );
+}
+
+#[test]
+fn grouping_needs_a_positive_length_and_durability_traces() {
+    let a = member("a", HEADER, &[CREATE_DIR]);
+    assert!(group(&[&a, &a], 0).is_err());
+    assert!(group(&["", &a], 1).is_err());
+    assert!(group(&[&format!("{HEADER}\nnot json\n"), &a], 1).is_err());
+    assert_eq!(group(&[&a], 1).unwrap(), Vec::<Vec<usize>>::new());
+}
+
+#[test]
 fn a_member_that_is_another_members_prefix_ends_inside_the_tree() {
     let short = member("a", HEADER, &[CREATE_DIR, SYNC_DIR]);
     let long = member("b", HEADER, &[CREATE_DIR, SYNC_DIR, CREATE_FILE]);
     let family = merge(&[&short, &long]).unwrap();
     assert_eq!(family.events, 3);
+    assert_eq!(family.depth, 3);
     assert_eq!(family.ends, vec![2, 3]);
     let merged = events(&family.text);
     assert_eq!(merged[1]["end"], true);

@@ -3394,6 +3394,29 @@ the path under the other member's parent, and a sync of that parent would make i
 is not. The work is TC-4 in [CHECKLIST.md](CHECKLIST.md). Rationale is in
 [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#traces-that-share-a-history-are-checked-as-one-tree).
 
+## <a id="the-full-run-checks-families-of-traces"></a>The full run checks families of traces, 2026-12-31
+
+[run-mr2-durability.ps1](../../tools/run-mr2-durability.ps1) checks the pending traces of a full
+run in families. Two traces are in one family when their configurations agree apart from the trace
+file and their first `-FamilyMinShared` events (100 by default) are the same history. Keying a
+family on a fixed-length prefix makes membership an equivalence, so every trace is in at most one
+family and a family's members share at least that many events. The `acadia-trace-families` binary
+groups and merges them with [family.rs](src/model_trace/family.rs), so the supervisor and the tests
+merge with one implementation.
+
+A family is one job on one TLC worker per member, up to `-Jobs`, and holds that many of the run's
+slots: its branches are independent, and a single worker would serialize them. The job at the head
+of the queue waits for its slots rather than letting single traces overtake it, so a family is not
+starved. Each member whose end the check prints is recorded in the ledger. A member whose end is
+not printed is queued to be checked alone, which reports a rejection against its own trace, and a
+trace with a failure on record is never put in a family. A member that a family check completing
+without error missed, but that passes alone, is a merge defect: it is recorded and fails the run,
+because the tree then claims less than its members. A family is formed from the traces still
+pending, and the same members form the same family under the same name, so a stopped family
+resumes from its checkpoint and keeps the ends printed before the stop. The work is TC-5 in
+[CHECKLIST.md](CHECKLIST.md). Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#the-full-run-checks-families-of-traces).
+
 ## <a id="the-vfs-durability-contract-model"></a>The Vfs durability contract model, 2026-12-22
 
 > **SUPERSEDED in part, 2026-12-26, by
