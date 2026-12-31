@@ -186,7 +186,7 @@ if (Test-Path -LiteralPath $collected) {
         Log "mr2: WARNING the traces were collected at $($record.commit) (dirty=$($record.dirty)); the tree is $head (dirty=$dirty). Pass -Recollect to collect from the current tree."
     }
 } else {
-    Remove-Item -LiteralPath $traceDir, $progressDir -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $traceDir, $progressDir, $collectLog -Recurse -Force -ErrorAction SilentlyContinue
     New-Item -ItemType Directory -Force -Path $traceDir, $progressDir | Out-Null
     $env:ACADIA_DURABILITY_SAMPLE = 'all'
     $env:ACADIA_DURABILITY_EXPORT = $traceDir
