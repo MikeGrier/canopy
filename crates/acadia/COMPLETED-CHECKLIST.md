@@ -2144,3 +2144,15 @@ of the synced directory's children, which rests on two contract assumptions now 
 `PathsPositive` and `ParentTableDomain`; no definition changed. The module is in the TLAPS
 registry, and the whole registry proves in strict mode. Emptying the hidden set in the
 restatement, as a revert probe, leaves one obligation unproved.
+
+### <a id="tc-33"></a>TC-3.3 -- Built MemFs's table of subtrees down its table of children. *(completed 2026-12-31 17:41:10 -05:00)*
+
+`BelowOf` in [MemFsDurability.tla](spec/MemFsDurability.tla) is built by `BelowRec`, a root and
+its children's subtrees, rather than by testing every path's ancestors for each root. The longest
+canopy trace's startup goes from 7:05 to 5:54 and the head window's from 2:25 to 1:20
+([DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#where-a-long-traces-steps-spend-their-time)). The
+milestone closures keep their recorded distinct-state counts -- `MemFsDurability-Finite`,
+`MemFsDurabilityOutcomes`, `MemFsDurabilityOutcomes-Names`, single-worker
+`MemFsDurabilityQuotient-Three` -- and every `MemFsDurabilityTrace` configuration comes out as
+before. `DirectChildrenOf` stays a scan of every path for each parent: no general form is faster
+without an order on the paths, and a substituted header-built table is not cached by TLC.

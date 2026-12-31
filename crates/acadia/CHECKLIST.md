@@ -113,11 +113,16 @@ equivalent, rather than changed in place; MemFs is not proved and is restated in
 
 - [x] **TC-3.2** -- Proved with TLAPS that the fast directory sync and move are the contract's. -> [completed 2026-12-31](COMPLETED-CHECKLIST.md#tc-32)
 
-- [ ] **TC-3.3** -- Restate MemFs's own per-step work over every path and inode -- the directory
-  sync's construction of every durable entry, the move's live map, and the inode collection
-  (`Nodes`, `DurableInodes`, `Keep`) that most actions perform -- to evaluate what a step changes.
-  Equivalence is checked as in TC-1 and TC-2, by the milestone closures keeping their recorded
-  distinct-state counts.
+- [x] **TC-3.3** -- Built MemFs's table of subtrees down its table of children. -> [completed 2026-12-31](COMPLETED-CHECKLIST.md#tc-33)
+
+- [ ] **TC-3.4** -- Restate MemFs's own per-step work over every path and inode to evaluate what a
+  step changes. The inode collection that nearly every action performs -- `Nodes` and
+  `DurableInodes` over every path, then `Keep` over every inode, which a long trace's length makes
+  tens of thousands -- comes first: measured by ablation in the middle of the longest trace, it is
+  the largest remaining part of a step
+  ([DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#where-a-long-traces-steps-spend-their-time)). Then
+  the directory sync's construction of every durable entry, which walks each path's ancestors.
+  Equivalence is checked as in TC-1 and TC-2.
 
 - [ ] **TC-6** -- Run the full durability run on canopy's suite and record its cost beside the
   39-hour baseline, in the decision that TC-4 and TC-5 record.

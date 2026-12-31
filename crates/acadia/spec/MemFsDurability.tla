@@ -121,7 +121,10 @@ AncestorsOf == [p \in Paths |-> WalkParents(p, {})]
 Ancestors(p) == IF p \in Paths THEN AncestorsOf[p] ELSE {}
 ASSUME \A p \in Paths : p \notin Ancestors(p)
 
-BelowOf == [root \in Paths |-> {q \in Paths : q = root \/ root \in Ancestors(q)}]
+\* Each subtree is built down the children table -- a root and its children's subtrees -- so every
+\* subtree together costs the sum of their sizes, not a scan of every path for each root.
+BelowRec[root \in Paths] == {root} \cup UNION {BelowRec[c] : c \in DirectChildren(root)}
+BelowOf == [root \in Paths |-> BelowRec[root]]
 Below(root) == IF root \in Paths THEN BelowOf[root] ELSE {}
 
 DefaultMoves == {

@@ -1573,6 +1573,38 @@ Alternatives considered:
 - Evaluate `MaxLen` once. TLC re-evaluates it at every use through the instance, but the
   measurement shows that is not where the time goes.
 
+## <a id="where-a-long-traces-steps-spend-their-time"></a>Where a long trace's steps spend their time, 2026-12-31
+
+An observation recorded for the MemFs restatements that follow
+[DESIGN-NOTES.md](DESIGN-NOTES.md#traces-check-the-contracts-sync-and-move-through-restatements).
+The first 2,000 events of the longest canopy trace understate what a long trace costs, in two
+ways. Of that window's 4:15 with the restated contract, 2:25 was startup -- building the trace
+module's and MemFs's constant tables over 13,660 paths -- and the steps took 1:50. And a long
+trace's inodes number at least its events, so MemFs's per-inode work is 18 times larger in the
+whole trace than in the window.
+
+The longest trace's startup took 7:05, of which MemFs's table of subtrees, built by scanning
+every path for each root, cost about a minute, and its table of children another; the rest is the
+trace module reading and scanning the trace. Resuming a checkpoint taken at event 10,672 under
+three variants measured where a step's time goes there:
+
+| model | steps per minute |
+|---|---|
+| as committed, restated contract | about 285 |
+| contract's sync and move replaced by "contract unchanged" | about 315 |
+| MemFs's `Keep` returning its data, which also skips the `Nodes` scans that feed it | about 530 |
+
+So by the middle of a long trace the restated contract is a tenth of a step, and MemFs's inode
+collection nearly half. Over the same 20 minutes the restated contract reached event 6,969 of the
+trace and the contract as written 4,506.
+
+Two attempts measured and not kept: indexing the trace's events in place of building the set of
+them (`ToSet(Trace)`) took the head window's startup from 2:25 to 6:39 unless the trace is first
+bound in a `LET`, and then gained nothing measurable; and substituting a children table built from
+the trace header for MemFs's `DirectChildrenOf` by a configuration override saved its minute only
+while nothing referenced it per path, since TLC re-evaluates a definition substituted for another
+definition at every reference, unlike one substituted for a declared constant.
+
 ## <a id="the-abstract-durability-state"></a>The abstract durability state
 
 The canonical decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#the-vfs-durability-contract-model).
