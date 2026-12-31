@@ -127,6 +127,31 @@ fn opening_a_lock_records_the_creation_of_its_file() {
     assert_modeled(&trace);
 }
 
+/// A file whose name a crash keeps but whose bytes were never synced reads as empty, and the crash
+/// outcome records it as empty rather than leaving its data out. A policy that loses everything is
+/// resolved as the default crash, which keeps only synced bytes, but it is still recorded as an
+/// outcome whose data the model checks.
+#[test]
+fn a_crash_outcome_records_a_kept_file_without_durable_bytes_as_empty() {
+    let fs = MemFs::new();
+    let trace = fs.trace_durability().unwrap();
+    let dir = Path::new("/store");
+    let lock_path = dir.join("LOCK");
+    fs.create_dir(dir).unwrap();
+    drop(fs.lock_exclusive(&lock_path).unwrap());
+    fs.fsync(dir).unwrap();
+    let fs = fs.simulate_restart();
+    let fs = fs.simulate_restart_with(&CrashPolicy::lose()).unwrap();
+    assert!(fs.read(&lock_path).unwrap().is_empty());
+    let event = trace.events().pop().unwrap();
+    assert!(matches!(
+        event.action,
+        DurabilityAction::CrashOutcome { .. }
+    ));
+    assert!(event.durable_data.iter().any(|data| data.value.is_empty()));
+    assert_modeled(&trace);
+}
+
 #[test]
 fn records_writes_renames_removals_syncs_and_crashes_in_tree_order() {
     let fs = MemFs::new();

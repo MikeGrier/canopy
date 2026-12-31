@@ -53,17 +53,7 @@ model refines and `OsFs` is verified against, with the theorems canopy relies on
 
 - [x] **MR-2.17** -- Recorded the creation of a lock's file in MemFs's durability trace. -> [completed 2026-12-30](COMPLETED-CHECKLIST.md#mr-217)
 
-- [ ] **MR-2.18** -- Record the bytes of every file a crash outcome keeps, including a file with no
-  durable bytes, which reads as empty. The recorder writes a crash outcome's data only for inodes
-  with durable bytes, so a surviving file that was never synced -- a store's lock file, created
-  empty, whose name a directory sync made durable -- is recorded as holding none. The model gives
-  such a file `""` whenever `""` is a modelled value, and MR-2.17 made it one by recording the lock
-  file's empty creation; four canopy record-log tail traces are then rejected at a crash outcome
-  that loses every path. Taking the data from the event relies on the recorder writing every
-  surviving file's bytes
-  ([DESIGN-NOTES.md](DESIGN-NOTES.md#a-recorded-crash-outcome-is-checked-without-enumeration)).
-  Record `""` for a kept file without durable bytes, add a test that a crash losing a never-synced
-  empty file's unsynced state is accepted, and check the four rejected traces.
+- [x] **MR-2.18** -- Recorded every kept file's bytes in a crash outcome, a file without durable bytes as empty. -> [completed 2026-12-30](COMPLETED-CHECKLIST.md#mr-218)
 
 - [ ] **MR-2.13** -- Measure whether checking a trace's crash against the contract's crash
   enumeration still dominates once MR-2.16 has landed, and settle how trace checking maps a

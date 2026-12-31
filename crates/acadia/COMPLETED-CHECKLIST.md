@@ -2054,3 +2054,13 @@ reject is the case it covers: a store's lock file is its first file, and its cra
 it with no recorded creation. With this and MR-2.16, canopy's four `*_then_keeping_unsynced_changes_*`
 crash-boundary tests, run with every trace selected and TLC required, have every trace accepted,
 each in seconds; before, their crash steps did not finish.
+
+### <a id="mr-218"></a>MR-2.18 -- Recorded every kept file's bytes in a crash outcome, a file without durable bytes as empty. *(completed 2026-12-30 21:29:56 -05:00)*
+
+A policy that loses everything is resolved as the default crash, which keeps only synced bytes, but
+is still recorded as a crash outcome, so a kept file that was never synced was recorded with no
+data. `crash_after` in [durability_trace.rs](src/mem/durability_trace.rs) now records the bytes of
+every file in the outcome's tree, reading a missing entry as empty. The test
+`a_crash_outcome_records_a_kept_file_without_durable_bytes_as_empty` fails without it. Canopy's
+two record-log tail tests, whose four traces the full run rejected, have every trace accepted with
+every trace selected and TLC required.

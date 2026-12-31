@@ -356,17 +356,22 @@ pub(super) fn crash_after(
             });
         }
     }
+    // An outcome's data names every file it keeps: a policy that loses everything is resolved as
+    // the default crash, whose durable map holds only synced bytes, and a kept file absent from it
+    // reads as empty, as the snapshot gives it.
     let (durable, durable_data) = if choices.is_some() {
-        let nodes = crash_before(trace, durable, durable_data)
-            .into_values()
-            .map(|(node, _)| node)
-            .collect();
-        let mut data: Vec<_> = durable_data
-            .iter()
-            .map(|(id, bytes)| self::data(*id, bytes))
-            .collect();
-        data.sort_by_key(|entry| entry.inode);
-        (nodes, data)
+        let snapshot = crash_before(trace, durable, durable_data);
+        let mut data = BTreeMap::new();
+        for (node, bytes) in snapshot.values() {
+            if let Some(bytes) = bytes {
+                data.entry(node.inode).or_insert_with(|| DataValue {
+                    inode: node.inode,
+                    value: crate::model_trace::durability::contents(bytes),
+                });
+            }
+        }
+        let nodes = snapshot.into_values().map(|(node, _)| node).collect();
+        (nodes, data.into_values().collect())
     } else {
         (Vec::new(), Vec::new())
     };
