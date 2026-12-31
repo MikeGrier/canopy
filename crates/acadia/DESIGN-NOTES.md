@@ -3341,6 +3341,31 @@ successors -- the operations of a next-state relation -- stays a disjunction. Th
 in [CHECKLIST.md](CHECKLIST.md). Rationale is in
 [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#a-step-never-forks-on-a-state-predicate).
 
+## <a id="a-steps-per-path-work-is-constant"></a>A step's per-path work is constant, 2026-12-31
+
+A step that builds a function over every path evaluates its body once per path, so the body's own
+cost multiplies by the namespace: a trace of canopy's content store names more than ten thousand
+paths. In [MemFsDurability.tla](spec/MemFsDurability.tla) the body never computes an aggregate --
+a subtree's snapshot, the inodes the tree names, a move's pairs searched for one path -- and never
+tests every child of a directory. Three forms keep it constant:
+
+- An aggregate a body needs is computed once per step and passed as an operator argument, which
+  TLC evaluates once and keeps for the application: `RecoveredData(Nodes(durable))`,
+  `OutcomeDataAllowedIn(..., Nodes(selected))`, and `Keep(data, used)` before them.
+- A question about a snapshot is answered without building it: `BaseNonEmpty` and `BaseEntry`
+  read what a directory sync takes for a child.
+- A lookup that depends only on constants is a constant table, built once: `MoveOlds` and
+  `MoveSource` for moves. A table works only in a module TLC does not reach through an `INSTANCE`,
+  where it is rebuilt at every use (see
+  [The contract computes path relations per use](#the-contract-computes-path-relations-per-use)),
+  so the contract cannot use one.
+
+The child of a synced directory that lies above a path is found by walking that path's few
+ancestors (`ChildToward`), not by testing each child. A step still costs the namespace's size,
+since it builds functions over every path; making it cost what it changes is TC-3 in
+[CHECKLIST.md](CHECKLIST.md). Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#a-steps-per-path-work-is-constant).
+
 ## <a id="the-vfs-durability-contract-model"></a>The Vfs durability contract model, 2026-12-22
 
 > **SUPERSEDED in part, 2026-12-26, by

@@ -1441,6 +1441,40 @@ was. The same test with its 40 directories left unsynced does not finish either,
 contract's crash enumeration: each such directory may or may not survive, so `CrashStates` holds
 2^40 states. That is the case MR-2.13 measures.
 
+## <a id="a-steps-per-path-work-is-constant"></a>A step's per-path work is constant
+
+The canonical decision is
+[DESIGN-NOTES.md](DESIGN-NOTES.md#a-steps-per-path-work-is-constant).
+The full durability run over canopy's suite took 39 hours of single-worker TLC time, 35 of them in
+twelve traces of 20,000 to 36,000 events whose headers name 8,000 to 13,660 paths. On the first
+2,000 events of the longest, TLC managed about 130 steps a minute. Java stack samples put the time
+in expression evaluation -- context lookups, lazy operator arguments, sorted-set membership -- and
+only a few percent in fingerprinting states, so the cost was in what a step evaluates, not in what
+it stores. TLC's coverage counts on 400 events then named the expressions: `Recorded`, building a
+child's present subtree, ran 4.4 billion times, because a directory sync consulted each child's
+base snapshot for every path below the child; and the sync's other per-path tests each tried every
+child of the synced directory.
+
+Measured on the same 2,000 events: 20 min 11 s before, 15 min 45 s once the base was read without
+being built (the quadratic cost sat in a few early syncs of large directories), and 5 min 47 s once
+each path found its child by its own ancestors and the crash and move bodies took their aggregates
+as arguments. The milestone closures `MemFsDurability-Finite`, `MemFsDurabilityOutcomes`,
+`MemFsDurabilityOutcomes-Names` and single-worker `MemFsDurabilityQuotient-Three` keep their
+recorded distinct-state counts after each change, which is the check that the restatements are
+equivalent.
+
+Alternatives considered:
+
+- A `LET` in the step to bind an aggregate once. TLC appeared to re-evaluate a `LET` inside a
+  function constructor per element when this was measured during MR-2, and an operator argument is
+  documented to be evaluated once, so the argument form is the one relied on.
+- Change the representation first (TC-3). The superlinear terms would have survived it, since they
+  are in what a body computes, not in how the state is stored.
+
+`OutcomeDataOptions`, the set of values allowed at one inode, is gone: `CrashOutcomeWith` tested
+that set non-empty for every kept file, which `OutcomeDataAllowed` already implies, since a
+recorded value in the set makes it non-empty.
+
 ## <a id="the-abstract-durability-state"></a>The abstract durability state
 
 The canonical decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#the-vfs-durability-contract-model).

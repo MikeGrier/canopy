@@ -517,70 +517,40 @@ BaseEntry(p, q) ==
     ELSE IF durable[p] = Directory /\ p \notin replaced /\ q \in Below(p) THEN durable[q]
     ELSE Absent
 
-\* A directory at a replaced path is a new one: what lay beneath its predecessor is gone, unless
-\* it carries a snapshot of its own.
-ReplacedBelow(p, q) ==
-    \E child \in DirectChildren(p) :
-        /\ live[child] = Directory
-        /\ child \in replaced
-        /\ SnapshotEmpty(CarriedAt(child))
-        /\ q # child
-        /\ q \in Below(child)
+\* The child of p whose subtree holds q, or 0 when q is not below p. It is one of q's own few
+\* ancestors, so a sync finds it per path by walking up from q rather than testing every child of p.
+ChildToward(p, q) ==
+    LET up == {a \in Ancestors(q) \cup {q} : Parent(a) = p}
+    IN IF up = {} THEN 0 ELSE CHOOSE a \in up : TRUE
 
-HasSnapshotBelow(p, q) ==
-    \E child \in DirectChildren(p) :
-        /\ live[child] = Directory
-        /\ q \in Below(child)
-        /\ BaseNonEmpty(child)
-
-SnapshotBelow(p, q) ==
-    LET child == CHOOSE child \in DirectChildren(p) :
-        /\ live[child] = Directory
-        /\ q \in Below(child)
-        /\ BaseNonEmpty(child)
-    IN BaseEntry(child, q)
-
-ClearedBelow(p, q) ==
-    \E child \in DirectChildren(p) :
-        /\ live[child] # Directory
-        /\ q # child
-        /\ q \in Below(child)
-
+\* What a sync of p makes durable at q. Below a child that is not a live directory nothing
+\* survives; a replaced directory is a new one, and what lay beneath its predecessor is gone unless
+\* it carries a snapshot of its own; otherwise the child's base supplies q.
 SyncedEntry(p, q) ==
-    CASE q = p -> Directory
-      [] Parent(q) = p ->
-          IF Control = "dir-fsync-fails-to-name" THEN durable[q]
-          ELSE IF live[q] = Absent THEN Absent
-          ELSE IF live[q] = Directory THEN
-              IF BaseNonEmpty(q) THEN BaseEntry(q, q) ELSE Directory
-          ELSE live[q]
-      [] ClearedBelow(p, q) -> Absent
-      [] ReplacedBelow(p, q) -> Absent
-      [] HasSnapshotBelow(p, q) -> SnapshotBelow(p, q)
-      [] OTHER -> durable[q]
+    IF q = p THEN Directory
+    ELSE IF Parent(q) = p THEN
+        IF Control = "dir-fsync-fails-to-name" THEN durable[q]
+        ELSE IF live[q] = Absent THEN Absent
+        ELSE IF live[q] = Directory THEN
+            IF BaseNonEmpty(q) THEN BaseEntry(q, q) ELSE Directory
+        ELSE live[q]
+    ELSE LET c == ChildToward(p, q)
+         IN IF c = 0 THEN durable[q]
+            ELSE IF live[c] # Directory THEN Absent
+            ELSE IF c \in replaced /\ SnapshotEmpty(CarriedAt(c)) THEN Absent
+            ELSE IF BaseNonEmpty(c) THEN BaseEntry(c, q)
+            ELSE durable[q]
 
 OwnNeedsCarried(p) ==
     Parent(p) # 0 /\ durable[p] # Directory
-
-RefreshedHasBelow(p, q) ==
-    \E child \in DirectChildren(p) :
-        /\ live[child] = Directory
-        /\ q \in Below(child)
-        /\ BaseNonEmpty(child)
-
-RefreshedBelow(p, q) ==
-    LET child == CHOOSE child \in DirectChildren(p) :
-        /\ live[child] = Directory
-        /\ q \in Below(child)
-        /\ BaseNonEmpty(child)
-    IN BaseEntry(child, q)
 
 \* Every path the refreshed snapshot can name lies below p or in p's own carried snapshot.
 RefreshedSnapshot(p) == Recorded(Below(p) \cup DOMAIN CarriedAt(p), LAMBDA q :
     IF q = p THEN Directory
     ELSE IF Parent(q) = p THEN live[q]
-    ELSE IF RefreshedHasBelow(p, q) THEN RefreshedBelow(p, q)
-    ELSE SnapshotAt(CarriedAt(p), q))
+    ELSE LET c == ChildToward(p, q)
+         IN IF c # 0 /\ live[c] = Directory /\ BaseNonEmpty(c) THEN BaseEntry(c, q)
+            ELSE SnapshotAt(CarriedAt(p), q))
 
 \* carried with p's snapshot replaced; an empty snapshot leaves p carrying nothing.
 WithCarried(p, snapshot) ==
@@ -597,7 +567,7 @@ SyncIntoDurable(p) ==
     /\ ~OwnNeedsCarried(p)
     /\ durable' = [q \in Paths |-> SyncedEntry(p, q)]
     /\ carried' = [q \in DOMAIN carried \ DirectChildren(p) |-> carried[q]]
-    /\ replaced' = replaced \ {q \in Paths : q = p \/ Parent(q) = p}
+    /\ replaced' = replaced \ ({p} \cup DirectChildren(p))
     /\ durableData' = Keep(durableData, Nodes(live) \cup DurableInodes(durable', carried'))
     /\ UNCHANGED <<live, liveData>>
 
@@ -621,6 +591,17 @@ MovedCarried(move, captured) ==
                     ELSE NoSnapshot
             ELSE carried[q])
 
+\* For each move, the paths it vacates and the source of each path it places. Moves is a constant,
+\* so the tables are built once rather than searched per path and pair on every move.
+MoveOlds == [m \in Moves |-> {pair.old : pair \in m.pairs}]
+MoveSource == [m \in Moves |->
+    [q \in {pair.new : pair \in m.pairs} |-> (CHOOSE pair \in m.pairs : pair.new = q).old]]
+
+MovedLive(olds, source) == [p \in Paths |->
+    IF p \in olds THEN Absent
+    ELSE IF p \in DOMAIN source THEN live[source[p]]
+    ELSE live[p]]
+
 Move(move) ==
     /\ move \in Moves
     /\ live[move.from].kind \in {"file", "dir"}
@@ -631,12 +612,7 @@ Move(move) ==
     /\ CompatibleDestination(live[move.from], live[move.to])
     /\ live[move.to] = Directory => \A q \in DirectChildren(move.to) : live[q] = Absent
     /\ LET captured == MoveSnapshot(move.from, move)
-       IN /\ live' = [p \in Paths |->
-                IF \E pair \in move.pairs : pair.old = p THEN Absent
-                ELSE IF \E pair \in move.pairs : pair.new = p
-                THEN LET pair == CHOOSE pair \in move.pairs : pair.new = p
-                     IN live[pair.old]
-                ELSE live[p]]
+       IN /\ live' = MovedLive(MoveOlds[move], MoveSource[move])
           /\ carried' = IF live[move.from] = Directory
                        THEN MovedCarried(move, captured)
                        ELSE carried
@@ -646,15 +622,19 @@ Move(move) ==
           /\ durableData' = Keep(durableData, Nodes(live') \cup DurableInodes(durable, carried'))
     /\ UNCHANGED durable
 
+\* The bytes a crash leaves at each inode a durable name keeps, `kept`; a kept file never synced
+\* reads as empty.
+RecoveredData(kept) == [i \in Inodes |->
+    IF i \notin kept THEN None
+    ELSE IF durableData[i] = None /\ "" \in Values THEN ""
+    ELSE durableData[i]]
+
 Crash ==
     /\ live' = IF Control = "crash-keeps-live" THEN live ELSE durable
     /\ carried' = NoCarried
     /\ replaced' = {}
     /\ liveData' = IF Control = "crash-keeps-live" THEN Keep(liveData, Nodes(live'))
-                   ELSE [i \in Inodes |->
-                       IF i \notin Nodes(durable) THEN None
-                       ELSE IF durableData[i] = None /\ "" \in Values THEN ""
-                       ELSE durableData[i]]
+                   ELSE RecoveredData(Nodes(durable))
     /\ durableData' = Keep(durableData, Nodes(live') \cup DurableInodes(durable, carried'))
     /\ UNCHANGED durable
 
@@ -665,29 +645,31 @@ OutcomeChoiceAllowed(choice) == \A p \in Paths : choice[p] \in PathChoices(live[
 OutcomeChoices == {choice \in [Paths -> Choices] : OutcomeChoiceAllowed(choice)}
 OutcomeNames(choice) == [p \in Paths |-> Name(choice[p], live[p], durable[p])]
 
-OutcomeDataOptions(choice, selected, i) ==
-    LET paths == {p \in Paths : selected[p].kind = "file" /\ selected[p].inode = i}
-    IN {value \in Values \cup {None} : \A p \in paths :
-            value \in Data(choice[p], liveData[i], durableData[i], abstractPending[p], Values)}
+\* Every file the outcome keeps holds bytes that each of its kept names allows, and an inode no kept
+\* name holds keeps none. Aggregates over the namespace are passed as operator arguments, which TLC
+\* evaluates once, rather than recomputed for each inode or path.
+OutcomeDataAllowedIn(choice, selected, data, kept) ==
+    /\ \A i \in Inodes : IF i \in kept THEN data[i] \in Values \cup {None} ELSE data[i] = None
+    /\ \A p \in Paths : selected[p].kind = "file" =>
+           LET i == selected[p].inode
+           IN data[i] \in Data(choice[p], liveData[i], durableData[i], abstractPending[p], Values)
 
-OutcomeDataAllowed(choice, selected, data) == \A i \in Inodes :
-    LET paths == {p \in Paths : selected[p].kind = "file" /\ selected[p].inode = i}
-    IN IF paths = {} THEN data[i] = None ELSE data[i] \in OutcomeDataOptions(choice, selected, i)
+OutcomeDataAllowed(choice, selected, data) == OutcomeDataAllowedIn(choice, selected, data, Nodes(selected))
 
 OutcomeData(choice, selected) ==
     {data \in [Inodes -> Values \cup {None}] : OutcomeDataAllowed(choice, selected, data)}
 
+CrashOutcomeAs(choice, data, selected) ==
+    /\ live' = selected
+    /\ durable' = selected
+    /\ OutcomeDataAllowed(choice, selected, data)
+    /\ liveData' = data
+    /\ durableData' = data
+
 \* The crash resolution `choice` that leaves `data` as every surviving file's bytes.
 CrashOutcomeWith(choice, data) ==
     /\ OutcomeChoiceAllowed(choice)
-    /\ LET selected == OutcomeNames(choice)
-       IN /\ \A p \in Paths : selected[p].kind = "file" =>
-                OutcomeDataOptions(choice, selected, selected[p].inode) # {}
-          /\ live' = selected
-          /\ durable' = selected
-          /\ OutcomeDataAllowed(choice, selected, data)
-          /\ liveData' = data
-          /\ durableData' = data
+    /\ CrashOutcomeAs(choice, data, OutcomeNames(choice))
     /\ carried' = NoCarried
     /\ replaced' = {}
 

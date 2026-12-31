@@ -2079,3 +2079,16 @@ affected item-tier configuration keeps its outcome, and `MemFsDurability.cfg` ke
 one worker (its count varies between multi-worker runs, before and after). On the first 2,000 events
 of the longest canopy trace the check fell from 20 min 11 s to 15 min 45 s: the quadratic cost sat
 in a few early syncs of large directories, and per-path work over the whole namespace remains.
+
+### <a id="tc-2"></a>TC-2 -- Made MemFs's per-path work in a step constant. *(completed 2026-12-31 14:07:29 -05:00)*
+
+The decision is in
+[DESIGN-NOTES.md](DESIGN-NOTES.md#a-steps-per-path-work-is-constant). A directory sync finds the
+child above each path by that path's ancestors (`ChildToward`); the default crash, the recorded
+crash outcome and the move take their namespace aggregates as operator arguments or constant
+tables. The first 2,000 events of the longest canopy trace check in 5 min 47 s, from 15 min 45 s
+after TC-1 and 20 min 11 s before it. The milestone closures keep their recorded distinct-state
+counts and every affected item-tier configuration keeps its outcome. The contract's own move still
+searches a move's pairs for each path, which costs the namespace times the pairs of a directory
+move; it is in TC-3's scope, since changing it changes TLAPS-proved definitions and the contract,
+reached through an `INSTANCE`, cannot use a constant table.

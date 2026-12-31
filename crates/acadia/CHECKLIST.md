@@ -95,19 +95,17 @@ ordinary flow of development.
 
 - [x] **TC-1** -- Read a directory sync's per-child base snapshot without building it. -> [completed 2026-12-31](COMPLETED-CHECKLIST.md#tc-1)
 
-- [ ] **TC-2** -- Re-profile the 2,000-event head after TC-1 and remove every remaining term of a
-  step whose cost grows faster than the namespace, in `MemFsDurability` and in the contract; the
-  contract's directory sync walks each path's ancestors per path (`VfsDurability` line 111) and is
-  the known candidate. Re-run the TLAPS gate for any contract definition that changes.
+- [x] **TC-2** -- Made MemFs's per-path work in a step constant. -> [completed 2026-12-31](COMPLETED-CHECKLIST.md#tc-2)
 
-- [ ] **TC-3** -- Make a step's cost follow what it changes rather than the namespace (the horizon item
-  SR-2, graduated here). After TC-1 and TC-2 a step still evaluates functions over every path -- full
-  constructions in directory sync and move, and the refinement check `ContractMatches'` over every
-  path -- so its cost is the namespace's size. Restate MemFs's per-path state as a base plus a
-  compacted overlay of the paths that differ, and confine per-step evaluation, the refinement
-  check included, to the paths a step can affect, with an argument recorded for why checking those
-  paths suffices. Decide the scope with the measurements from TC-1 and TC-2 in hand, recording the
-  decision; the contract's representation is TLAPS-proved and changes only with its proofs.
+- [ ] **TC-3** -- Make a step's cost follow what it changes rather than the namespace (the horizon
+  item SR-2, graduated here). After TC-1 and TC-2 a step still evaluates functions over every path
+  -- full constructions in directory sync and move, and the refinement check `ContractMatches'`
+  over every path -- so its cost is the namespace's size. Restate MemFs's per-path state as a base
+  plus a compacted overlay of the paths that differ, and confine per-step evaluation, the
+  refinement check included, to the paths a step can affect, with an argument recorded for why
+  checking those paths suffices. The contract's move, which searches a move's pairs for every
+  path, is in scope. Decide the scope with the measurements from TC-1 and TC-2 in hand, recording
+  the decision; the contract's representation is TLAPS-proved and changes only with its proofs.
 
 - [ ] **TC-4** -- Check a family of traces that share a history in one TLC run, as a tree. Exported
   traces whose events agree up to a fork (a fixture forked per test, a crash outcome applied to a
