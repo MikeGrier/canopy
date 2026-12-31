@@ -97,16 +97,7 @@ ordinary flow of development.
 
 - [x] **TC-2** -- Made MemFs's per-path work in a step constant. -> [completed 2026-12-31](COMPLETED-CHECKLIST.md#tc-2)
 
-- [ ] **TC-4** -- Check a family of traces that share a history in one TLC run, as a tree. Exported
-  traces whose events agree up to a fork (a fixture forked per test, a crash outcome applied to a
-  fork) are merged into one trace whose events form a tree: the trace module consumes a child of
-  the event it last consumed, so the shared history is checked once and each branch continues
-  from its state. Merge headers when every shared path has one parent, and renumber a branch's
-  paths otherwise. Acceptance is that every branch reaches its end, which the trace module reports
-  by printing each end it reaches, so that a run resumed from a checkpoint keeps the ends it
-  reached before (TLC does not checkpoint its registers); on a failure the runner checks the
-  failing members on their own, so a rejection reports its event as now. Add tests: a family
-  whose branches all pass, one with a rejected branch, and a single trace checked unchanged.
+- [x] **TC-4** -- Checked a family of traces that share a history in one TLC run, as a tree. -> [completed 2026-12-31](COMPLETED-CHECKLIST.md#tc-4)
 
 - [ ] **TC-5** -- Validate exported traces by family in
   [run-mr2-durability.ps1](../../tools/run-mr2-durability.ps1): group traces whose shared history

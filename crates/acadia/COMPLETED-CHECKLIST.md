@@ -2092,3 +2092,15 @@ counts and every affected item-tier configuration keeps its outcome. The contrac
 searches a move's pairs for each path, which costs the namespace times the pairs of a directory
 move; it is in TC-3's scope, since changing it changes TLAPS-proved definitions and the contract,
 reached through an `INSTANCE`, cannot use a constant table.
+
+### <a id="tc-4"></a>TC-4 -- Checked a family of traces that share a history in one TLC run, as a tree. *(completed 2026-12-31 14:21:44 -05:00)*
+
+The decision is in
+[DESIGN-NOTES.md](DESIGN-NOTES.md#traces-that-share-a-history-are-checked-as-one-tree).
+[MemFsDurabilityTrace.tla](spec/MemFsDurabilityTrace.tla) consumes an event's successors (`next`,
+`end`) and prints each member end it reaches; [family.rs](src/model_trace/family.rs) merges members
+as a trie and renumbers a later member's path whose parent conflicts; the test harness's
+`validate_durability_family` checks a tree without the postcondition, and checks any member whose
+end was not printed on its own. Revert probes: without the end print the family checks reach no
+end; without renumbering the family misses an end its member reaches alone. The linear
+`MemFsDurabilityTrace` configurations keep their outcomes.

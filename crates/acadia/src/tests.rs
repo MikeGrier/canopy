@@ -145,6 +145,8 @@ mod mem_model;
 mod mem_reclaim;
 mod publish;
 mod signal;
+#[cfg(feature = "model-trace")]
+mod trace_family;
 mod waiting_locks;
 
 fn durability_fs() -> MemFs {

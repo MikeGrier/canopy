@@ -3366,6 +3366,34 @@ since it builds functions over every path; making it cost what it changes is TC-
 [CHECKLIST.md](CHECKLIST.md). Rationale is in
 [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#a-steps-per-path-work-is-constant).
 
+## <a id="traces-that-share-a-history-are-checked-as-one-tree"></a>Traces that share a history are checked as one tree, 2026-12-31
+
+Durability traces whose events agree up to a fork -- a fixture forked per test, a crash outcome
+applied to a fork -- are checked in one TLC run as a tree, so their shared history is checked once.
+[MemFsDurabilityTrace.tla](spec/MemFsDurabilityTrace.tla) consumes an event's successors rather
+than the next event: an event's `next` lists them when they are not just the event after it, and
+`end` marks the last event of a member trace, whose successor is the end of the trace. A trace
+without either field is linear and is checked as before.
+
+A tree has an end per member, so reaching the end of the trace is not acceptance. Each step that
+leaves an event for the end prints that event (`EndReached`), and a member is accepted when its
+end is printed. A printed line is in TLC's output, which a run resumed from a checkpoint appends
+to, whereas TLC does not checkpoint its registers. A family check therefore runs without the
+`POSTCONDITION`, and a member whose end was not printed is checked on its own, which reports its
+rejection with its own counterexample. A member accepted alone but not in its family is a defect of
+the merge, and is reported as an error rather than a rejection.
+
+[family.rs](src/model_trace/family.rs) merges the members as a trie keyed by each event without its
+`source`, and merges their headers. A path's number is a member's registration order, so the
+shared prefix numbers its paths alike in every member, but after the fork two members can give one
+number to different paths. A number that keeps its parent is kept: two branches never share a
+state after they diverge, so the same number under the same parent in each is harmless. A number
+that a later member puts under another parent is renumbered above every member's numbers, parents
+first, in that member's header, moves and events. Without the renumbering the model would place
+the path under the other member's parent, and a sync of that parent would make it durable where it
+is not. The work is TC-4 in [CHECKLIST.md](CHECKLIST.md). Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#traces-that-share-a-history-are-checked-as-one-tree).
+
 ## <a id="the-vfs-durability-contract-model"></a>The Vfs durability contract model, 2026-12-22
 
 > **SUPERSEDED in part, 2026-12-26, by

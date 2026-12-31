@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use crate::LockMode;
 
 pub(crate) mod durability;
+pub mod family;
 pub(crate) mod record_log;
 pub(crate) mod vfs_durability;
 pub use durability::{

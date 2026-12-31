@@ -1475,6 +1475,36 @@ Alternatives considered:
 that set non-empty for every kept file, which `OutcomeDataAllowed` already implies, since a
 recorded value in the set makes it non-empty.
 
+## <a id="traces-that-share-a-history-are-checked-as-one-tree"></a>Traces that share a history are checked as one tree
+
+The canonical decision is
+[DESIGN-NOTES.md](DESIGN-NOTES.md#traces-that-share-a-history-are-checked-as-one-tree).
+Of the twelve traces that took 35 of the full run's 39 hours, eight are `blob::scale` tests that
+fork one fixture, so their first 20,331 events are identical and were checked eight times. TLC's
+breadth-first search over a tree checks a shared event once and continues each branch from the
+state it reaches, which no change to a step's cost can do.
+
+Alternatives considered:
+
+- Accept a member by setting a TLC register at its end and testing the registers in the
+  postcondition. TLC does not checkpoint registers, so a family resumed after a stop would forget
+  the ends it reached before; a long family is exactly the check that is stopped and resumed.
+- Check the shared prefix once, checkpoint, and resume each member from the checkpoint. A
+  checkpoint belongs to the run that wrote it, and each member is a different `Trace` constant.
+- Number paths across forks in the recorder, so members never disagree. That couples a fork's
+  recorder to its siblings' for the sake of one consumer; renumbering at the merge keeps the
+  recorder per filesystem.
+- Refuse a family whose headers disagree and check its members alone. That gives up the saving
+  whenever branches create different paths, which forked tests usually do.
+
+The renumbering was shown necessary rather than assumed: a revert probe that kept a conflicting
+number made the family miss a member's end that the member reaches alone. In the test fixture the
+right branch creates `/g/e`, numbered like the left branch's `/d/left`, then syncs `/d` and loses
+`/g/e` to a crash. Merged without renumbering, the model reads the sync as making `/g/e` durable
+and rejects its loss. Only a sync of the wrong parent exposes the defect: a sync of the real
+parent leaves the misplaced path non-durable in the model, which merely loosens the check, since a
+non-durable entry may also survive a crash.
+
 ## <a id="the-abstract-durability-state"></a>The abstract durability state
 
 The canonical decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#the-vfs-durability-contract-model).

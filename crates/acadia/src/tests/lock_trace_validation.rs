@@ -75,6 +75,16 @@ pub(super) struct Validation {
     pub(super) output: String,
 }
 
+/// What checking a family found: each member's validation, in the order given, and how many events
+/// the merged tree holds. The family items serve the library's tests, not every target that
+/// includes this file.
+#[allow(dead_code)]
+#[derive(Debug)]
+pub(super) struct FamilyValidation {
+    pub(super) members: Vec<Validation>,
+    pub(super) events: usize,
+}
+
 fn report(message: &str) {
     eprintln!("{message}");
 }
@@ -452,11 +462,100 @@ impl Tlc {
         model: Model,
     ) -> Result<(Option<i32>, String), String> {
         let name = if depth.is_some() { "dfs" } else { "tlc" };
-        let config = dir.join(format!("{name}.cfg"));
         let mut text = configuration_for(model, trace)?;
         if depth.is_some() {
             text.push_str("INVARIANT Witness_TraceComplete\n");
         }
+        self.launch(dir, name, trace, &text, depth, model)
+    }
+
+    /// Checks the members of a family, traces that share a history, as one tree, the merge of the
+    /// members that `model_trace::family::merge` returns as `tree` with each member's end in
+    /// `ends`, so the shared history is checked once. A member is accepted when TLC reaches its
+    /// end; a member whose end it does not reach is checked on its own, so its verdict and
+    /// rejection report are the ones a single trace gets.
+    #[allow(dead_code)]
+    pub(super) fn validate_durability_family(
+        &self,
+        members: &[PathBuf],
+        tree: &str,
+        ends: &[usize],
+    ) -> Result<FamilyValidation, String> {
+        if members.len() != ends.len() {
+            return Err(format!(
+                "a family of {} members names {} ends",
+                members.len(),
+                ends.len()
+            ));
+        }
+        let dir =
+            artifact_dir().map_err(|error| format!("could not create TLC artifact: {error}"))?;
+        let path = dir.join("family.ndjson");
+        std::fs::write(&path, tree)
+            .map_err(|error| format!("could not write {}: {error}", path.display()))?;
+        let events = tree
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .count()
+            .saturating_sub(1);
+        let text = family_configuration(&path)?;
+        let (code, output) =
+            self.launch(&dir, "family", &path, &text, None, Model::MemFsDurability)?;
+        if code != Some(0) || !output.contains("No error has been found") {
+            return Err(format!(
+                "TLC did not finish checking the family (exit {code:?}); tree: {}; TLC log: {}",
+                path.display(),
+                dir.join("family.log").display()
+            ));
+        }
+        let reached = ends_reached(&output);
+        let mut results = Vec::with_capacity(members.len());
+        for (member, end) in members.iter().zip(ends) {
+            if reached.contains(end) {
+                results.push(Validation {
+                    verdict: Verdict::Accepted,
+                    artifact: None,
+                    output: String::new(),
+                });
+                continue;
+            }
+            let alone = self.validate_durability_auto(member)?;
+            if alone.verdict == Verdict::Accepted {
+                return Err(format!(
+                    "TLC accepted {} alone but did not reach its end in the family; tree: {}",
+                    member.display(),
+                    path.display()
+                ));
+            }
+            results.push(alone);
+        }
+        if results
+            .iter()
+            .all(|result| result.verdict == Verdict::Accepted)
+        {
+            std::fs::remove_dir_all(&dir).map_err(|error| {
+                format!(
+                    "could not remove successful TLC artifact {}: {error}",
+                    dir.display()
+                )
+            })?;
+        }
+        Ok(FamilyValidation {
+            members: results,
+            events,
+        })
+    }
+
+    fn launch(
+        &self,
+        dir: &Path,
+        name: &str,
+        trace: &Path,
+        text: &str,
+        depth: Option<i32>,
+        model: Model,
+    ) -> Result<(Option<i32>, String), String> {
+        let config = dir.join(format!("{name}.cfg"));
         std::fs::write(&config, text)
             .map_err(|error| format!("could not write {}: {error}", config.display()))?;
         let states = dir.join(format!("{name}-states"));
@@ -536,6 +635,27 @@ pub(super) fn trace_depth(trace: &Path) -> Result<i32, String> {
 
 pub(super) fn configuration(trace: &Path) -> Result<String, String> {
     configuration_for(Model::BoundedLock, trace)
+}
+
+/// The configuration for checking a family's tree: a durability trace's, without the postcondition,
+/// which reads a single behaviour's length. A tree is accepted by the ends it reaches instead.
+#[allow(dead_code)]
+pub(super) fn family_configuration(tree: &Path) -> Result<String, String> {
+    Ok(configuration_for(Model::MemFsDurability, tree)?
+        .replace("POSTCONDITION TraceAccepted\n", ""))
+}
+
+/// The member ends a family check reached, from the positions `MemFsDurabilityTrace` prints.
+#[allow(dead_code)]
+pub(super) fn ends_reached(output: &str) -> std::collections::BTreeSet<usize> {
+    const MARK: &str = "\"trace end reached at event\", ";
+    output
+        .lines()
+        .filter_map(|line| {
+            let rest = &line[line.find(MARK)? + MARK.len()..];
+            rest[..rest.find('>')?].trim().parse().ok()
+        })
+        .collect()
 }
 
 pub(super) fn configuration_for(model: Model, trace: &Path) -> Result<String, String> {
