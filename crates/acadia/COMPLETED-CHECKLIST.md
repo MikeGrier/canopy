@@ -2156,3 +2156,19 @@ milestone closures keep their recorded distinct-state counts -- `MemFsDurability
 `MemFsDurabilityQuotient-Three` -- and every `MemFsDurabilityTrace` configuration comes out as
 before. `DirectChildrenOf` stays a scan of every path for each parent: no general form is faster
 without an order on the paths, and a substituted header-built table is not cached by TLC.
+
+### <a id="tc-34"></a>TC-3.4 -- Made MemFs's inode collection read the successor's inodes once per step rather than once per inode. *(completed 2026-12-31 22:09:39 -05:00)*
+
+The decision is in
+[DESIGN-NOTES.md](DESIGN-NOTES.md#a-primed-aggregate-is-bound-as-a-value), which supersedes in
+part [A step's per-path work is constant](DESIGN-NOTES.md#a-steps-per-path-work-is-constant).
+Ablation from a checkpoint at event 29,060 of the longest canopy trace showed the cost was not
+`Keep`'s function over every inode but TLC re-evaluating its primed `used` argument for each
+inode; `Keep` now binds it as a value, and that checkpoint steps at about 233 a minute against
+about 113. The item's second part, confining MemFs's directory sync to the paths it can change,
+was built and measured at the same checkpoint and gained nothing measurable, so it is not kept
+([DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#a-primed-aggregate-is-bound-as-a-value)). The
+milestone closures keep their recorded distinct-state counts, every `MemFsDurabilityTrace`
+configuration comes out as before, and acadia's durability tests pass. The trap is recorded
+beside the other TLC cost rules in
+[tla.instructions.md](../../.github/instructions/tla.instructions.md).

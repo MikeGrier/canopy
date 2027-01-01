@@ -3343,6 +3343,13 @@ in [CHECKLIST.md](CHECKLIST.md). Rationale is in
 
 ## <a id="a-steps-per-path-work-is-constant"></a>A step's per-path work is constant, 2026-12-31
 
+> **SUPERSEDED in part, 2026-12-31, by
+> [A primed aggregate is bound as a value](#a-primed-aggregate-is-bound-as-a-value).** The
+> statement below that TLC evaluates an operator argument once and keeps it for the application
+> holds only for an argument that mentions no primed variable; `Keep(data, used)`, whose argument
+> names the successor's inodes, was re-evaluated at every use. Read that decision before relying
+> on an operator argument to hold an aggregate.
+
 A step that builds a function over every path evaluates its body once per path, so the body's own
 cost multiplies by the namespace: a trace of canopy's content store names more than ten thousand
 paths. In [MemFsDurability.tla](spec/MemFsDurability.tla) the body never computes an aggregate --
@@ -3416,6 +3423,19 @@ pending, and the same members form the same family under the same name, so a sto
 resumes from its checkpoint and keeps the ends printed before the stop. The work is TC-5 in
 [CHECKLIST.md](CHECKLIST.md). Rationale is in
 [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#the-full-run-checks-families-of-traces).
+
+## <a id="a-primed-aggregate-is-bound-as-a-value"></a>A primed aggregate is bound as a value, 2026-12-31
+
+TLC evaluates an operator argument lazily. An argument that mentions no primed variable is
+evaluated once and kept for the application; one that mentions a primed variable is evaluated
+again at every use. MemFs's `Keep(data, used)` receives the inodes a step's successor names --
+`Nodes(live')` with the durable inodes of `durable'` and `carried'` -- and tests every inode
+against them, so a step recomputed that set once per inode, which is tens of thousands of times
+in a long trace. `Keep` therefore binds `used` as the argument of a one-element function, where
+it is a bound variable holding its value, and tests the inodes against that. An operator that
+uses a primed aggregate once per element binds it the same way; one that reads it once need not.
+Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#a-primed-aggregate-is-bound-as-a-value).
 
 ## <a id="traces-check-the-contracts-sync-and-move-through-restatements"></a>Traces check the contract's sync and move through restatements, 2026-12-31
 

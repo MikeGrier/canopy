@@ -358,6 +358,11 @@ The decision is in [DESIGN-NOTES.md](../../crates/acadia/DESIGN-NOTES.md#a-step-
 Two related costs: `x \in {y \in S : P(y)}` builds the whole set to test one element, so a per-element
 test is written as `P(x)`; and an existential is evaluated by generating each element and testing
 it, never by solving for the witness.
+A third: TLC evaluates an operator argument lazily and re-evaluates one that mentions a primed
+variable at every use, so an operator that tests each of many elements against a primed aggregate
+(`Keep(data, Nodes(live'))`) recomputes the aggregate per element; bind it once as the argument of
+a one-element function, `[u \in {used} |-> ...][used]`, where it is a value
+([DESIGN-NOTES.md](../../crates/acadia/DESIGN-NOTES.md#a-primed-aggregate-is-bound-as-a-value)).
 
 **Cadence: guardrails, not a lawyer for every adjustment.** A work item that changes a spec ends
 with a `Verify:` line naming the `-Filter` patterns of the configurations that show it -- its

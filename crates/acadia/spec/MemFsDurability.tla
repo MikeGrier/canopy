@@ -158,7 +158,10 @@ MoveSnapshot(from, move) ==
 
 Nodes(state) == UNION {IF state[p].kind = "file" THEN {state[p].inode} ELSE {} : p \in DOMAIN state}
 SnapshotInodes(snapshots) == UNION {Nodes(snapshots[p]) : p \in DOMAIN snapshots}
-Keep(data, used) == [i \in Inodes |-> IF i \in used THEN data[i] ELSE None]
+\* The data of the inodes in used; every other inode holds none. Callers pass the inodes a step's
+\* successor names, a primed expression, and TLC re-evaluates such an argument at every use, so it
+\* is bound once as a function argument rather than tested as itself for every inode.
+Keep(data, used) == [u \in {used} |-> [i \in Inodes |-> IF i \in u THEN data[i] ELSE None]][used]
 ReadData(data, inode) == IF data[inode] = None THEN "" ELSE data[inode]
 
 \* One token per pair of hex digits, a final odd digit its own token. A function over token

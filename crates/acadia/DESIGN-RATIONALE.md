@@ -1605,6 +1605,46 @@ the trace header for MemFs's `DirectChildrenOf` by a configuration override save
 while nothing referenced it per path, since TLC re-evaluates a definition substituted for another
 definition at every reference, unlike one substituted for a declared constant.
 
+## <a id="a-primed-aggregate-is-bound-as-a-value"></a>A primed aggregate is bound as a value
+
+The canonical decision is
+[DESIGN-NOTES.md](DESIGN-NOTES.md#a-primed-aggregate-is-bound-as-a-value).
+The observation above measured its variants in the middle of the longest trace. Resumed from a
+checkpoint at event 29,060 of 36,273, the variants that isolate MemFs's inode collection ran:
+
+| model | steps per minute |
+|---|---|
+| as committed | about 113 |
+| contract's sync and move replaced by "contract unchanged" | about 118 |
+| `Keep` returning its data | about 265 |
+| `Keep` building its function over every inode without testing `used` | about 260 |
+| `Nodes` over snapshots dropped | as committed |
+| `Nodes` as a set of inodes rather than a union of singletons | as committed |
+| `Keep` as `[i \in Inodes \ used \|-> None] @@ data` | about 55 |
+| `Keep` with `used` bound as a function argument | about 233 |
+
+Building the function over every inode cost nothing measurable, and neither did the form of
+`Nodes`; the cost was in testing `used`, which went away only when `used` was read once as a
+value. That is a set recomputed per inode, not a set that is slow to build. The `@@` form, which
+also reads `used` once, was slower still: merging a patch over most of the inodes into a function
+over all of them costs far more than the contract's restatements, whose patches are a few paths.
+
+The same runs resumed at 29,060 under every variant stepped at about 113 a minute as committed,
+where the long-running check that wrote the checkpoint had been taking 40 to 60 over those
+events. A long check that has run for hours is slower than a fresh one resumed from its
+checkpoint; this was not investigated further.
+
+Alternatives considered:
+
+- Change how file data is stored, keeping only inodes that hold data, so `Keep` does not build a
+  function over every inode. The measurement shows that function is not where the time goes.
+- Bind `used` in a `LET`. A `LET` is evaluated lazily by the same mechanism, so it was not relied
+  on; a bound variable of a function constructor holds a value.
+- Confine MemFs's directory sync to the paths it can change -- the synced directory, its children,
+  the durable paths below it and the paths its children's snapshots name -- instead of walking
+  every path's ancestors. With `Keep` binding `used`, the same checkpoint stepped at about 226 a
+  minute with that restriction against about 233 without it, so the walk is not kept.
+
 ## <a id="the-abstract-durability-state"></a>The abstract durability state
 
 The canonical decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#the-vfs-durability-contract-model).

@@ -115,14 +115,7 @@ equivalent, rather than changed in place; MemFs is not proved and is restated in
 
 - [x] **TC-3.3** -- Built MemFs's table of subtrees down its table of children. -> [completed 2026-12-31](COMPLETED-CHECKLIST.md#tc-33)
 
-- [ ] **TC-3.4** -- Restate MemFs's own per-step work over every path and inode to evaluate what a
-  step changes. The inode collection that nearly every action performs -- `Nodes` and
-  `DurableInodes` over every path, then `Keep` over every inode, which a long trace's length makes
-  tens of thousands -- comes first: measured by ablation in the middle of the longest trace, it is
-  the largest remaining part of a step
-  ([DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#where-a-long-traces-steps-spend-their-time)). Then
-  the directory sync's construction of every durable entry, which walks each path's ancestors.
-  Equivalence is checked as in TC-1 and TC-2.
+- [x] **TC-3.4** -- Made MemFs's inode collection read the successor's inodes once per step rather than once per inode. -> [completed 2026-12-31](COMPLETED-CHECKLIST.md#tc-34)
 
 - [ ] **TC-6** -- Run the full durability run on canopy's suite and record its cost beside the
   39-hour baseline, in the decision that TC-4 and TC-5 record.
