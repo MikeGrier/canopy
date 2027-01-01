@@ -11,8 +11,9 @@
 //! of a document changes nothing about what a read returns, because there is no vote to
 //! lose. A store that byte-compared copies would fail every assertion below.
 //!
-//! Repair is not exercised here; what this file pins is that the read *identifies* the failing
-//! replicas, which is the input a repair consumes.
+//! Repair is not exercised here. The read's report of which replicas failed, and how -- the
+//! input a repair consumes -- is pinned replica by replica in `blob/read.rs`; here the scale
+//! shows the read falls through a bad copy wherever across the store it lies.
 //!
 //! This module's time budget is 2 s rather than the usual 1 s, kept by populating one store
 //! per replica count and forking it per test (DESIGN-NOTES.md, "The content-store scale tests
@@ -60,10 +61,8 @@ struct Fixture {
 /// first caller builds the fixture and each test opens a fork of it.
 fn populated(replicas: usize) -> (Arc<dyn Vfs>, Store, Vec<Vec<BlobName>>) {
     static THREE: OnceLock<Fixture> = OnceLock::new();
-    static FIVE: OnceLock<Fixture> = OnceLock::new();
     let cell = match replicas {
         3 => &THREE,
-        5 => &FIVE,
         _ => panic!("no fixture with {replicas} replicas"),
     };
     let fixture = cell.get_or_init(|| {
@@ -236,40 +235,6 @@ fn corrupting_a_majority_changes_nothing() {
             assert_eq!(read.served_by(), 2, "only partition 2 still verifies");
         }
     }
-}
-
-#[test]
-fn the_read_names_the_replicas_a_repair_will_need() {
-    // What `CVS-18` consumes. The read does not repair, but it must report precisely which
-    // copies failed and how, or the repair path would have to re-discover it.
-    let (vfs, store, names) = populated(5);
-
-    for versions in &names {
-        for name in versions {
-            vfs.write(&replica_path(&store, 0, name), b"rot").unwrap();
-            vfs.remove_file(&replica_path(&store, 1, name)).unwrap();
-        }
-    }
-
-    let mut saw_corrupt = 0;
-    let mut saw_missing = 0;
-    for versions in &names {
-        for name in versions {
-            let read = store.read_blob(&reference(&store, name)).expect("read");
-            assert!(!read.corrupt().contains(&read.served_by()));
-            assert!(!read.missing().contains(&read.served_by()));
-            if read.corrupt().contains(&0) {
-                saw_corrupt += 1;
-            }
-            if read.missing().contains(&1) {
-                saw_missing += 1;
-            }
-        }
-    }
-    // Rotation means not every read passes over the faulted partitions, but across the
-    // whole store both faults must have been observed and classified.
-    assert!(saw_corrupt > 0, "no read ever reported the rotted replica");
-    assert!(saw_missing > 0, "no read ever reported the absent replica");
 }
 
 #[test]
