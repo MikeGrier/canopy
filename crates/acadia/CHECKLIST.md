@@ -117,12 +117,26 @@ equivalent, rather than changed in place; MemFs is not proved and is restated in
 
 - [x] **TC-3.4** -- Made MemFs's inode collection read the successor's inodes once per step rather than once per inode. -> [completed 2026-12-31](COMPLETED-CHECKLIST.md#tc-34)
 
-- [ ] **TC-6** -- Run the full durability run on canopy's suite and record its cost beside the
-  39-hour baseline, in the decision that TC-4 and TC-5 record.
+- [x] **TC-6** -- Ran the full durability run on canopy's suite and recorded its cost beside the 39-hour baseline. -> [completed 2027-01-01](COMPLETED-CHECKLIST.md#tc-6)
 
 - [ ] **TC-7** -- Decide whether the fast restatements replace the contract's own `SyncDir` and
   `Move` -- re-proving the contract's theorems against them -- or remain a trace-only path, and
   delete whichever is not kept. Taken once TC-3.2 has proved them and TC-6 has measured them.
+
+- [ ] **TC-8** -- Schedule a full run so its wall time approaches its longest check rather than
+  the largest family and the longest trace run one after the other. In TC-6 the family of the
+  eight `blob::scale` traces held every slot while the longest trace waited for them
+  ([DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#the-full-durability-run-after-the-restatements-and-families)).
+  A family's workers are idle through its shared history, so holding them all from the start buys
+  little; decide how a family's workers and the queue's order share the slots, and measure it with
+  a full run.
+
+- [ ] **TC-9** -- Establish whether a long TLC check slows with the age of its process. Resumed
+  from its own checkpoint at event 29,060, the longest trace stepped at about twice the rate the
+  process that wrote the checkpoint had been keeping over the same events
+  ([DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#a-primed-aggregate-is-bound-as-a-value)). If it
+  does, find the cause, or have the full run restart a long check from its checkpoint when its
+  rate falls.
 
 ## Gated -- waiting on infrastructure this checklist does not provide
 

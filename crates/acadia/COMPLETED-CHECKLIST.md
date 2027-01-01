@@ -2172,3 +2172,15 @@ milestone closures keep their recorded distinct-state counts, every `MemFsDurabi
 configuration comes out as before, and acadia's durability tests pass. The trap is recorded
 beside the other TLC cost rules in
 [tla.instructions.md](../../.github/instructions/tla.instructions.md).
+
+### <a id="tc-6"></a>TC-6 -- Ran the full durability run on canopy's suite and recorded its cost beside the 39-hour baseline. *(completed 2027-01-01 14:00:38 -05:00)*
+
+The run and its measurements are recorded in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#the-full-durability-run-after-the-restatements-and-families),
+as a dated observation rather than in the families decision, since a committed decision is not
+edited. All 926 traces passed, with no timeout and no merge defect, in 4 hours 12 minutes on six
+jobs, reserving 15.1 hours of worker time against the baseline's 39 of single-worker time. The
+largest family and the longest trace, run one after the other, set the wall time; scheduling them
+side by side is TC-8, and a slowdown with the age of a long check's process, seen while measuring
+TC-3.4, is TC-9. The first attempt at this run failed in collection on a progress file Windows
+would not let be replaced, fixed in `da94607` before the run that is recorded.

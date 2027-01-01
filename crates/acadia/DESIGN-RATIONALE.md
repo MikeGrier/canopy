@@ -1645,6 +1645,25 @@ Alternatives considered:
   every path's ancestors. With `Keep` binding `used`, the same checkpoint stepped at about 226 a
   minute with that restriction against about 233 without it, so the walk is not kept.
 
+## <a id="the-full-durability-run-after-the-restatements-and-families"></a>The full durability run after the restatements and families, 2027-01-01
+
+An observation of the run that TC-6 in [CHECKLIST.md](CHECKLIST.md) calls for, at commit
+`da94607`, six jobs, families of traces sharing 100 events. Its baseline is the run before M3F:
+39 hours of single-worker TLC time, 35 of them in twelve traces of 20,000 to 36,000 events.
+
+Collection took 100 seconds and exported 926 traces; 32 short ones were checked in the test
+processes. All 926 passed, with no timeout and no merge defect. 31 families held 333 of the traces,
+whose 320,745 events became trees of 108,392. The run took 4 hours 12 minutes. The time it
+reserved -- each single trace's check, and each family's check times the workers it held -- was
+15.1 hours: 4.5 for 593 single traces and 10.7 for the families, whose 2.0 hours ran on up to six
+workers each. A family's reserved time overstates what it used, since its shared history is one
+chain of states that a single worker follows while the others wait.
+
+Two checks set the wall time. The eight `blob::scale` traces, one family of 191,451 member events,
+took 5,888 seconds holding all six slots, since the queue's head waits for its slots; and the
+longest trace, 36,273 events, took 8,249 seconds and started only once those slots were free.
+Together they are 3.9 of the 4.2 hours, while the other 916 traces fit beside the second.
+
 ## <a id="the-abstract-durability-state"></a>The abstract durability state
 
 The canonical decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#the-vfs-durability-contract-model).
