@@ -121,13 +121,22 @@ equivalent, rather than changed in place; MemFs is not proved and is restated in
 
 - [x] **TC-7** -- Decided that the restated sync and move stay a trace-checking path beside the contract's own. -> [completed 2027-01-01](COMPLETED-CHECKLIST.md#tc-7)
 
-- [ ] **TC-8** -- Schedule a full run so its wall time approaches its longest check rather than
-  the largest family and the longest trace run one after the other. In TC-6 the family of the
-  eight `blob::scale` traces held every slot while the longest trace waited for them
-  ([DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#the-full-durability-run-after-the-restatements-and-families)).
-  A family's workers are idle through its shared history, so holding them all from the start buys
-  little; decide how a family's workers and the queue's order share the slots, and measure it with
-  a full run.
+- [ ] **TC-8** -- Schedule a full run so its wall time approaches its longest check. In TC-6
+  ([DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#the-full-durability-run-after-the-restatements-and-families))
+  two waits set the wall time, both from the queue's head waiting for every slot it needs while
+  nothing may pass it:
+  - the family of the eight `blob::scale` traces held all six slots for its 5,888 seconds, so the
+    longest trace started only after it;
+  - once the checks beside the longest trace ended, the 166-member family at the head of the queue
+    waited for six slots, so for about two hours the longest trace ran alone with five slots idle
+    and 615 checks queued behind the family; everything else then finished in about 14 minutes.
+
+  Started at once beside the first family, the longest trace would have ended the run at about 2
+  hours 20 minutes instead of 4 hours 12. A family's workers are idle through its shared history,
+  so holding them all from the start buys little. Decide how a family's workers and the queue's
+  order share the slots -- a family taking what is free rather than waiting for all it could use,
+  the longest single checks starting first, smaller checks filling slots a waiting head cannot --
+  and measure it with a full run.
 
 - [ ] **TC-9** -- Establish whether a long TLC check slows with the age of its process. Resumed
   from its own checkpoint at event 29,060, the longest trace stepped at about twice the rate the
