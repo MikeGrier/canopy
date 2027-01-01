@@ -303,10 +303,14 @@ resumably ([DESIGN-NOTES.md](../crates/acadia/DESIGN-NOTES.md#the-full-durabilit
   process, long ones exported. A passing collection is cached with its commit and dirty state, and a
   reuse from a different tree is warned about; `-Recollect` repeats it.
 - **Validate**: longest first, `-Jobs` slots at a time, one TLC worker per trace, through the
-  resumable runner.
+  resumable runner. A family takes the free slots up to its member count, leaves one for a pending
+  single trace when possible, and cannot block a smaller check that fits the remaining slots. A fresh
+  family with at least eight members and depth 1,000 waits for two slots when the run has two or more.
 - **Families** (`-FamilyMinShared`, 0 to disable): pending traces whose first events are the same
   history are merged by acadia's `acadia-trace-families` tool into one tree trace and checked as one
-  job, on one worker per member up to `-Jobs`, holding that many slots
+  job. Shorter traces may share three quarters of the shortest member (rounded up), with a minimum
+  of 20 events, or the configured threshold if smaller; a group spanning more than twice its
+  shortest member still needs the configured threshold. A checkpoint fixes a family's worker count
   ([DESIGN-NOTES.md](../crates/acadia/DESIGN-NOTES.md#traces-that-share-a-history-are-checked-as-one-tree)).
   Each member whose end the check prints is recorded in the ledger; the others are checked alone. A
   member a completed family missed but that passes alone is a merge defect, recorded and failing the
@@ -319,6 +323,10 @@ resumably ([DESIGN-NOTES.md](../crates/acadia/DESIGN-NOTES.md#the-full-durabilit
   last checkpoint.
 - **`-CheckTimeoutMinutes`**: a slow check is killed, recorded as a timeout (not a failure), and
   queued after the others next time.
+- **`-RestartAfterMinutes`** (60; 0 disables, otherwise at least 30): a checkpointable check whose latest three
+  five-minute rate samples stay below half of its earlier fifteen-to-thirty-minute window is stopped
+  at the next checkpoint and requeued once per invocation. `-RestartRateFraction` and
+  `-RestartSamples` (2 or 3) tune the comparison; a fresh process never inherits old rates.
 - **Long traces** past TLC's 32,767-level checkpoint limit run without checkpoints.
 - **`-Trace`** validates only named traces, by digest or unique prefix.
 - **Progress** every `-ProgressSeconds`: passed, failed, timed out, active, queued, events checked,

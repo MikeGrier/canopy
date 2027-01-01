@@ -23,7 +23,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value};
-use sha2::{Digest, Sha256};
 
 /// A merged family: the tree trace's text, and for each member, in the order given, the 1-based
 /// position of the event at which that member ends. `events` counts the tree's events, each shared
@@ -51,11 +50,7 @@ struct Member {
 /// The event fields that name a path, as a number or in a list of records that do.
 const PATH_FIELDS: [&str; 5] = ["path", "from", "to", "old", "new"];
 
-fn parse(member: usize, text: &str) -> Result<Member, String> {
-    let mut lines = text.lines().filter(|line| !line.trim().is_empty());
-    let header = lines
-        .next()
-        .ok_or_else(|| format!("member {member} is empty"))?;
+fn metadata(member: usize, header: &str) -> Result<Map<String, Value>, String> {
     let header: Value = serde_json::from_str(header)
         .map_err(|error| format!("member {member} header is not JSON: {error}"))?;
     let Value::Object(header) = header else {
@@ -66,6 +61,18 @@ fn parse(member: usize, text: &str) -> Result<Member, String> {
             "member {member} does not begin with a Metadata record"
         ));
     }
+    if header.get("model") != Some(&Value::String("MemFsDurability".into())) {
+        return Err(format!("member {member} is not a MemFs durability trace"));
+    }
+    Ok(header)
+}
+
+fn parse(member: usize, text: &str) -> Result<Member, String> {
+    let mut lines = text.lines().filter(|line| !line.trim().is_empty());
+    let header = lines
+        .next()
+        .ok_or_else(|| format!("member {member} is empty"))?;
+    let header = metadata(member, header)?;
     let events = lines
         .enumerate()
         .map(|(index, line)| {
@@ -312,41 +319,101 @@ pub fn merge(members: &[&str]) -> Result<Family, String> {
 }
 
 /// Groups the traces, given as NDJSON text, whose first `shared` events are the same history, as
-/// lists of their indices in the order given. A trace in no list shares that many events with no
-/// other trace, or has fewer. Two traces in one list therefore share at least `shared` events,
-/// which is what a family check saves for each member after the first. Fails when a trace is not
+/// lists of their indices in the order given. A shorter trace can share a fixture at a smaller
+/// depth: at least three quarters of the shortest member, and at least 20 events (or `shared` if
+/// smaller). A group spanning more than twice the shortest member's length still requires
+/// `shared`, so a long fixture is not widened by short traces that share only its generic start.
+/// The first `shared` events of each trace suffice to decide the groups. Fails when a trace is not
 /// a durability trace, or `shared` is zero.
 pub fn group(traces: &[&str], shared: usize) -> Result<Vec<Vec<usize>>, String> {
     if shared == 0 {
         return Err("a family shares at least one event".into());
     }
-    let mut groups = BTreeMap::<[u8; 32], Vec<usize>>::new();
-    for (index, text) in traces.iter().enumerate() {
-        let mut lines = text.lines().filter(|line| !line.trim().is_empty());
-        if lines.next().is_none() {
-            return Err(format!("trace {index} is empty"));
-        }
-        let mut digest = Sha256::new();
-        let mut counted = 0;
-        for line in lines.take(shared) {
-            let event: Value = serde_json::from_str(line).map_err(|error| {
-                format!("trace {index} event {} is not JSON: {error}", counted + 1)
-            })?;
-            digest.update(key(&event).as_bytes());
-            digest.update(b"\n");
-            counted += 1;
-        }
-        if counted == shared {
-            groups
-                .entry(digest.finalize().into())
-                .or_default()
-                .push(index);
+    #[derive(Default)]
+    struct Prefix {
+        children: BTreeMap<String, Prefix>,
+        members: Vec<usize>,
+        ends: bool,
+    }
+    impl Prefix {
+        fn groups(
+            &self,
+            depth: usize,
+            shared: usize,
+            lengths: &[usize],
+            out: &mut Vec<Vec<usize>>,
+        ) {
+            if self.members.len() < 2 {
+                return;
+            }
+            if depth == shared || (self.ends && depth >= required(self, lengths, shared)) {
+                out.push(self.members.clone());
+                return;
+            }
+            let mut grouped = BTreeSet::<usize>::new();
+            for child in self.children.values() {
+                let before = out.len();
+                child.groups(depth + 1, shared, lengths, out);
+                for group in &out[before..] {
+                    grouped.extend(group);
+                }
+            }
+            let remaining: Vec<usize> = self
+                .members
+                .iter()
+                .copied()
+                .filter(|index| !grouped.contains(index))
+                .collect();
+            let mut remaining = remaining;
+            while remaining.len() >= 2 {
+                let shortest = remaining.iter().map(|&i| lengths[i]).min().unwrap();
+                let (near, rest): (Vec<_>, Vec<_>) = remaining
+                    .into_iter()
+                    .partition(|&i| lengths[i] <= shortest.saturating_mul(2));
+                remaining = rest;
+                if near.len() >= 2 && depth >= required_members(&near, lengths, shared) {
+                    out.push(near);
+                }
+            }
         }
     }
-    let mut groups: Vec<Vec<usize>> = groups
-        .into_values()
-        .filter(|members| members.len() > 1)
-        .collect();
+    fn required_members(members: &[usize], lengths: &[usize], shared: usize) -> usize {
+        let shortest = members.iter().map(|&index| lengths[index]).min().unwrap();
+        let longest = members.iter().map(|&index| lengths[index]).max().unwrap();
+        if shortest < shared && longest > shortest.saturating_mul(2) {
+            return shared;
+        }
+        shared.min(20.min(shared).max(shortest - shortest / 4))
+    }
+    fn required(prefix: &Prefix, lengths: &[usize], shared: usize) -> usize {
+        required_members(&prefix.members, lengths, shared)
+    }
+    let mut root = Prefix::default();
+    let mut lengths = Vec::with_capacity(traces.len());
+    for (index, text) in traces.iter().enumerate() {
+        let mut lines = text.lines().filter(|line| !line.trim().is_empty());
+        let header = lines
+            .next()
+            .ok_or_else(|| format!("trace {index} is empty"))?;
+        metadata(index, header)?;
+        let mut at = &mut root;
+        at.members.push(index);
+        let mut length = 0;
+        for line in lines.by_ref().take(shared) {
+            let event: Value = serde_json::from_str(line).map_err(|error| {
+                format!("trace {index} event {} is not JSON: {error}", length + 1)
+            })?;
+            at = at.children.entry(key(&event)).or_default();
+            at.members.push(index);
+            length += 1;
+        }
+        if length < shared {
+            at.ends = true;
+        }
+        lengths.push(length + lines.count());
+    }
+    let mut groups = Vec::new();
+    root.groups(0, shared, &lengths, &mut groups);
     groups.sort();
     Ok(groups)
 }

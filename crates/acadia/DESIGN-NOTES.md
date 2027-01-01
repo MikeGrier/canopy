@@ -3403,6 +3403,12 @@ is not. The work is TC-4 in [CHECKLIST.md](CHECKLIST.md). Rationale is in
 
 ## <a id="the-full-run-checks-families-of-traces"></a>The full run checks families of traces, 2026-12-31
 
+> **SUPERSEDED in part, 2027-01-01, by
+> [A full run never waits for a family to fill every slot](#a-full-run-never-waits-for-a-family-to-fill-every-slot).**
+> The head-of-queue wait for all a family's workers is superseded. The grouping threshold below
+> is supplemented for shorter traces by
+> [Short traces share a fixture at a relative threshold](#short-traces-share-a-fixture-at-a-relative-threshold).
+
 [run-mr2-durability.ps1](../../tools/run-mr2-durability.ps1) checks the pending traces of a full
 run in families. Two traces are in one family when their configurations agree apart from the trace
 file and their first `-FamilyMinShared` events (100 by default) are the same history. Keying a
@@ -3423,6 +3429,42 @@ pending, and the same members form the same family under the same name, so a sto
 resumes from its checkpoint and keeps the ends printed before the stop. The work is TC-5 in
 [CHECKLIST.md](CHECKLIST.md). Rationale is in
 [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#the-full-run-checks-families-of-traces).
+
+## <a id="a-full-run-never-waits-for-a-family-to-fill-every-slot"></a>A full run never waits for a family to fill every slot, 2027-01-01
+
+[run-mr2-durability.ps1](../../tools/run-mr2-durability.ps1) schedules pending checks by the longest
+behaviour in each (a family's depth, a single trace's length). It starts a family on as many free
+workers as it has members, leaving one slot for a pending single check when possible. It scans past
+a head that cannot fit, so shorter work never waits behind it. A checkpoint fixes its worker count:
+the family waits for that count, not for its maximum, and other work still passes it. The
+scheduler is [Mr2Queue.ps1](../../tools/lib/Mr2Queue.ps1); its no-starvation and checkpoint cases
+are [check-mr2-queue.ps1](../../tools/check-mr2-queue.ps1). A fresh family with at least eight
+members and depth 1,000 waits for two slots when the run has at least two; a one-worker start of
+such a family cannot grow when the other jobs finish.
+
+## <a id="short-traces-share-a-fixture-at-a-relative-threshold"></a>Short traces share a fixture at a relative threshold, 2027-01-01
+
+In [family.rs](src/model_trace/family.rs), a group whose shortest member has fewer than
+`FamilyMinShared` events is eligible when the members share at least three quarters of that
+shortest length (rounded up) and at least twenty events, or `FamilyMinShared` if it is smaller.
+Long members still share the configured number; a group spanning more than twice its shortest
+member's length also requires that number, so short traces cannot widen a long fixture on a
+generic start. The tree still checks every event of every branch, and a group with an end at a
+shared node includes that member. This keeps a short fixture's JVM starts from being paid once
+per crash outcome without joining otherwise unrelated short traces. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#short-traces-share-a-fixture-at-a-relative-threshold).
+
+## <a id="long-checks-restart-after-a-sustained-rate-decline"></a>Long checks restart after a sustained rate decline, 2027-01-01
+
+A checkpointable MR-2 check that has run an hour and whose latest three five-minute samples stay
+below half of its earlier fifteen-to-thirty-minute window is stopped at its next completed
+checkpoint and requeued, once per invocation. The restart uses the same TLC worker count and
+preserves the prior printed member ends. A trace above TLC's checkpoint depth limit is never
+restarted, and a fresh process cannot inherit the earlier process's rate. The controls are
+`-RestartAfterMinutes`, `-RestartRateFraction` and `-RestartSamples`; zero minutes disables it.
+The run records the request and the requeue. This is a mitigation for a measured process-age
+effect, not a claim that the cause is garbage collection. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#long-checks-restart-after-a-sustained-rate-decline).
 
 ## <a id="a-primed-aggregate-is-bound-as-a-value"></a>A primed aggregate is bound as a value, 2026-12-31
 

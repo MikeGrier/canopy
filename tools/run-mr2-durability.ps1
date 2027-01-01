@@ -41,8 +41,12 @@
 #
 # Families: traces whose first -FamilyMinShared events are the same history -- forks of one
 # fixture -- and whose configurations agree are merged by acadia's acadia-trace-families tool into
-# one tree trace, checked as one job on as many TLC workers as it has members, up to -Jobs, which
-# take that many slots. The shared history is checked once. A member whose end the check reports
+# one tree trace, checked as one job on as many free TLC workers as it has members, up to -Jobs.
+# Single traces can run beside it; a family leaves one slot for a pending single when possible.
+# Short traces may instead share three quarters of the shortest member (rounded up), with a
+# minimum of 20 events or -FamilyMinShared if smaller; a group spanning more than twice its
+# shortest member still needs -FamilyMinShared.
+# The shared history is checked once. A member whose end the check reports
 # is recorded in the ledger as passed; any other member is then checked alone, so a rejection is
 # reported against its own trace. A member that a completed family check missed but that passes
 # alone is a defect of the merge: it is recorded under <RunDir>\family-defects\<model> and fails
@@ -53,6 +57,9 @@
 # Long traces: TLC writes a state's level to disk as a 16-bit number, so a checkpoint fails once a
 # behaviour passes 32,767 states. A trace longer than that is checked without checkpoints; it
 # cannot stop at a checkpoint or resume, and a stop or timeout kills it and loses its progress.
+# A checkpointable check whose rate stays below -RestartRateFraction of its previous window for
+# -RestartSamples spaced samples, after -RestartAfterMinutes, is stopped at its checkpoint and
+# restarted once per invocation. Set -RestartAfterMinutes 0 to disable it.
 #
 # Progress: a heartbeat every -ProgressSeconds, on the terminal and in <RunDir>\run.log, with each
 # running check's depth. Each check's TLC output is <RunDir>\tlc\<model>\<trace>.out.
@@ -78,6 +85,9 @@ param(
     [double]$TimeLimitMinutes = 0,
     [double]$StopGraceMinutes = -1,
     [double]$CheckTimeoutMinutes = 0,
+    [double]$RestartAfterMinutes = 60,
+    [double]$RestartRateFraction = 0.5,
+    [int]$RestartSamples = 3,
     [string]$Trace = '',
     [int]$FamilyMinShared = 100,
     [string]$Jar = (Join-Path $env:USERPROFILE '.tla\1.8.0\tla2tools.jar'),
@@ -90,6 +100,8 @@ $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'lib/Tlc.ps1')
 . (Join-Path $PSScriptRoot 'lib/Impact.ps1')
+. (Join-Path $PSScriptRoot 'lib/Mr2Queue.ps1')
+. (Join-Path $PSScriptRoot 'lib/Mr2Progress.ps1')
 
 $RunDir = if ($RunDir) { [IO.Path]::GetFullPath($RunDir, $repo) } else { Join-Path $repo '.scratch\mr2' }
 $spec = Join-Path $repo 'crates\acadia\spec\MemFsDurabilityTrace.tla'
@@ -153,6 +165,9 @@ if ($StopGraceMinutes -lt 0) { $StopGraceMinutes = 2 * $CheckpointMinutes }
 Check 'stop grace' ($StopGraceMinutes -gt 0) 'StopGraceMinutes must be positive.' "$StopGraceMinutes minutes"
 Check 'family threshold' ($FamilyMinShared -ge 0) 'FamilyMinShared must be 0 (no families) or positive.' $(if ($FamilyMinShared -gt 0) { "$FamilyMinShared shared events" } else { 'none' })
 Check 'check timeout' ($CheckTimeoutMinutes -ge 0) 'CheckTimeoutMinutes must be 0 (none) or positive.' $(if ($CheckTimeoutMinutes -gt 0) { "$CheckTimeoutMinutes minutes" } else { 'none' })
+Check 'restart age' ($RestartAfterMinutes -eq 0 -or $RestartAfterMinutes -ge 30) 'RestartAfterMinutes must be 0 (disabled) or at least 30.' "$RestartAfterMinutes minutes"
+Check 'restart rate' ($RestartRateFraction -gt 0 -and $RestartRateFraction -lt 1) 'RestartRateFraction must be between 0 and 1.' "$RestartRateFraction"
+Check 'restart samples' ($RestartSamples -ge 2 -and $RestartSamples -le 3) 'RestartSamples must be 2 or 3.' "$RestartSamples"
 if ($IsWindows) {
     $memory = (Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB
     Check 'heap fits host' (($Jobs * $HeapGB) -le [Math]::Floor($memory * 0.75)) `
@@ -189,7 +204,7 @@ function Write-Json([string]$path, $value) {
 $head = (& git -C $repo rev-parse HEAD).Trim()
 $dirty = [bool](& git -C $repo status --porcelain --untracked-files=no)
 $clock = [Diagnostics.Stopwatch]::StartNew()
-Log "mr2: started run_dir=$RunDir commit=$head dirty=$dirty packages=$($Package -join ',') jobs=$Jobs heap_gb=$HeapGB family_min_shared=$FamilyMinShared checkpoint_minutes=$CheckpointMinutes time_limit_minutes=$TimeLimitMinutes stop_marker=$stopFile"
+Log "mr2: started run_dir=$RunDir commit=$head dirty=$dirty packages=$($Package -join ',') jobs=$Jobs heap_gb=$HeapGB family_min_shared=$FamilyMinShared checkpoint_minutes=$CheckpointMinutes time_limit_minutes=$TimeLimitMinutes restart_after_minutes=$RestartAfterMinutes restart_rate_fraction=$RestartRateFraction restart_samples=$RestartSamples stop_marker=$stopFile"
 
 # Collect.
 if ($Recollect) { Remove-Item -LiteralPath $collected -Force -ErrorAction SilentlyContinue }
@@ -265,7 +280,7 @@ $items = @(foreach ($traceFile in Get-ChildItem -LiteralPath $traceDir -Filter *
         Source = if ($info) { $info.source } else { '' }
         Thread = if ($info) { $info.thread } else { '' }
         Depth = if ($info) { [int64]$info.events } else { [int64]0 }
-        Members = $null; Ends = $null; Slots = 1; FromFamily = $null
+        Members = $null; Ends = $null; Slots = 1; CheckpointWorkers = $null; FromFamily = $null; Restarted = $false
     }
 }) | Sort-Object @{ Expression = 'Events'; Descending = $true }, Name
 $items = @($items)
@@ -335,7 +350,7 @@ if ($FamilyMinShared -gt 0 -and $pendingItems.Count -gt 1) {
                 Name = $record.family; Trace = $record.trace; Config = $config
                 Events = [int64]$record.events; Source = ''; Thread = "family of $($members.Count)"
                 Depth = [int64]$record.depth; Members = $members; Ends = @($record.ends | ForEach-Object { [int64]$_ })
-                Slots = [Math]::Min($members.Count, $Jobs); FromFamily = $null
+                Slots = [Math]::Min($members.Count, $Jobs); CheckpointWorkers = $null; FromFamily = $null; Restarted = $false
             }
         }
     }
@@ -348,12 +363,24 @@ if ($FamilyMinShared -gt 0 -and $pendingItems.Count -gt 1) {
     }
 }
 $inFamily = @{}
-foreach ($family in $families) { foreach ($member in $family.Members) { $inFamily[$member.Name] = $true } }
+foreach ($family in $families) {
+    foreach ($member in $family.Members) { $inFamily[$member.Name] = $true }
+    $checkpoint = Get-TlcCheckpoint (Join-Path $tlcDir "$($family.Name).out")
+    if ($checkpoint.path) {
+        $settings = Get-Content -LiteralPath (Join-Path $checkpoint.path 'settings.chkpt') -Raw
+        $savedWorkers = [regex]::Match($settings, 'workers=(\d+)').Groups[1].Value
+        if (-not $savedWorkers) { throw "cannot read checkpoint workers for $($family.Name)" }
+        $family.CheckpointWorkers = [int]$savedWorkers
+        if ($family.CheckpointWorkers -gt $Jobs) {
+            throw "family $($family.Name) checkpoint needs $($family.CheckpointWorkers) workers; -Jobs is $Jobs"
+        }
+    }
+}
 $work = @(@($families) + @($pendingItems | Where-Object { -not $inFamily.ContainsKey($_.Name) }) |
-    Sort-Object @{ Expression = 'Events'; Descending = $true }, Name)
-$queue = [Collections.Generic.Queue[object]]::new()
+    Sort-Object @{ Expression = 'Depth'; Descending = $true }, @{ Expression = 'Events'; Descending = $true }, Name)
+$queue = [Collections.Generic.List[object]]::new()
 foreach ($item in @($work | Where-Object { -not (Test-TimedOut $_) }) + @($work | Where-Object { Test-TimedOut $_ })) {
-    $queue.Enqueue($item)
+    $queue.Add($item)
 }
 $passedEvents = [int64](($items | Where-Object { Test-Passed $_ } | Measure-Object -Property Events -Sum).Sum)
 $passed = $items.Count - $pendingItems.Count
@@ -361,6 +388,7 @@ $defects = 0
 $failed = 0
 $stopped = 0
 $timedOut = 0
+$restarts = 0
 Log "mr2: validate started model=$model traces=$($items.Count) passed_before=$passed pending=$($pendingItems.Count) jobs_queued=$($queue.Count) timed_out_before=$(@($pendingItems | Where-Object { Test-TimedOut $_ }).Count) events=$totalEvents"
 
 function Get-Depth([string]$name) {
@@ -393,7 +421,7 @@ function Start-TraceCheck($item) {
         -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError "$log.err"
     $null = $process.Handle
     Log "mr2: check started $(Get-Label $item) events=$($item.Events) depth=$($item.Depth) workers=$($item.Slots) checkpoints=$(if ($checkpoints -gt 0) { "${checkpoints}m" } else { 'off' }) source=$($item.Source) thread=$($item.Thread)"
-    return [pscustomobject]@{ Item = $item; Process = $process; Marker = $marker; Clock = [Diagnostics.Stopwatch]::StartNew(); BaseDepth = $null; Killed = $null }
+    return [pscustomobject]@{ Item = $item; Process = $process; Marker = $marker; Clock = [Diagnostics.Stopwatch]::StartNew(); BaseDepth = $null; Killed = $null; Restart = $false; Rates = [Collections.Generic.List[object]]::new() }
 }
 
 # The 1-based events of a family's tree whose end its check printed; a resumed check appends to
@@ -483,6 +511,14 @@ try {
                 }
                 Log "mr2: timed out $(Get-Label $item) events=$($item.Events) depth=$(Get-Depth $name) elapsed=${elapsed}s thread=$($item.Thread); it is queued last on the next run"
             } elseif ($code -eq 3 -or $outcome -eq 'STOPPED') {
+                if ($job.Restart) {
+                    $item.CheckpointWorkers = $item.Slots
+                    $item.Restarted = $true
+                    $queue.Add($item)
+                    $restarts++
+                    Log "mr2: restarting slow $(Get-Label $item) from checkpoint; it is requeued"
+                    continue
+                }
                 $stopped++
                 Log "mr2: stopped at checkpoint $(Get-Label $item) events=$($item.Events); it resumes on the next run"
             } elseif ($item.Members) {
@@ -504,7 +540,7 @@ try {
                     # Only a completed check that missed an end implicates the merge if the member
                     # then passes alone; a check that ended in an error reached what it reached.
                     $member.FromFamily = if ($code -eq 0 -and $outcome -eq 'PASS') { $name } else { $null }
-                    $queue.Enqueue($member)
+                    $queue.Add($member)
                     Log "mr2:   re-checking alone trace=$($member.Name) events=$($member.Events) thread=$($member.Thread); its end was not reached in the family"
                 }
             } elseif ($code -eq 0 -and $outcome -eq 'PASS') {
@@ -532,13 +568,9 @@ try {
             }
         }
 
-        # A family takes as many slots as it has workers; the head of the queue waits for them
-        # rather than being overtaken, so a family is not starved by single traces.
         while (-not $stopping -and $queue.Count -gt 0) {
-            $used = 0
-            foreach ($job in $running.Values) { $used += $job.Item.Slots }
-            if ($used + $queue.Peek().Slots -gt $Jobs) { break }
-            $item = $queue.Dequeue()
+            $item = Get-Mr2NextJob $queue $running $Jobs
+            if (-not $item) { break }
             $running[$item.Name] = Start-TraceCheck $item
         }
 
@@ -552,6 +584,19 @@ try {
                     if ($null -eq $job.BaseDepth) { $job.BaseDepth = $depth }
                     $activeEvents += [Math]::Max([int64]0, $depth - 1)
                     $activeGain += [Math]::Max([int64]0, $depth - $job.BaseDepth)
+                }
+                $age = $job.Clock.Elapsed.TotalSeconds
+                $rate = Get-Mr2Rate (Join-Path $tlcDir "$($job.Item.Name).out")
+                if ($null -ne $rate) { Add-Mr2Rate $job $age $rate }
+                if ($RestartAfterMinutes -gt 0 -and $age -ge ($RestartAfterMinutes * 60) -and
+                    -not $job.Restart -and -not $job.Item.Restarted -and $job.Item.Depth -lt $checkpointLevelLimit -and
+                    (Test-Mr2Slow $job $age $RestartRateFraction $RestartSamples)) {
+                    $checkpoint = Get-TlcCheckpoint (Join-Path $tlcDir "$($job.Item.Name).out")
+                    if ($checkpoint.path) {
+                        $job.Restart = $true
+                        Set-TlcStopMarker $job.Marker 'restart requested after a sustained rate decline'
+                        Log "mr2: slow $(Get-Label $job.Item) age=${age}s rate=$rate/min; restarting at next checkpoint"
+                    }
                 }
                 "mr2:   active $(Get-Label $job.Item) events=$($job.Item.Events) depth=$(if ($depth) { $depth } else { 'unknown' }) elapsed=$([int]$job.Clock.Elapsed.TotalSeconds)s thread=$($job.Item.Thread)"
             }
@@ -580,9 +625,10 @@ Write-Json (Join-Path $RunDir 'summary.json') ([ordered]@{
     failed = $failedNames; timed_out = $timedOutNames; pending = @($pending | ForEach-Object Name)
     families = @($families | ForEach-Object { [ordered]@{ family = $_.Name; members = @($_.Members | ForEach-Object Name) } })
     merge_defects = $defects
+    restarts = $restarts
     elapsed_seconds = [int]$clock.Elapsed.TotalSeconds; ended = [DateTimeOffset]::UtcNow.ToString('o')
 })
-Log "mr2: finished passed=$($items.Count - $pending.Count)/$($items.Count) failed=$($failedNames.Count) timed_out=$($timedOutNames.Count) merge_defects=$defects stopped=$stopped elapsed=$([int]$clock.Elapsed.TotalSeconds)s summary=$(Join-Path $RunDir 'summary.json')"
+Log "mr2: finished passed=$($items.Count - $pending.Count)/$($items.Count) failed=$($failedNames.Count) timed_out=$($timedOutNames.Count) merge_defects=$defects restarts=$restarts stopped=$stopped elapsed=$([int]$clock.Elapsed.TotalSeconds)s summary=$(Join-Path $RunDir 'summary.json')"
 if ($failedNames.Count -gt 0 -or $defects -gt 0) { exit 1 }
 if ($pending.Count -gt 0) { exit 3 }
 exit 0

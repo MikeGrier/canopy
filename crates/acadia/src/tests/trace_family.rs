@@ -88,7 +88,45 @@ fn grouping_needs_a_positive_length_and_durability_traces() {
     assert!(group(&[&a, &a], 0).is_err());
     assert!(group(&["", &a], 1).is_err());
     assert!(group(&[&format!("{HEADER}\nnot json\n"), &a], 1).is_err());
+    assert!(group(&[&HEADER.replace("MemFsDurability", "Other"), &a], 1).is_err());
     assert_eq!(group(&[&a], 1).unwrap(), Vec::<Vec<usize>>::new());
+}
+
+#[test]
+fn short_members_group_at_three_quarters_of_the_shortest_trace() {
+    let shared = vec![CREATE_DIR; 70];
+    let a = member("a", HEADER, &shared);
+    let mut longer = shared.clone();
+    longer.extend([CREATE_FILE; 20]);
+    let b = member("b", HEADER, &longer);
+    let mut different = vec![CREATE_DIR; 50];
+    different.push(SYNC_DIR);
+    different.extend([SYNC_DIR; 20]);
+    let c = member("c", HEADER, &different);
+    assert_eq!(group(&[&a, &b, &c], 100).unwrap(), vec![vec![0, 1]]);
+    assert_eq!(group(&[&a, &c], 100).unwrap(), Vec::<Vec<usize>>::new());
+}
+
+#[test]
+fn short_members_cannot_group_below_twenty_events() {
+    let a = member("a", HEADER, &vec![CREATE_DIR; 19]);
+    let b = member("b", HEADER, &vec![CREATE_DIR; 19]);
+    let c = member("c", HEADER, &vec![CREATE_DIR; 20]);
+    assert_eq!(group(&[&a, &b], 100).unwrap(), Vec::<Vec<usize>>::new());
+    assert_eq!(group(&[&a, &b, &c], 100).unwrap(), Vec::<Vec<usize>>::new());
+}
+
+#[test]
+fn short_traces_do_not_widen_a_much_longer_fixture() {
+    let shared = vec![CREATE_DIR; 70];
+    let a = member("a", HEADER, &shared);
+    let mut longer = shared.clone();
+    longer.extend([CREATE_FILE; 20]);
+    let b = member("b", HEADER, &longer);
+    let mut very_long = shared;
+    very_long.extend([CREATE_FILE; 200]);
+    let c = member("c", HEADER, &very_long);
+    assert_eq!(group(&[&a, &b, &c], 100).unwrap(), vec![vec![0, 1]]);
 }
 
 #[test]

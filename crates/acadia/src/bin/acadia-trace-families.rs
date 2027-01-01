@@ -5,6 +5,7 @@
 //!
 //! Usage: `acadia-trace-families --shared <events> --out <dir> <list>`, where `<list>` names one
 //! trace file per line. Traces whose first `<events>` events are the same history form a family;
+//! shorter traces can share at least three quarters of the shortest, or 20 events if larger.
 //! each family's tree is written to `<dir>` under a name digesting its members' file names, so the
 //! same members always make the same file. One JSON record per family is written to standard
 //! output: the tree's path, its members' paths in the order listed, the 1-based event at which each

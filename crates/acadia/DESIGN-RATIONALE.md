@@ -1676,6 +1676,50 @@ took 5,888 seconds holding all six slots, since the queue's head waits for its s
 longest trace, 36,273 events, took 8,249 seconds and started only once those slots were free.
 Together they are 3.9 of the 4.2 hours, while the other 916 traces fit beside the second.
 
+## <a id="short-traces-share-a-fixture-at-a-relative-threshold"></a>Short traces share a fixture at a relative threshold
+
+The canonical decision is
+[DESIGN-NOTES.md](DESIGN-NOTES.md#short-traces-share-a-fixture-at-a-relative-threshold).
+The 352 traces of `every_outcome_of_a_small_prepare_tail_rolls_back_or_forward_as_its_frame_requires`
+have a common prefix of seventy events; most are eighty-five events, and the longest is 124.
+The old fixed threshold of 100 excluded them, so each paid a separate JVM start. The relative
+threshold makes them a single family of 5,372 events with depth 124. Twenty is the minimum: a
+generic first few events must not join unrelated tests. The threshold is a quarter of the shortest
+member's length below its end, so a member whose whole history is another's prefix is included.
+The first full run also exposed a group spanning 265 traces: short ones shared only a generic
+start with a 8,978-event fixture, so they widened it to 50,486 events and 11,597 paths. The group
+was stopped before its first checkpoint and regrouped with the ratio guard; a group spanning more
+than twice its shortest member's length must share the configured threshold instead. The pending
+265 then formed 31 families covering 129 members and 136 single checks.
+
+## <a id="long-checks-restart-after-a-sustained-rate-decline"></a>Long checks restart after a sustained rate decline
+
+The canonical decision is
+[DESIGN-NOTES.md](DESIGN-NOTES.md#long-checks-restart-after-a-sustained-rate-decline).
+The 36,273-event trace's process that wrote the checkpoint at 29,060 was taking 40 to 60 steps a
+minute; fresh processes resumed at that same checkpoint took about 113 before the inode fix and
+233 with it. The event range and the configuration were the same in that comparison; the process
+age was not. The cause was not identified, so the run does not infer garbage collection. It
+instead compares a current ten-minute window with a prior fifteen-to-thirty-minute window and
+requests a checkpoint stop only when the decline is sustained. A single slow event or a decline
+that is already in the earlier window cannot cause it; a fresh process reads only its own rates.
+
+## <a id="m3f-final-durability-run"></a>M3F final durability run, 2027-01-01
+
+The fresh collection ran 647 tests and exported 925 traces (32 short traces checked in process);
+the 36,273-event five-replica scale test had been removed because its property was covered by the
+smaller replica-by-replica read test. All 925 passed, with no failures, timeouts, merge defects or
+automatic restarts. The first invocation passed 660 and ran 6,977 seconds; it stopped an obsolete
+265-member family before its first checkpoint because its generic prefix widened a 8,978-event
+fixture to 50,486 events. The final grouping split those pending members, and the second invocation
+passed the remaining 265 in 293 seconds. The two invocations took 7,270 seconds (2 hours 1 minute
+10 seconds) in total; the 39-hour single-worker baseline and the 4-hour-12-minute prior full run
+are recorded in [the earlier run observation](#the-full-durability-run-after-the-restatements-and-families).
+The eight `blob::scale` traces ran together in 6,103 seconds on five workers, beside a single
+24,710-event trace on the sixth. The 352 short prepare-tail traces ran as one family in 161
+seconds; the earlier run checked them individually in 2,867 seconds. The ledger records 753
+family members across 51 distinct families over the two invocations.
+
 ## <a id="the-abstract-durability-state"></a>The abstract durability state
 
 The canonical decision is [DESIGN-NOTES.md](DESIGN-NOTES.md#the-vfs-durability-contract-model).

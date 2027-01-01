@@ -2192,3 +2192,35 @@ The decision is
 contract keeps its whole-function `SyncDir` and `Move`, trace checking keeps taking
 `VfsDurabilityFast`'s restatements, and the TLAPS proof and the TLC agreement check keep the two
 equivalent. Nothing is deleted.
+
+## <a id="m3f"></a>Moved 2027-01-01 -- M3F trace checking that costs what a step does
+
+### <a id="tc-8"></a>TC-8 -- Scheduled full runs without waiting for a family to fill every slot. *(completed 2027-01-01 17:16:27 -05:00)*
+
+The queue orders by longest behaviour, starts families on available slots, leaves one for pending
+single work when possible and scans past a head that cannot fit. A checkpoint fixes its workers;
+a fresh deep family with eight or more members waits for two slots when the run has them, so it
+does not get stuck on one after larger work ends. The scheduler and its regression cases are
+[Mr2Queue.ps1](../../tools/lib/Mr2Queue.ps1) and
+[check-mr2-queue.ps1](../../tools/check-mr2-queue.ps1). The decision is in
+[DESIGN-NOTES.md](DESIGN-NOTES.md#a-full-run-never-waits-for-a-family-to-fill-every-slot).
+
+### <a id="tc-9"></a>TC-9 -- Restarted long checks after a sustained rate decline from a completed checkpoint. *(completed 2027-01-01 17:16:27 -05:00)*
+
+The prior comparison at event 29,060 showed a fresh process stepping about twice as fast at the
+same events; the cause was not identified. The supervisor compares a current ten-minute window
+with the prior fifteen-to-thirty-minute one, requests one checkpoint restart per invocation when
+three spaced samples stay below half, and preserves checkpoint workers and printed ends. The
+final run did not need a restart. The helper and its cases are in
+[Mr2Progress.ps1](../../tools/lib/Mr2Progress.ps1) and
+[check-mr2-queue.ps1](../../tools/check-mr2-queue.ps1). The decision is in
+[DESIGN-NOTES.md](DESIGN-NOTES.md#long-checks-restart-after-a-sustained-rate-decline).
+
+### <a id="tc-10"></a>TC-10 -- Grouped short traces that share a fixture at a relative threshold. *(completed 2027-01-01 17:16:27 -05:00)*
+
+[family.rs](src/model_trace/family.rs) groups short traces when they share at least three quarters
+of their shortest member and at least twenty events (or the configured threshold if smaller).
+Groups spanning more than twice the shortest member still require the fixed threshold, so short
+traces cannot widen a long fixture on a generic prefix. The 352 prepare-tail traces formed one
+5,372-event family and passed in 161 seconds. The final run is recorded in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#m3f-final-durability-run).
