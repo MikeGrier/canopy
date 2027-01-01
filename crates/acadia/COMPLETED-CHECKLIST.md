@@ -2184,3 +2184,11 @@ largest family and the longest trace, run one after the other, set the wall time
 side by side is TC-8, and a slowdown with the age of a long check's process, seen while measuring
 TC-3.4, is TC-9. The first attempt at this run failed in collection on a progress file Windows
 would not let be replaced, fixed in `da94607` before the run that is recorded.
+
+### <a id="tc-7"></a>TC-7 -- Decided that the restated sync and move stay a trace-checking path beside the contract's own. *(completed 2027-01-01 14:17:52 -05:00)*
+
+The decision is
+[DESIGN-NOTES.md](DESIGN-NOTES.md#the-restated-sync-and-move-stay-a-trace-checking-path): the
+contract keeps its whole-function `SyncDir` and `Move`, trace checking keeps taking
+`VfsDurabilityFast`'s restatements, and the TLAPS proof and the TLC agreement check keep the two
+equivalent. Nothing is deleted.

@@ -119,9 +119,7 @@ equivalent, rather than changed in place; MemFs is not proved and is restated in
 
 - [x] **TC-6** -- Ran the full durability run on canopy's suite and recorded its cost beside the 39-hour baseline. -> [completed 2027-01-01](COMPLETED-CHECKLIST.md#tc-6)
 
-- [ ] **TC-7** -- Decide whether the fast restatements replace the contract's own `SyncDir` and
-  `Move` -- re-proving the contract's theorems against them -- or remain a trace-only path, and
-  delete whichever is not kept. Taken once TC-3.2 has proved them and TC-6 has measured them.
+- [x] **TC-7** -- Decided that the restated sync and move stay a trace-checking path beside the contract's own. -> [completed 2027-01-01](COMPLETED-CHECKLIST.md#tc-7)
 
 - [ ] **TC-8** -- Schedule a full run so its wall time approaches its longest check rather than
   the largest family and the longest trace run one after the other. In TC-6 the family of the
@@ -137,6 +135,13 @@ equivalent, rather than changed in place; MemFs is not proved and is restated in
   ([DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#a-primed-aggregate-is-bound-as-a-value)). If it
   does, find the cause, or have the full run restart a long check from its checkpoint when its
   rate falls.
+
+- [ ] **TC-10** -- Let short traces that share a fixture form families. A trace shorter than
+  `-FamilyMinShared` events can join no family, so in TC-6 the 352 traces of
+  `every_outcome_of_a_small_prepare_tail_rolls_back_or_forward_as_its_frame_requires`, of about 85
+  events each, were checked one by one, each paying a TLC start for a few seconds of checking.
+  Decide how a family's threshold should treat traces no longer than it -- a threshold relative to
+  their length, or grouping by the longest prefix a set of traces shares -- and measure it.
 
 ## Gated -- waiting on infrastructure this checklist does not provide
 

@@ -1645,6 +1645,18 @@ Alternatives considered:
   every path's ancestors. With `Keep` binding `used`, the same checkpoint stepped at about 226 a
   minute with that restriction against about 233 without it, so the walk is not kept.
 
+## <a id="the-restated-sync-and-move-stay-a-trace-checking-path"></a>The restated sync and move stay a trace-checking path
+
+The canonical decision is
+[DESIGN-NOTES.md](DESIGN-NOTES.md#the-restated-sync-and-move-stay-a-trace-checking-path).
+Three outcomes were open once the restatements were proved. Deleting them gives back what they
+measured: steps nearly twice as fast over the first 2,000 events of the longest trace, and 6,969
+events against 4,506 in twenty minutes from a cold start. Merging them into the contract gains
+trace checking nothing further, since it already takes them; late in the longest trace the
+restated contract is about a twentieth of a step, which is what remains for any change to the
+contract to win there. Keeping both costs one module and two override lines in a trace
+configuration, with the equivalence held by a proof and a TLC check rather than by care.
+
 ## <a id="the-full-durability-run-after-the-restatements-and-families"></a>The full durability run after the restatements and families, 2027-01-01
 
 An observation of the run that TC-6 in [CHECKLIST.md](CHECKLIST.md) calls for, at commit

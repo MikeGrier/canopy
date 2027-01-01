@@ -3437,6 +3437,20 @@ uses a primed aggregate once per element binds it the same way; one that reads i
 Rationale is in
 [DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#a-primed-aggregate-is-bound-as-a-value).
 
+## <a id="the-restated-sync-and-move-stay-a-trace-checking-path"></a>The restated sync and move stay a trace-checking path, 2027-01-01
+
+The contract's own `SyncDir` and `Move` remain its definitions, in the form that builds each
+function over every path, and `VfsDurabilityFast`'s restatements remain the path trace checking
+takes. The contract's other consumers -- its finite configurations, its proofs and its Apalache
+models -- name a handful of paths, where the whole-function form costs nothing and states the
+action most plainly; its sync, rename and type theorems unfold that form. Trace checking is the
+only consumer that names thousands of paths, and it already takes the restatements, so merging
+them into the contract would gain traces nothing and would mean re-proving those theorems against
+a form that patches functions. The two forms stay equivalent by `SyncDirFastIsSyncDir` and
+`MoveFastIsMove` in the TLAPS registry and by `VfsDurabilityFastCheck` in the TLC sweep, and
+nothing is deleted. Rationale is in
+[DESIGN-RATIONALE.md](DESIGN-RATIONALE.md#the-restated-sync-and-move-stay-a-trace-checking-path).
+
 ## <a id="traces-check-the-contracts-sync-and-move-through-restatements"></a>Traces check the contract's sync and move through restatements, 2026-12-31
 
 A durability trace steps the contract once per event, and the contract's directory sync and move
