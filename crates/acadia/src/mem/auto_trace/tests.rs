@@ -15,6 +15,35 @@ fn write_trace(dir: &Path, name: &str, source: &str, path: u32) -> PathBuf {
     file
 }
 
+#[cfg(windows)]
+#[test]
+fn a_publication_waits_out_a_reader_holding_its_target() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+    let tmp = crate::tests::TempDir::new("auto_trace_held");
+    let file = tmp.path().join("progress.json");
+    std::fs::write(&file, b"old").unwrap();
+    // Without delete sharing, Windows refuses a rename over the file while this handle is open.
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(&file)
+        .unwrap();
+    let release = std::thread::spawn(move || {
+        test_timers::thread::sleep(Duration::from_millis(100));
+        drop(held);
+    });
+    publish(&file, b"new").unwrap();
+    release.join().unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), b"new");
+    let names: Vec<_> = std::fs::read_dir(tmp.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(names, ["progress.json"]);
+}
+
 #[test]
 fn concurrent_publications_of_one_file_all_succeed() {
     let tmp = crate::tests::TempDir::new("auto_trace_publish");

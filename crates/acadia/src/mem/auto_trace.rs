@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 
@@ -109,7 +109,15 @@ impl Stats {
                 self.queued,
                 self.failed
             );
-            publish(&file, json.as_bytes()).expect("publish durability progress");
+            // Progress is diagnostic and the next snapshot replaces it, so one that cannot be
+            // published is reported and skipped: a panic here, under the `STATS` lock, would
+            // poison it for every later check in the process.
+            if let Err(error) = publish(&file, json.as_bytes()) {
+                report(&format!(
+                    "acadia durability progress: could not publish {}: {error}",
+                    file.display()
+                ));
+            }
         }
     }
 }
@@ -204,13 +212,57 @@ fn export(trace: &Path, source: &str, events: usize, root: &Path) -> io::Result<
 }
 
 /// Writes `bytes` to a temporary sibling and renames it over `path`, so `path` is never partial.
+/// A temporary that cannot be renamed is removed.
 fn publish(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let n = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
     let mut temp = path.as_os_str().to_owned();
     temp.push(format!(".{}-{n}.tmp", std::process::id()));
     let temp = PathBuf::from(temp);
     std::fs::write(&temp, bytes)?;
-    std::fs::rename(&temp, path)
+    let renamed = rename_over(&temp, path);
+    if renamed.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    renamed
+}
+
+/// Renames `from` over `to`. Windows refuses to replace a file another process holds open without
+/// delete sharing -- a virus scanner or indexer reading a file just written -- and the holder
+/// lets go within moments, so the rename is retried for a bounded time before the error stands.
+fn rename_over(from: &Path, to: &Path) -> io::Result<()> {
+    let mut delay = Duration::from_millis(5);
+    let mut waited = Duration::ZERO;
+    loop {
+        match std::fs::rename(from, to) {
+            Err(error) if is_held(&error) && waited < RENAME_PATIENCE => {
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "another process holding the target gives no signal when it lets go, so the rename backs off and retries"
+                )]
+                std::thread::sleep(delay);
+                waited += delay;
+                delay = (delay * 2).min(Duration::from_millis(250));
+            }
+            result => return result,
+        }
+    }
+}
+
+/// How long a rename waits out another process holding its target.
+const RENAME_PATIENCE: Duration = Duration::from_secs(5);
+
+/// Whether a rename failed because another process holds its target. Windows reports that as
+/// access denied or a sharing violation; elsewhere a rename is not refused for it.
+fn is_held(error: &io::Error) -> bool {
+    /// Windows' `ERROR_ACCESS_DENIED`.
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    /// Windows' `ERROR_SHARING_VIOLATION`.
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    cfg!(windows)
+        && matches!(
+            error.raw_os_error(),
+            Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION)
+        )
 }
 
 fn config() -> Config {
